@@ -1,0 +1,100 @@
+/* 자동 생성 파일 — 직접 수정 금지. 원천: app/contracts/design-tokens.json (C-05), 생성기: src/renderer/logic/tokens.ts */
+
+:root {
+  --font-ui: 'Pretendard Variable', 'Pretendard', -apple-system, 'BlinkMacSystemFont', 'Malgun Gothic', sans-serif;
+  --font-mono: 'JetBrains Mono', 'D2Coding', 'Consolas', monospace;
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-semibold: 600;
+  --fw-bold: 700;
+  --fs-meta: 10.5px;
+  --fs-xs: 11px;
+  --fs-sm: 11.5px;
+  --fs-md: 12px;
+  --fs-body: 13.5px;
+  --fs-lg: 15px;
+  --fs-xl: 17px;
+  --fs-xxl: 18px;
+  --lh-body: 1.5;
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-pill: 999px;
+}
+
+.theme-nocturne {
+  --bg-shell: #0F1012;
+  --bg-sidebar: #141518;
+  --bg-stage: #1A1B1F;
+  --bg-card: #212329;
+  --bg-elevated: #282B33;
+  --bg-terminal: #121316;
+  --line-hair: #262830;
+  --line-strong: #353844;
+  --text-primary: #F3F2EE;
+  --text-secondary: #A8ABB5;
+  --text-muted: #8D919E;
+  --accent: #E2B96F;
+  --accent-text: #141518;
+  --accent-soft: #E2B96F21;
+  --st-run: #5CA4D6;
+  --st-run-bg: #5CA4D621;
+  --st-done: #4CC38A;
+  --st-done-bg: #4CC38A21;
+  --st-warn: #FB8856;
+  --st-warn-bg: #FB885621;
+  --st-err: #E55B60;
+  --st-err-bg: #E55B6024;
+  --sem-danger: #E55B60;
+  --sem-danger-bg: #E55B6014;
+  --sem-caution: #FB8856;
+  --sem-caution-bg: #FB885621;
+  --sem-routine: #E2B96F;
+  --sem-routine-bg: #E2B96F21;
+  --sem-progress: #5CA4D6;
+  --sem-progress-bg: #5CA4D621;
+  --sem-success: #4CC38A;
+  --sem-success-bg: #4CC38A21;
+  --sem-neutral: #8D919E;
+  --sem-neutral-bg: #212329;
+  --stage-shadow: 0px 0px 0px 1px #272932, 0px 10px 28px 0px #00000073;
+}
+
+.theme-paper {
+  --bg-shell: #E9E8E4;
+  --bg-sidebar: #F2F1ED;
+  --bg-stage: #FFFFFF;
+  --bg-card: #F8F7F4;
+  --bg-elevated: #ECEBE6;
+  --bg-terminal: #F5F4F0;
+  --line-hair: #E2E0DA;
+  --line-strong: #CECCC4;
+  --text-primary: #191918;
+  --text-secondary: #53534E;
+  --text-muted: #696862;
+  --accent: #1E4D40;
+  --accent-text: #FFFFFF;
+  --accent-soft: #1E4D401A;
+  --st-run: #246896;
+  --st-run-bg: #2468961A;
+  --st-done: #1E7A4C;
+  --st-done-bg: #1E7A4C1A;
+  --st-warn: #964608;
+  --st-warn-bg: #9646081C;
+  --st-err: #BD3138;
+  --st-err-bg: #BD31381A;
+  --sem-danger: #BD3138;
+  --sem-danger-bg: #BD31381A;
+  --sem-caution: #964608;
+  --sem-caution-bg: #9646081C;
+  --sem-routine: #1E4D40;
+  --sem-routine-bg: #1E4D401A;
+  --sem-progress: #246896;
+  --sem-progress-bg: #2468961A;
+  --sem-success: #1E7A4C;
+  --sem-success-bg: #1E7A4C1A;
+  --sem-neutral: #696862;
+  --sem-neutral-bg: #F8F7F4;
+  --stage-shadow: 0px 0px 0px 1px #DDDAD2, 0px 6px 20px 0px #1919180F;
+}

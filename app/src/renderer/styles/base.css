@@ -1,0 +1,353 @@
+/* 기본 요소 · 공통 원자 컴포넌트. 색은 tokens.css 변수만 사용(C-05 usageRule). */
+
+@font-face {
+  font-family: 'Pretendard Variable';
+  font-weight: 45 920;
+  font-style: normal;
+  font-display: swap;
+  src: url('../../../resources/fonts/PretendardVariable.woff2') format('woff2-variations');
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* 브라우저 기본 부품(스크롤바 · 선택 목록 펼침)도 테마 명암을 따르게 한다. */
+.theme-nocturne { color-scheme: dark; }
+.theme-paper { color-scheme: light; }
+
+body {
+  background: var(--bg-shell);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+input,
+textarea,
+.bubble,
+.md,
+.md-source,
+.xterm,
+.selectable {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+code,
+pre,
+.mono {
+  font-family: var(--font-mono);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.app {
+  height: 100%;
+  background: var(--bg-shell);
+  color: var(--text-primary);
+}
+
+.app-shell {
+  --titlebar-height: 36px;
+  height: 100%;
+  display: grid;
+  grid-template-rows: var(--titlebar-height) minmax(0, 1fr);
+  background: var(--bg-shell);
+  color: var(--text-primary);
+}
+
+.app-content {
+  min-height: 0;
+  height: 100%;
+  position: relative;
+  overflow: hidden;
+}
+
+/* --- 상태 알약 --- */
+.pill {
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-semibold);
+  padding: 2px 6px;
+  border-radius: var(--radius-xs);
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+/* 색 의미 규칙(docs/design/v1.1/COLOR_RULES.md, DEC-78): 역할 클래스 6종은 --sem-* 별칭만 쓴다. */
+.tone-danger { background: var(--sem-danger-bg); color: var(--sem-danger); }
+.tone-caution { background: var(--sem-caution-bg); color: var(--sem-caution); }
+.tone-routine { background: var(--sem-routine-bg); color: var(--sem-routine); }
+.tone-progress { background: var(--sem-progress-bg); color: var(--sem-progress); }
+.tone-success { background: var(--sem-success-bg); color: var(--sem-success); }
+.tone-neutral { background: var(--sem-neutral-bg); color: var(--sem-neutral); }
+/* 기존 이름은 화면 이관(P2)이 끝날 때까지 유지하고 값만 새 역할 별칭을 가리킨다. */
+.tone-err { background: var(--sem-danger-bg); color: var(--sem-danger); }
+.tone-warn { background: var(--sem-caution-bg); color: var(--sem-caution); }
+.tone-accent { background: var(--sem-routine-bg); color: var(--sem-routine); }
+.tone-run { background: var(--sem-progress-bg); color: var(--sem-progress); }
+.tone-done { background: var(--sem-success-bg); color: var(--sem-success); }
+.tone-muted { background: var(--sem-neutral-bg); color: var(--sem-neutral); }
+
+/* --- 버튼 --- */
+.btn {
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  cursor: pointer;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+.btn:hover:not(:disabled) { border-color: var(--accent); }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.btn-accent { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+.btn-ghost { background: transparent; }
+.btn-danger { background: var(--st-err-bg); color: var(--st-err); border-color: var(--st-err); }
+.btn-danger.on { background: var(--st-err); color: var(--accent-text); }
+.btn-sm { padding: 2px 8px; font-size: var(--fs-xs); }
+
+/* --- 세그먼트 토글 --- */
+.seg {
+  display: inline-flex;
+  background: var(--bg-card);
+  border: 1px solid var(--line-hair);
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  gap: 2px;
+}
+.seg button {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+  padding: 3px 9px;
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.seg button.active { background: var(--accent); color: var(--accent-text); }
+
+/* --- AI 글리프 --- */
+.ai-glyph {
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-semibold);
+  width: 22px;
+  height: 20px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-card);
+  border: 1px solid var(--line-strong);
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+/* --- 입력 --- */
+.input,
+.select,
+.textarea {
+  width: 100%;
+  background: var(--bg-stage);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  padding: 6px 9px;
+  color: var(--text-primary);
+  font-size: var(--fs-md);
+}
+.textarea { resize: vertical; line-height: var(--lh-body); }
+.select { padding: 5px 8px; }
+.input:focus,
+.select:focus,
+.textarea:focus { border-color: var(--accent); outline: none; }
+
+.label {
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-bold);
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+/* --- 알림 상자 --- */
+.alert {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 9px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line-hair);
+  font-size: var(--fs-md);
+  color: var(--text-secondary);
+}
+.alert-badge {
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-bold);
+  padding: 1px 7px;
+  border-radius: var(--radius-xs);
+  white-space: nowrap;
+}
+.alert-ok { background: var(--st-done-bg); border-color: var(--st-done); }
+.alert-ok .alert-badge { background: var(--st-done); color: var(--accent-text); }
+.alert-warn { background: var(--st-warn-bg); border-color: var(--st-warn); }
+.alert-warn .alert-badge { background: var(--st-warn); color: var(--accent-text); }
+.alert-err { background: var(--st-err-bg); border-color: var(--st-err); }
+.alert-err .alert-badge { background: var(--st-err); color: var(--accent-text); }
+.alert-info { background: var(--st-run-bg); border-color: var(--st-run); }
+.alert-info .alert-badge { background: var(--st-run); color: var(--accent-text); }
+
+/* --- 카드 · 진행 막대 --- */
+.card {
+  background: var(--bg-card);
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+}
+.card.err { border-color: var(--st-err); }
+.card.warn { border-color: var(--st-warn); }
+
+.track {
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-elevated);
+  overflow: hidden;
+  display: flex;
+}
+.track > span { display: block; height: 100%; }
+/* TASK-160(Q-136:1 · DEC-241): 6-AI 회사 로고 상징 단일색 막대그래프 1안(정본 ai-quota-brand-colors-v1.html). 다크=Nocturne 기본, 라이트=Paper. HEX 0건(rgb만). */
+.fill-claude { background: rgb(224, 123, 86); }
+.fill-codex { background: rgb(16, 185, 129); }
+.fill-gemini, .fill-agy { background: rgb(66, 133, 244); }
+.fill-copilot { background: rgb(167, 139, 250); }
+.fill-deepseek { background: rgb(34, 211, 238); }
+.fill-grok { background: rgb(229, 231, 235); }
+.theme-paper .fill-claude, [data-theme='paper'] .fill-claude { background: rgb(198, 93, 59); }
+.theme-paper .fill-codex, [data-theme='paper'] .fill-codex { background: rgb(13, 148, 104); }
+.theme-paper .fill-gemini, .theme-paper .fill-agy, [data-theme='paper'] .fill-gemini, [data-theme='paper'] .fill-agy { background: rgb(37, 99, 235); }
+.theme-paper .fill-copilot, [data-theme='paper'] .fill-copilot { background: rgb(124, 58, 237); }
+.theme-paper .fill-deepseek, [data-theme='paper'] .fill-deepseek { background: rgb(8, 145, 178); }
+.theme-paper .fill-grok, [data-theme='paper'] .fill-grok { background: rgb(51, 65, 85); }
+.fill-progress { background: var(--accent); transition: width 0.2s ease; }
+
+.legend { display: flex; flex-wrap: wrap; gap: 10px; font-size: var(--fs-xs); color: var(--text-secondary); }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: var(--radius-pill); margin-right: 4px; }
+.dot-claude { background: rgb(224, 123, 86); }
+.dot-codex { background: rgb(16, 185, 129); }
+.dot-gemini, .dot-agy { background: rgb(66, 133, 244); }
+.dot-copilot { background: rgb(167, 139, 250); }
+.dot-deepseek { background: rgb(34, 211, 238); }
+.dot-grok { background: rgb(229, 231, 235); }
+.theme-paper .dot-claude, [data-theme='paper'] .dot-claude { background: rgb(198, 93, 59); }
+.theme-paper .dot-codex, [data-theme='paper'] .dot-codex { background: rgb(13, 148, 104); }
+.theme-paper .dot-gemini, .theme-paper .dot-agy, [data-theme='paper'] .dot-gemini, [data-theme='paper'] .dot-agy { background: rgb(37, 99, 235); }
+.theme-paper .dot-copilot, [data-theme='paper'] .dot-copilot { background: rgb(124, 58, 237); }
+.theme-paper .dot-deepseek, [data-theme='paper'] .dot-deepseek { background: rgb(8, 145, 178); }
+.theme-paper .dot-grok, [data-theme='paper'] .dot-grok { background: rgb(51, 65, 85); }
+
+.muted { color: var(--text-muted); }
+.secondary { color: var(--text-secondary); }
+.small { font-size: var(--fs-xs); }
+.row { display: flex; align-items: center; gap: 8px; }
+.row-between { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.grow { flex: 1; min-width: 0; }
+.stack { display: flex; flex-direction: column; gap: 10px; }
+.hidden { display: none !important; }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.thinking-progress {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+}
+.thinking-dots {
+  display: inline-flex;
+  min-width: 1em;
+  justify-content: flex-start;
+  gap: 2px;
+  line-height: 1;
+}
+.thinking-dots.is-animated > span {
+  opacity: 0.25;
+  animation: thinking-dot 1.2s steps(2, end) infinite;
+}
+.thinking-dots.is-animated > span:nth-child(2) { animation-delay: 0.2s; }
+.thinking-dots.is-animated > span:nth-child(3) { animation-delay: 0.4s; }
+.thinking-dots.is-static::before { content: '…'; }
+@keyframes thinking-dot {
+  50%, 100% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+  .thinking-dots.is-animated > span { display: none; }
+  .thinking-dots.is-animated::before { content: '…'; }
+}
+
+/* TASK-167(DEC-249): Google OTP 오프라인 QR 코드 — 다크/라이트 테마 모두 스캔되도록 흰 배경·진한 검정 모듈 고정(HEX 0건). */
+.otp-qr-box {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line-hair);
+  background: rgb(255, 255, 255);
+  width: fit-content;
+}
+.otp-qr-svg {
+  display: block;
+  width: 184px;
+  height: 184px;
+  shape-rendering: crispEdges;
+}
+.otp-qr-bg { fill: rgb(255, 255, 255); }
+.otp-qr-fg { fill: rgb(17, 24, 39); }

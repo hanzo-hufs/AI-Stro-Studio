@@ -1,0 +1,28 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "jsx": "react-jsx",
+    "types": ["node", "vite/client"],
+    "noEmit": true
+  },
+  "include": ["tests/**/*.ts", "vite.config.ts", "vitest.config.ts"],
+  "exclude": [
+    "tests/unit/renderer/activity.test.ts",
+    "tests/unit/renderer/chat-stream.test.ts",
+    "tests/unit/renderer/head-failover.test.ts",
+    "tests/unit/renderer/role-retire.test.ts",
+    "tests/unit/renderer/task-lifecycle.test.ts",
+    "tests/unit/renderer/v11-ux.test.ts",
+    "tests/unit/renderer/bg-status.test.ts",
+    "tests/unit/renderer/composer-footer.test.ts",
+    "tests/unit/renderer/dispatch.test.ts",
+    "tests/unit/renderer/four-ai-ui.test.ts",
+    "tests/unit/renderer/office.test.ts",
+    "tests/unit/renderer/pixelbot.test.ts",
+    "tests/unit/renderer/settings-quota.test.ts",
+    "tests/unit/renderer/v101-hotfix-and-ux.test.ts"
+  ]
+}

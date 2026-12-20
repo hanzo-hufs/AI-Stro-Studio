@@ -1,0 +1,108 @@
+/*
+ * TASK-179(DEC-107 · DEC-260): 조직 개편 UI — Head 채팅 개편 카드 · 동결 모달 · OrgTab 담당 범위/그룹/일괄 변경.
+ * HEX 0건(tokens.css 변수만 사용) · 인라인 style 0건.
+ */
+
+/* 개편 카드 (시안 A: org-restructure-ui-A-chat-card.html) */
+.org-restructure-card { border-color: var(--accent); gap: 10px; }
+.org-tag { color: var(--accent); font-size: var(--fs-xs); font-weight: var(--fw-semibold); letter-spacing: 0.04em; }
+.org-title { margin: 0; font-size: var(--fs-lg); font-weight: var(--fw-bold); color: var(--text-primary); overflow-wrap: anywhere; }
+.org-reason { margin: 0; }
+.org-ba { display: grid; grid-template-columns: minmax(0, 1fr) 28px minmax(0, 1fr); gap: 8px; align-items: center; }
+.org-ba-col { background: var(--bg-elevated); border-radius: var(--radius-md); padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; font-size: var(--fs-md); }
+.org-ba-head { color: var(--text-secondary); font-size: var(--fs-xs); margin-bottom: 2px; }
+.org-ba-row { color: var(--text-primary); overflow-wrap: anywhere; }
+.org-ba-row.is-new { color: var(--accent); font-weight: var(--fw-semibold); }
+.org-ba-row.is-gone { color: var(--text-muted); text-decoration: line-through; }
+.org-ba-arrow { text-align: center; color: var(--accent); font-size: var(--fs-xl); font-weight: var(--fw-bold); }
+.org-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.org-metric { background: var(--bg-elevated); border-radius: var(--radius-md); padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.org-metric b { font-size: var(--fs-lg); color: var(--text-primary); overflow-wrap: anywhere; }
+.org-metric span { color: var(--text-muted); font-size: var(--fs-meta); }
+.org-metric.tone-warn b { color: var(--st-warn); }
+.org-metric.tone-good b { color: var(--st-done); }
+.org-details { background: var(--bg-elevated); border-radius: var(--radius-md); padding: 8px 12px; font-size: var(--fs-sm); }
+.org-details summary { cursor: pointer; font-weight: var(--fw-semibold); color: var(--text-primary); }
+.org-details ul { margin: 6px 0 2px 18px; padding: 0; color: var(--text-secondary); display: flex; flex-direction: column; gap: 3px; }
+.org-details.org-irrev { border: 1px solid var(--st-err); background: var(--st-err-bg); }
+.org-details.org-irrev summary { color: var(--st-err); }
+.org-confirm { display: flex; gap: 8px; align-items: flex-start; font-size: var(--fs-sm); color: var(--st-warn); cursor: pointer; }
+.org-confirm input { margin-top: 2px; flex: none; accent-color: var(--accent); }
+.org-feedback { display: flex; flex-direction: column; gap: 4px; }
+.org-feedback-input { min-height: 66px; }
+.org-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+/* TASK-193(DEC-271): 진행 중 작업 보호 — 안내 1줄 · [지금 적용] 인라인 2차 확인 */
+.org-busy-note { margin: 0; color: var(--st-warn); }
+.org-apply-confirm { display: flex; flex-direction: column; gap: 8px; padding: 8px 12px; border-radius: var(--radius-md); border: 1px solid var(--st-err); background: var(--st-err-bg); font-size: var(--fs-sm); color: var(--text-primary); }
+.org-apply-confirm-text { margin: 0; }
+.org-apply-confirm-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+
+/* 승인 이후 상태 줄 */
+.org-status-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  border: 1px solid var(--line-hair);
+  font-size: var(--fs-sm);
+  color: var(--text-primary);
+}
+.org-status-line.is-running { border-color: var(--accent); }
+.org-status-line.is-completed { border-color: var(--st-done); }
+.org-status-line.is-failed { border-color: var(--st-err); }
+.org-status-dot { width: 9px; height: 9px; border-radius: var(--radius-pill); background: var(--accent); flex: none; }
+.org-status-dot.is-done { background: var(--st-done); }
+.org-status-dot.is-err { background: var(--st-err); }
+.org-status-dot.is-running { animation: org-pulse 1.4s ease-in-out infinite; }
+@keyframes org-pulse { 50% { opacity: 0.3; } }
+@media (prefers-reduced-motion: reduce) { .org-status-dot.is-running { animation: none; } }
+.org-status-text { color: var(--text-secondary); min-width: 0; overflow-wrap: anywhere; }
+.org-status-action { margin-left: auto; }
+.org-status-bar { flex: 1 1 120px; height: 6px; border-radius: var(--radius-pill); background: var(--bg-terminal); overflow: hidden; display: flex; }
+.org-status-bar-fill { display: block; height: 100%; background: var(--accent); }
+.org-status-step { font-size: var(--fs-meta); color: var(--text-secondary); white-space: nowrap; }
+
+/* 실행 중 동결 오버레이 */
+.org-freeze-backdrop { z-index: 80; }
+.org-freeze-modal { width: min(460px, 100%); }
+.org-freeze-step { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: var(--radius-md); background: var(--bg-card); border: 1px solid var(--line-hair); font-size: var(--fs-sm); }
+
+/* 대화 상단 상태 띠 */
+.org-ribbon {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  border: 1px solid var(--line-hair);
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+.org-ribbon strong { color: var(--text-primary); }
+.org-ribbon-running { border-color: var(--accent); }
+.org-ribbon-completed { border-color: var(--st-done); }
+.org-ribbon-failed { border-color: var(--st-err); }
+.org-ribbon-close { margin-left: auto; }
+
+/* OrgTab: 담당 범위 · 팀 그룹 · 다중 선택 일괄 변경 */
+.org-role-title { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.org-select-check { flex: none; }
+.org-group-badge { white-space: nowrap; }
+.org-scope-line { margin: 0; overflow-wrap: anywhere; }
+.org-batch-bar { border-color: var(--accent); }
+.org-batch-fields { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 6px; align-items: center; }
+
+/* TASK-309(DEC-477): 조직 개편·부서 제안 중앙 팝업 */
+.org-proposal-modal-backdrop { z-index: 70; }
+.org-proposal-modal { width: min(760px, 100%); max-height: min(86vh, 900px); display: flex; flex-direction: column; }
+.org-proposal-modal .panel-head { display: flex; align-items: center; gap: 8px; }
+.org-proposal-modal-close { margin-left: auto; }
+.org-proposal-modal-body { overflow-y: auto; min-height: 0; flex: 1 1 auto; }
+.org-proposal-modal-hint { margin: 0; padding: 8px 14px; border-top: 1px solid var(--line-hair); }
+.org-proposal-open { margin-left: auto; }

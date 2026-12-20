@@ -1,0 +1,38 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+desktop.ini
+*.tmp
+*.bak
+
+# Kit bootstrap temp files (E-10)
+.kit_tmp*
+
+# OneDrive / Cloud Sync conflict copies
+*-DESKTOP-*.md
+*-LAPTOP-*.md
+
+# Logs & crash dumps
+*.log
+*.stackdump
+
+# AI-Stro v5 app (TASK-012): dependencies & build outputs
+app/node_modules/
+app/dist/
+app/out/
+app/release/
+app/coverage/
+app/test-results/
+app/playwright-report/
+app/*.tsbuildinfo
+app/resources/mingit/
+
+# Root-level dependencies & test cache
+node_modules/
+app/.vitest/
+
+# App-generated restart temp files (Q-237)
+_ai_hub/00_plan/RESTART_FORCED.json
+_ai_hub/00_plan/RESTART_HANDOVER.md
+_ai_hub/00_plan/RESTART_HANDOVER.md.prev
+_ai_hub/00_plan/RESTART_RESUME.json

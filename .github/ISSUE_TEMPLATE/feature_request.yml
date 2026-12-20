@@ -1,0 +1,35 @@
+name: Feature Request / 기능 제안
+description: Suggest an improvement or new feature for AI-Stro Studio / AI-Stro Studio의 개선 사항이나 새 기능을 제안합니다.
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for sharing an idea! / 좋은 아이디어를 공유해 주셔서 감사합니다!
+        For open-ended questions or general feedback, consider using GitHub Discussions.
+        자유 질문이나 일반 의견은 GitHub Discussions를 이용해 주세요.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / 해결하려는 문제
+      description: What friction or limitation are you running into?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposed-ux
+    attributes:
+      label: Proposed UX / 제안하는 동작 및 UX
+      description: Describe how you would like this feature to work.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives / 고려한 대안 (Optional / 선택)
+      description: Any workarounds or alternative approaches you considered?
+    validations:
+      required: false

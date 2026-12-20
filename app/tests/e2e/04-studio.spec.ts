@@ -1,0 +1,81 @@
+import { distinctColors, expect, snap, test } from './support/harness';
+import { expectCleanLayout } from './support/layout';
+import { IT_TOPIC, createProjectQuick, enterStudioFromSetup } from './support/wizard';
+
+test('지휘실: 대화와 PTY 전환, 분할, 테마, 진단 팝업 및 재시작', async ({ aistro }) => {
+  const { page } = aistro;
+  await createProjectQuick(page, { name: 'STUDIO_A', dirPath: aistro.projectDir('STUDIO_A'), topic: IT_TOPIC });
+  await enterStudioFromSetup(page);
+  const sessions = page.locator('.stage-split > .session:visible');
+  const head = sessions.first();
+  const group = head.getByRole('group', { name: '실행 면 전환' });
+  const split = page.getByRole('group', { name: '분할' });
+  const state = head.locator('.stage-topbar .pill');
+  await expect(group.getByRole('button', { name: '대화', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await head.locator('textarea.textarea').fill('text E2E 점검 메시지');
+  await head.getByRole('button', { name: '전송', exact: true }).click();
+  await expect(head.getByText('PING', { exact: true }).last()).toBeVisible();
+  await expect(state).toHaveText('입력 대기');
+  await expectCleanLayout(aistro.app, page, '네이티브 대화');
+  await snap(page, '04-chat');
+
+  await group.getByRole('button', { name: '터미널', exact: true }).click();
+  const term = head.locator('.raw-term');
+  await expect(term).toBeVisible();
+  await expect(state).toHaveText('입력 대기', { timeout: 30_000 });
+  await expect(head.locator('textarea.textarea')).toHaveCount(0);
+  const rect = await term.boundingBox();
+  expect(rect).not.toBeNull();
+  await expect.poll(() => distinctColors(aistro.app, rect!)).toBeGreaterThan(8);
+  await term.click();
+  await page.keyboard.type('terminal-direct-input');
+  await page.keyboard.press('Enter');
+  await expect.poll(() => aistro.fakeInputs()).toEqual(['terminal-direct-input']);
+  await expect(state).toHaveText('입력 대기', { timeout: 30_000 });
+  await expectCleanLayout(aistro.app, page, 'PTY 터미널');
+
+  await group.getByRole('button', { name: '대화', exact: true }).click();
+  await expect(term).toBeHidden();
+  await expect(head.getByText('text E2E 점검 메시지', { exact: true })).toBeVisible();
+  await expect(state).toHaveText('입력 대기');
+  await split.getByRole('button', { name: '2분할' }).click();
+  await expect(sessions).toHaveCount(2);
+  const [left, right] = await Promise.all([sessions.nth(0).boundingBox(), sessions.nth(1).boundingBox()]);
+  expect(left && right).not.toBeNull();
+  expect(Math.abs(left!.width - right!.width)).toBeLessThanOrEqual(2);
+  expect(right!.x).toBeGreaterThanOrEqual(left!.x + left!.width - 1);
+  await expectCleanLayout(aistro.app, page, '2분할 대화');
+  await split.getByRole('button', { name: '1분할' }).click();
+  await expect(sessions).toHaveCount(1);
+
+  await page.getByRole('button', { name: /현황판/ }).click();
+  await expect(page.locator('.page-title')).toContainText('현황판');
+  await expect(sessions).toHaveCount(0);
+  await page.getByRole('button', { name: /민감 승인함/ }).first().click();
+  const drawer = page.getByRole('dialog', { name: '민감 승인함' });
+  await expect(drawer).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(drawer).toBeHidden();
+
+  await page.getByRole('button', { name: '전역 설정' }).click();
+  await page.getByRole('tab', { name: /화면/ }).click();
+  const theme = page.getByRole('group', { name: '테마' });
+  await theme.getByRole('button', { name: 'Atelier Paper (라이트)' }).click();
+  await expect(page.locator('html')).toHaveClass(/theme-paper/);
+  await expectCleanLayout(aistro.app, page, '라이트 설정');
+  await page.getByRole('tab', { name: /공식 CLI/ }).click();
+  await page.getByRole('button', { name: '첫 실행 진단 다시 열기' }).click();
+  const firstRun = page.getByRole('dialog', { name: '첫 실행 설정' });
+  await expect(firstRun).toBeVisible();
+  await expect(firstRun).toContainText('무료 계정 기준 최소 실행 조건을 충족했습니다.');
+  await expect(page.locator('.studio-shell')).toHaveAttribute('inert', /.*/);
+  await firstRun.getByRole('button', { name: '닫기' }).click();
+  await expect(firstRun).toBeHidden();
+
+  const { page: reopened, report } = await aistro.restart();
+  expect(report.forced).toBe(false);
+  expect(report.orphans).toEqual([]);
+  await expect(reopened.locator('html')).toHaveClass(/theme-paper/);
+  await expect(reopened.locator('.ws-name')).toHaveText('STUDIO_A');
+  expect(aistro.errorLog()).toEqual([]);
+});

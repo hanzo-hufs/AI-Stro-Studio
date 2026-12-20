@@ -1,0 +1,136 @@
+/* TASK-318 · REQ-2: 채팅창 `/` 슬래시 명령어 자동완성 팝업 스타일 (DEC-481).
+ * DEC-33: HEX 색상 리터럴 0건. tokens.css 디자인 토큰(var(--*))과 rgba()만 사용한다(nocturne·paper 양쪽 테마 WCAG AA 충족).
+ * 기존 `@부서명` 팝업(.v16-mention-popup)과 동일한 시각 톤·층위·둥근 모서리를 유지한다. */
+
+.slash-popover {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  min-width: 280px;
+  max-width: min(460px, 100%);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: var(--fs-md);
+  overflow: hidden;
+}
+
+.slash-popover-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 4px;
+}
+
+.slash-popover-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.slash-popover-item:hover,
+.slash-popover-item.is-active {
+  background: var(--accent-soft);
+}
+
+.slash-popover-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.slash-popover-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.slash-popover-cmd {
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--fs-md);
+  font-weight: var(--fw-semibold);
+  white-space: nowrap;
+}
+
+.slash-popover-item.is-active .slash-popover-cmd {
+  color: var(--accent);
+}
+
+.slash-popover-arg {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slash-popover-badge {
+  margin-left: auto;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-semibold);
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.slash-popover-badge--app {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.slash-popover-badge--cli {
+  background: var(--sem-progress-bg);
+  color: var(--sem-progress);
+}
+
+.slash-popover-desc {
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slash-popover-footer {
+  padding: 5px 10px;
+  border-top: 1px solid var(--line-hair);
+  background: var(--bg-card);
+  color: var(--text-muted);
+  font-size: var(--fs-meta);
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 860px) {
+  .slash-popover {
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
+  }
+}

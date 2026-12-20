@@ -1,0 +1,364 @@
+/*
+ * TASK-145(DEC-209·DEC-219): 세션 대화창 보조 스타일. layout.css(병렬 작업 중)와 겹치지 않게 분리했다.
+ * DEC-33: HEX 컬러 0건(tokens.css 변수·rgb()만), JSX 인라인 style 0건. nocturne·paper 두 테마 모두 토큰으로 가독성을 유지한다.
+ */
+
+/* `↓ 맨 아래로` — .stream(세로 flex 스크롤 영역) 안에서 스크롤 위치와 무관하게 우측 하단에 붙어 떠 있다. 가로 스크롤을 만들지 않는다. */
+.chat-jump-bottom {
+  position: sticky;
+  bottom: 12px;
+  align-self: flex-end;
+  flex: 0 0 auto;
+  max-width: 100%;
+  margin-top: -2px;
+  padding: 6px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-pill);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: 0 2px 10px rgb(0 0 0 / 0.28);
+  cursor: pointer;
+  z-index: 2;
+}
+.chat-jump-bottom:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.chat-jump-bottom:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* 작성창 첨부 버튼(폴더 첨부 · 파일 첨부)을 우측으로 나란히 정렬한다(office.css의 개별 margin-left:auto 상쇄). */
+.composer-actions { justify-content: flex-end; }
+.composer-actions .attach-trigger { margin-left: 0; }
+
+/* TASK-152(DEC-230): 작업 한 줄 요약 — 긴 문자열은 2줄까지 보이고 말줄임, 전체 문장은 title 툴팁으로 확인한다. HEX·인라인 style 없음. */
+.task-title-line {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-meta);
+  line-height: 1.35;
+}
+.bot-task-line { margin-bottom: 4px; color: var(--text-primary); font-weight: 600; }
+
+/* 같은 오류가 15초 안에 반복되어 한 카드로 합쳐졌을 때의 `×N` 배지(TASK-152). */
+.repeat-count { flex: none; font-variant-numeric: tabular-nums; font-weight: 700; }
+
+/* TASK-155(DEC-227 · DEC-141): 아이디어 메모(인스펙터 로컬 전용) · 단축키 안내 모달 · 글자 배율. HEX 0건 · 인라인 style 0건. */
+/* TASK-226(DEC-336): 여러 줄 아이디어 메모 입력칸 — 내용에 맞춰 자동 확장(높이는 JS가 --idea-memo-height로 계산), 모서리로 세로 조절, 최대 화면 높이 40%에서 스크롤. HEX 0건 · 인라인 style 0건. */
+.idea-memo-form { display: flex; gap: 6px; align-items: flex-end; }
+.idea-memo-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--fs-sm);
+  padding: 5px 8px;
+  line-height: var(--lh-body);
+  height: var(--idea-memo-height, auto);
+  min-height: 34px;
+  max-height: 40vh;
+  resize: vertical;
+  overflow-y: auto;
+  white-space: pre-wrap;
+}
+.idea-memo-add { flex: none; }
+.idea-memo-note { line-height: 1.35; }
+.idea-memo-head-blocked { line-height: 1.35; color: var(--sem-caution); }
+.idea-memo-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+}
+.idea-memo-item.done .idea-memo-text { color: var(--text-muted); text-decoration: line-through; }
+.idea-memo-check { display: flex; align-items: flex-start; gap: 6px; min-width: 0; flex: 1 1 auto; cursor: pointer; }
+.idea-memo-check input { margin-top: 2px; flex: none; accent-color: var(--accent); }
+.idea-memo-text { color: var(--text-primary); font-size: var(--fs-sm); line-height: 1.4; overflow-wrap: anywhere; white-space: pre-wrap; }
+.idea-memo-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; flex: none; }
+.idea-memo-send { color: var(--accent); }
+.idea-memo-send:disabled { color: var(--text-muted); cursor: not-allowed; opacity: 0.6; }
+.idea-memo-sent { flex: none; font-size: var(--fs-meta); }
+.idea-memo-notice { flex: 1 1 100%; line-height: 1.35; }
+.idea-memo-notice.is-ok { color: var(--sem-success); }
+.idea-memo-notice.is-err { color: var(--sem-danger); }
+.idea-memo-delete { flex: none; }
+/* TASK-296: 저장된 메모 우클릭 인라인 수정. HEX 0건 · 인라인 style 0건. */
+.idea-memo-edit-form { display: flex; flex-direction: column; gap: 6px; flex: 1 1 100%; min-width: 0; }
+.idea-memo-edit-input {
+  width: 100%;
+  min-width: 0;
+  font-size: var(--fs-sm);
+  padding: 5px 8px;
+  line-height: var(--lh-body);
+  min-height: 68px;
+  max-height: 40vh;
+  resize: vertical;
+  overflow-y: auto;
+  white-space: pre-wrap;
+}
+.idea-memo-edit-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
+.idea-memo-edit-save { flex: none; }
+.idea-memo-edit-cancel { flex: none; }
+
+.shortcut-help-backdrop { z-index: 70; }
+.shortcut-help-panel { width: min(560px, 100%); }
+.shortcut-help-panel:focus { outline: none; }
+.shortcut-help-table { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
+.shortcut-help-table th {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line-strong);
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-bold);
+}
+.shortcut-help-table td { padding: 7px 8px; border-bottom: 1px solid var(--line-hair); vertical-align: top; color: var(--text-secondary); }
+.shortcut-key {
+  display: inline-block;
+  padding: 2px 7px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-xs);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+.shortcut-label { color: var(--text-primary); font-weight: var(--fw-semibold); white-space: nowrap; }
+.shortcut-desc { overflow-wrap: anywhere; }
+.shortcut-help-note { margin: 0; }
+
+/* 글자 배율: min-height 100vh 기준으로 확대·축소하고 넘치는 세로 스크롤을 허용한다. */
+.studio-shell.ui-zoom-90 { zoom: 0.9; min-height: 111.12vh; }
+.studio-shell.ui-zoom-100 { zoom: 1; }
+.studio-shell.ui-zoom-110 { zoom: 1.1; min-height: 90.91vh; }
+.studio-shell.ui-zoom-120 { zoom: 1.2; min-height: 83.34vh; }
+
+/* TASK-175(DEC-142 · DEC-143 · TASK-087 후속): 승인 묶음 카드 · 이미지 순번 배지 · 전송됨 배지. HEX 0건 · 인라인 style 0건. */
+.approval-bundle-card {
+  border: 2px solid var(--st-warn);
+  background: var(--st-warn-bg);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: var(--fs-md);
+}
+.approval-bundle-head { gap: 8px; flex-wrap: wrap; }
+.approval-bundle-count { flex: none; white-space: nowrap; }
+.approval-bundle-toggle { flex: none; white-space: nowrap; }
+.approval-bundle-items { display: flex; flex-direction: column; gap: 6px; }
+.approval-bundle-item {
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.approval-bundle-item-title { font-size: var(--fs-sm); color: var(--text-primary); font-weight: var(--fw-semibold); overflow-wrap: anywhere; }
+.approval-bundle-detail {
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-xs);
+  background: var(--bg-terminal);
+  font-size: var(--fs-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 180px;
+  overflow-y: auto;
+}
+.approval-bundle-actions { flex-wrap: wrap; gap: 6px; }
+
+.composer-thumb-wrap { position: relative; display: inline-flex; flex: none; }
+.composer-thumb-index {
+  position: absolute;
+  left: -4px;
+  top: -4px;
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-bold);
+  line-height: 1.35;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.msg-sent-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--st-done);
+  background: var(--st-done-bg);
+  color: var(--st-done);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-semibold);
+  white-space: nowrap;
+}
+
+/* TASK-238(DEC-376 · REQ-3): 앱이 보낸 메시지 접기(handover-fold 공통 규칙 재사용) — 종류 라벨·줄 수 표시. HEX 0건. */
+.app-turn-fold { border-style: dashed; }
+.app-turn-fold-summary { font-weight: var(--fw-semibold); }
+.app-turn-fold[open] > .app-turn-fold-summary .handover-fold-hint { display: none; }
+
+.preview-links-fold {
+  margin-top: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+}
+
+.preview-links-fold-summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+}
+
+.preview-links-fold[open] > .preview-links-fold-summary .preview-links-fold-hint { display: none; }
+
+/* TASK-241: 같은 타임라인의 AI 교체·복귀 구분선. HEX 0건. */
+.failover-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 8px 0 4px;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+}
+.failover-divider::before,
+.failover-divider::after {
+  content: '';
+  flex: 1 1 auto;
+  height: 1px;
+  background: var(--line-strong);
+}
+.failover-divider > span {
+  flex: 0 1 auto;
+  max-width: 80%;
+  text-align: center;
+  white-space: normal;
+}
+
+/* TASK-435(DEC-533): 오프스크린 완료 턴 레이아웃·페인트 생략(현재 스트리밍 턴·열린 승인·입력창 제외로 스크롤 앵커·Ctrl+F·인용·포커스 보존). */
+.stream {
+  overflow-anchor: none;
+}
+
+.stream-content {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: inherit;
+}
+
+.stream-content > .is-settled-turn,
+.stream > .is-settled-turn {
+  contain: layout style;
+}
+.deep-research-fold {
+  margin-top: 8px;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+
+.deep-research-fold > summary {
+  cursor: pointer;
+}
+
+.deep-research-fold-body {
+  margin: 6px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.feedback-card-textarea {
+  resize: vertical;
+  min-height: 56px;
+  max-height: 280px;
+}
+
+/* TASK-468(축 C-1): 딥리서치 출처 요약 · 보고서 복사 카드. DEC-33: HEX 0 · 인라인 style 0. */
+.deep-research-report-card {
+  margin-top: 8px;
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  padding: 6px 10px;
+  font-size: var(--fs-sm);
+}
+.deep-research-report-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+}
+.deep-research-report-summary::-webkit-details-marker {
+  display: none;
+}
+.deep-research-report-title {
+  color: var(--text-primary);
+  font-weight: var(--fw-semibold);
+}
+.deep-research-report-copy {
+  flex: none;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+  padding: 2px 8px;
+}
+.deep-research-report-list {
+  margin: 8px 0 2px;
+  padding-left: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.deep-research-report-item {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.deep-research-report-idx {
+  flex: none;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+.deep-research-report-link {
+  color: var(--accent);
+  text-decoration: none;
+}
+.deep-research-report-link:hover {
+  text-decoration: underline;
+}
+.deep-research-report-file code {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--text-primary);
+}
+

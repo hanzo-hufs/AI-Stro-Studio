@@ -1,0 +1,17 @@
+# GitHub release archive에서 개발 저장소 전용 테스트 기록 및 v5 앱 소스 제외 (E-6, DEC-27)
+_ai_hub/ export-ignore
+_ai_hub/** export-ignore
+README_SETUP.md export-ignore
+app/ export-ignore
+app/** export-ignore
+docs/ export-ignore
+docs/** export-ignore
+
+# 계약 파일 SHA-256 해시의 Windows/POSIX 줄바꿈(CRLF/LF) 거짓 불일치 방지 (v4.0 / v5.0)
+contracts/** text eol=lf
+app/contracts/** text eol=lf
+
+# Head 고정 규칙 정본: SHA-256 고정 파일이라 줄바꿈을 LF로 고정 (DEC-80, TASK-069 리뷰)
+_ai_hub/00_plan/HEAD_RULES.md text eol=lf
+# 배포 키트에 동봉하는 Head 고정 규칙 사본: 정본과 바이트 동일해야 하므로 LF 고정 (DEC-87, TASK-075)
+kit/templates/head_rules.md text eol=lf

@@ -1,0 +1,9 @@
+# Intentional fake secret fixtures used exclusively by unit tests
+# to verify runtime secret masking (`redactSecrets`) and env stripping.
+# No real credentials exist in these test files.
+
+app/tests/unit/v110-audit-fixes-b.test.ts
+app/tests/unit/remote-approval/discord-notice.test.ts
+app/tests/unit/shutdown/
+app/tests/unit/mcp-toolbox/
+app/tests/unit/v1120-security-hardening.test.ts

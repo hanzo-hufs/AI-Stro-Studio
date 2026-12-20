@@ -1,0 +1,545 @@
+/* v1.8.0 (TASK-348 / DEC-492): GuideView 전 챕터 상단 인터랙티브 스크린샷 슬라이드 · SVG 번호 콜아웃 핀 · 라이트박스.
+ * DEC-33 엄격 준수: HEX 색상 리터럴 0건 — tokens.css 변수(var(--*))와 rgba()만 사용. */
+
+.guide-slide-viewer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 18px;
+  padding: 14px;
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-lg);
+  background: var(--bg-card);
+  color: var(--text-primary);
+}
+
+.guide-slide-viewer:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.guide-slide-head,
+.guide-lightbox-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.guide-slide-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
+.guide-slide-title {
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-semibold);
+  color: var(--text-primary);
+  line-height: 1.35;
+}
+
+.guide-slide-caption {
+  margin: 0;
+  font-size: var(--fs-md);
+  color: var(--text-secondary);
+  line-height: var(--lh-body);
+}
+
+.guide-slide-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.guide-slide-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.guide-slide-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.guide-slide-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.guide-slide-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.guide-slide-zoom-btn {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.guide-slide-counter {
+  min-width: 44px;
+  text-align: center;
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+}
+
+.guide-slide-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-md);
+  background: var(--bg-terminal);
+}
+
+.guide-slide-stage.is-zoomable {
+  cursor: zoom-in;
+}
+
+.guide-slide-stage.is-zoomable:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.guide-slide-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  user-select: none;
+}
+
+.guide-pin-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.guide-pin {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.guide-pin:focus-visible {
+  outline: none;
+}
+
+.guide-pin-ring {
+  fill: var(--accent-soft);
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  transform: scaleX(0.625);
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+
+.guide-pin-circle {
+  fill: var(--accent);
+  stroke: var(--accent-text);
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+  transform-box: fill-box;
+  transform-origin: center;
+  transform: scaleX(0.625);
+  transition: transform 0.14s ease;
+}
+
+.guide-pin-text {
+  fill: var(--accent-text);
+  font-family: var(--font-mono);
+  font-size: 3.1px;
+  font-weight: var(--fw-bold);
+  user-select: none;
+  pointer-events: none;
+  transform-box: fill-box;
+  transform-origin: center;
+  transform: scaleX(0.625);
+}
+
+.guide-pin.is-active .guide-pin-ring,
+.guide-pin:hover .guide-pin-ring,
+.guide-pin:focus-visible .guide-pin-ring {
+  opacity: 1;
+  transform: scaleX(0.72) scaleY(1.15);
+}
+
+.guide-pin.is-active .guide-pin-circle,
+.guide-pin:hover .guide-pin-circle,
+.guide-pin:focus-visible .guide-pin-circle {
+  fill: var(--st-warn);
+  transform: scaleX(0.72) scaleY(1.15);
+}
+
+.guide-slide-dots {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.guide-slide-dot {
+  width: 9px;
+  height: 9px;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-pill);
+  background: var(--bg-elevated);
+  cursor: pointer;
+}
+
+.guide-slide-dot:hover {
+  border-color: var(--accent);
+}
+
+.guide-slide-dot.is-active {
+  width: 22px;
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.guide-slide-dot:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.guide-pin-legend {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.guide-pin-legend-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-sm);
+  background: var(--bg-stage);
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+}
+
+.guide-pin-legend-item:hover,
+.guide-pin-legend-item.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+
+.guide-pin-legend-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.guide-pin-badge {
+  flex-shrink: 0;
+  font-size: var(--fs-md);
+  font-weight: var(--fw-bold);
+  color: var(--accent);
+  line-height: 1.25;
+}
+
+.guide-pin-legend-item.is-active .guide-pin-badge {
+  color: var(--st-warn);
+}
+
+.guide-pin-legend-text {
+  min-width: 0;
+}
+
+.guide-pin-legend-text strong {
+  color: var(--text-primary);
+  font-weight: var(--fw-semibold);
+}
+
+.guide-lightbox-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(15, 16, 18, 0.82);
+}
+
+.guide-lightbox-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(1160px, 100%);
+  max-height: 92vh;
+  overflow: auto;
+  padding: 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  box-shadow: var(--stage-shadow);
+}
+
+.guide-lightbox-close {
+  flex-shrink: 0;
+}
+
+@media (max-width: 820px) {
+  .guide-slide-viewer {
+    padding: 10px;
+  }
+
+  .guide-slide-controls {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .guide-pin-legend {
+    grid-template-columns: 1fr;
+  }
+
+  .guide-lightbox-backdrop {
+    padding: 10px;
+  }
+}
+
+/* TASK-365(DEC-508): 튜토리얼 상단 단계 여정 스텝 바 + 각 장 하단 이전/다음 단계 이동 버튼. */
+.guide-journey-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  color: var(--text-primary);
+}
+
+.guide-journey-steps {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  padding-bottom: 1px;
+}
+
+.guide-journey-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  max-width: 220px;
+  padding: 5px 10px;
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-pill);
+  background: var(--bg-stage);
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  line-height: 1.25;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.guide-journey-step:hover {
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.guide-journey-step:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.guide-journey-step.is-visited {
+  border-color: var(--line-strong);
+  background: var(--st-done-bg);
+  color: var(--text-primary);
+}
+
+.guide-journey-step.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text-primary);
+  font-weight: var(--fw-semibold);
+}
+
+.guide-journey-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line-strong);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-bold);
+}
+
+.guide-journey-step.is-visited .guide-journey-num {
+  border-color: var(--st-done);
+  background: var(--st-done);
+  color: var(--accent-text);
+}
+
+.guide-journey-step.is-active .guide-journey-num {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.guide-journey-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.guide-journey-progress {
+  flex-shrink: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+  white-space: nowrap;
+}
+
+.guide-step-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 20px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line-hair);
+}
+
+.guide-step-spacer {
+  flex: 1 1 auto;
+}
+
+.guide-step-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.guide-step-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.guide-step-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.guide-step-btn.is-next {
+  margin-left: auto;
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text-primary);
+  font-weight: var(--fw-semibold);
+}
+
+.guide-step-complete {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  padding: 6px 12px;
+  border: 1px solid var(--st-done);
+  border-radius: var(--radius-sm);
+  background: var(--st-done-bg);
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+  line-height: 1.35;
+}
+
+@media (max-width: 820px) {
+  .guide-journey-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .guide-journey-progress {
+    align-self: flex-end;
+  }
+
+  .guide-step-nav {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .guide-step-spacer {
+    display: none;
+  }
+
+  .guide-step-btn,
+  .guide-step-btn.is-next,
+  .guide-step-complete {
+    margin-left: 0;
+    width: 100%;
+    justify-content: center;
+  }
+}

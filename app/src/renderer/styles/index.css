@@ -1,0 +1,34 @@
+@import './tokens.css';
+@import './dev-mode.css';
+@import './base.css';
+@import './layout.css';
+@import './office.css';
+@import './chat-extras.css';
+@import './org-restructure.css';
+@import './v15-panels.css';
+@import './setup-session.css';
+@import './v16-features.css';
+@import './slash-commands.css';
+@import './v17-ui.css';
+@import './v18-quotes.css';
+@import './v18-guide-slides.css';
+@import './v18-mcp-org.css';
+@import './v19-away-screensaver.css';
+
+/* TASK-287: @부서명 자동완성 팝업(.v16-mention-popup)을 입력줄(.composer-bar) 기준으로 배치한다. HEX 0건. */
+.composer-bar { position: relative; }
+
+/* TASK-287(REQ-2·REQ-3): @부서명 참조 알림 1줄 · 사이드바 막힘 배지/접힌 스트립 점. tokens 변수만 사용(HEX 0건). */
+.v16-mention-notice { display: flex; align-items: center; gap: 8px; }
+.nav-blocker-badge { flex-shrink: 0; }
+.org-strip-blocker-dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--st-warn);
+  box-shadow: 0 0 0 1px var(--bg-shell);
+}
+.org-strip-session.has-blocker-ping { border-color: var(--st-warn); }

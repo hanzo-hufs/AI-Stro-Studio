@@ -1,0 +1,31 @@
+{
+  "conversation_id": "",
+  "status": "SUCCESS",
+  "response": "(합성 픽스처: 텍스트 표시는 쓰지 않음)",
+  "duration_seconds": 0,
+  "num_turns": 0,
+  "usage": { "input_tokens": 0, "output_tokens": 0, "thinking_tokens": 0, "cache_read_tokens": 0, "total_tokens": 0 },
+  "command": {
+    "name": "usage",
+    "data": {
+      "description": "Within each group, models share a weekly limit and a 5-hour limit.",
+      "groups": [
+        {
+          "name": "Gemini Models",
+          "description": "Models within this group: Model A, Model B",
+          "buckets": [
+            { "id": "gemini-weekly", "name": "Weekly Limit Remaining", "description": "합성 설명", "window": "weekly", "remaining_fraction": 0.75, "reset_time": "2026-12-17T00:00:00Z" },
+            { "id": "gemini-5h", "name": "Five Hour Limit Remaining", "window": "5h", "remaining_fraction": 0.5, "reset_time": "2026-12-11T05:00:00Z" }
+          ]
+        },
+        {
+          "name": "Claude and GPT models",
+          "description": "Models within this group: Model C",
+          "buckets": [
+            { "id": "3p-weekly", "name": "Weekly Limit Remaining", "window": "weekly", "remaining_fraction": 1 }
+          ]
+        }
+      ]
+    }
+  }
+}

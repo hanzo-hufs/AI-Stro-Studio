@@ -1,0 +1,543 @@
+/* TASK-375(DEC-513): 자리비움 전체화면 2D 오피스 화면보호기 셸 스타일.
+ * DEC-33 엄수: HEX 색상 리터럴 0건 — tokens.css 시맨틱 변수, rgba, color-mix만 사용한다.
+ */
+
+.away-ss-root {
+  --away-edge-tab-w: 44px;
+  --away-head-drawer-w: 360px;
+  --away-ease-panel: cubic-bezier(0.22, 1, 0.36, 1);
+
+  position: fixed;
+  inset: var(--titlebar-height, 36px) 0 0 0;
+  z-index: 50;
+  overflow: hidden;
+  background: var(--bg-shell);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  user-select: none;
+}
+
+/* 82% 실제 오피스 무대 영역 + 18% 시간대 연동 앰비언트 배경 여백 */
+.away-ss-stage-area {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  right: var(--away-edge-tab-w);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  transition: right 0.28s var(--away-ease-panel), background 0.35s ease;
+  background:
+    radial-gradient(ellipse 75% 65% at 50% 48%, color-mix(in srgb, var(--st-run) 24%, transparent) 0%, transparent 72%),
+    linear-gradient(180deg, color-mix(in srgb, var(--bg-shell) 86%, var(--st-run)) 0%, color-mix(in srgb, var(--bg-stage) 82%, var(--st-run)) 66%, color-mix(in srgb, var(--bg-shell) 88%, var(--st-done)) 84%, var(--bg-shell) 100%);
+}
+
+.away-ss-root[data-time-bucket="day"] .away-ss-stage-area {
+  background:
+    radial-gradient(ellipse 75% 65% at 50% 48%, color-mix(in srgb, var(--st-run) 30%, transparent) 0%, transparent 72%),
+    linear-gradient(180deg, color-mix(in srgb, var(--bg-stage) 66%, var(--st-run)) 0%, color-mix(in srgb, var(--bg-card) 62%, var(--st-run)) 68%, color-mix(in srgb, var(--bg-card) 72%, var(--st-done)) 85%, color-mix(in srgb, var(--bg-shell) 88%, var(--st-done)) 100%);
+}
+
+.away-ss-root[data-time-bucket="sunset"] .away-ss-stage-area {
+  background:
+    radial-gradient(ellipse 75% 65% at 50% 48%, color-mix(in srgb, var(--st-warn) 26%, transparent) 0%, transparent 72%),
+    linear-gradient(180deg, color-mix(in srgb, var(--bg-shell) 82%, var(--st-err)) 0%, color-mix(in srgb, var(--bg-stage) 76%, var(--st-warn)) 66%, color-mix(in srgb, var(--bg-card) 82%, var(--accent)) 85%, var(--bg-shell) 100%);
+}
+
+.away-ss-root[data-time-bucket="night"] .away-ss-stage-area {
+  background:
+    radial-gradient(ellipse 75% 65% at 50% 48%, color-mix(in srgb, var(--st-run) 20%, transparent) 0%, transparent 72%),
+    linear-gradient(180deg, color-mix(in srgb, var(--bg-shell) 90%, var(--st-run)) 0%, color-mix(in srgb, var(--bg-sidebar) 84%, var(--st-run)) 66%, color-mix(in srgb, var(--bg-shell) 90%, var(--st-done)) 84%, var(--bg-shell) 100%);
+}
+
+.away-ss-root[data-head-open="true"][data-head-pinned="true"] .away-ss-stage-area {
+  right: var(--away-head-drawer-w);
+}
+
+.away-ss-root[data-head-open="true"][data-head-pinned="false"] .away-ss-stage-area {
+  right: 0;
+}
+
+.away-ss-ambient-horizon {
+  position: absolute;
+  left: -10%;
+  right: -10%;
+  bottom: 0;
+  height: 28%;
+  pointer-events: none;
+  z-index: 0;
+  background: linear-gradient(180deg, transparent 0%, rgba(0, 0, 0, 0.28) 100%);
+}
+
+.away-ss-ambient-glow {
+  position: absolute;
+  width: min(74vw, 980px);
+  height: min(44vh, 420px);
+  border-radius: var(--radius-pill);
+  pointer-events: none;
+  z-index: 0;
+  filter: blur(48px);
+  opacity: 0.34;
+  background: radial-gradient(circle, color-mix(in srgb, var(--accent) 32%, transparent) 0%, transparent 70%);
+}
+
+.away-ss-root[data-time-bucket="day"] .away-ss-ambient-glow {
+  background: radial-gradient(circle, color-mix(in srgb, var(--st-run) 38%, transparent) 0%, transparent 70%);
+}
+
+.away-ss-root[data-time-bucket="sunset"] .away-ss-ambient-glow {
+  background: radial-gradient(circle, color-mix(in srgb, var(--st-warn) 42%, transparent) 0%, transparent 70%);
+}
+
+.away-ss-stage-frame {
+  position: relative;
+  z-index: 2;
+  width: min(82%, calc(82vh * 1.7));
+  max-width: 82%;
+  height: min(82%, calc(82vw / 1.7));
+  max-height: 82%;
+  aspect-ratio: 17 / 10;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--text-primary) 14%, transparent);
+  box-shadow:
+    0 22px 68px rgba(0, 0, 0, 0.56),
+    0 0 80px color-mix(in srgb, var(--st-run) 12%, transparent);
+  background: var(--bg-stage);
+  transition: width 0.28s var(--away-ease-panel), height 0.28s var(--away-ease-panel);
+}
+
+.away-ss-stage-frame > * {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.away-ss-stage-frame .office-view {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+}
+
+.away-ss-stage-frame .office-stage {
+  height: 100%;
+}
+
+/* 야간 디밍 반투명 오버레이 (클릭 통과) */
+.away-ss-dim-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  background: rgba(0, 0, 0, 0.44);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.35s ease;
+}
+
+.away-ss-root[data-dimmed="true"] .away-ss-dim-layer {
+  opacity: 1;
+}
+
+/* 좌상단 최소 앰비언트 HUD */
+.away-ss-hud {
+  position: absolute;
+  top: 16px;
+  left: 18px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  max-width: min(560px, calc(100vw - 440px));
+  padding: 10px 18px;
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--bg-shell) 68%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid color-mix(in srgb, var(--text-primary) 12%, transparent);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34);
+}
+
+.away-ss-clock {
+  font-family: var(--font-mono);
+  font-size: 32px;
+  font-weight: var(--fw-bold);
+  line-height: 1;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.45);
+  min-width: 96px;
+  white-space: nowrap;
+}
+
+.away-ss-clock-colon {
+  animation: away-ss-colon 1.4s steps(1) infinite;
+}
+
+@keyframes away-ss-colon {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0.35; }
+}
+
+.away-ss-hud-divider {
+  width: 1px;
+  height: 30px;
+  background: color-mix(in srgb, var(--text-primary) 16%, transparent);
+  flex-shrink: 0;
+}
+
+.away-ss-hud-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.away-ss-hud-away-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-md);
+  font-weight: var(--fw-bold);
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.away-ss-elapsed {
+  font-family: var(--font-mono);
+  color: var(--text-primary);
+  font-weight: var(--fw-semibold);
+}
+
+.away-ss-hud-status-line {
+  font-size: var(--fs-md);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 우상단 컴팩트 액션 바 */
+.away-ss-actions {
+  position: absolute;
+  top: 16px;
+  right: calc(var(--away-edge-tab-w) + 14px);
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  transition: right 0.28s var(--away-ease-panel);
+}
+
+.away-ss-root[data-head-open="true"] .away-ss-actions {
+  right: calc(var(--away-head-drawer-w) + 14px);
+}
+
+.away-ss-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid color-mix(in srgb, var(--text-primary) 16%, transparent);
+  background: color-mix(in srgb, var(--bg-shell) 72%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: var(--fs-md);
+  font-weight: var(--fw-semibold);
+  cursor: pointer;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.28);
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.12s ease;
+  white-space: nowrap;
+}
+
+.away-ss-btn:hover {
+  background: color-mix(in srgb, var(--bg-elevated) 92%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.away-ss-btn:active {
+  transform: translateY(1px);
+}
+
+.away-ss-btn.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.away-ss-btn--wake {
+  border-color: color-mix(in srgb, var(--st-done) 48%, transparent);
+  color: color-mix(in srgb, var(--st-done) 75%, var(--text-primary));
+}
+
+.away-ss-btn--wake:hover {
+  background: var(--st-done-bg);
+  border-color: var(--st-done);
+}
+
+.away-ss-btn--estop {
+  border-color: color-mix(in srgb, var(--st-err) 55%, transparent);
+  color: color-mix(in srgb, var(--st-err) 72%, var(--text-primary));
+  background: color-mix(in srgb, var(--st-err) 18%, var(--bg-shell));
+}
+
+.away-ss-btn--estop:hover {
+  background: color-mix(in srgb, var(--st-err) 30%, var(--bg-shell));
+  border-color: var(--st-err);
+}
+
+.away-ss-btn--estop.is-stopped {
+  background: var(--st-err);
+  border-color: var(--st-err);
+  color: var(--text-primary);
+}
+
+/* 우측 끝 기본 접힘 44px 엣지 탭 */
+.away-ss-edge-tab {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: var(--away-edge-tab-w);
+  z-index: 35;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 14px 0;
+  border: none;
+  border-left: 1px solid color-mix(in srgb, var(--text-primary) 12%, transparent);
+  background: color-mix(in srgb, var(--bg-sidebar) 92%, transparent);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  color: var(--text-primary);
+  cursor: pointer;
+  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.32);
+  transition: background 0.16s ease, border-color 0.16s ease, opacity 0.2s ease, transform 0.24s var(--away-ease-panel);
+}
+
+.away-ss-edge-tab:hover {
+  background: color-mix(in srgb, var(--bg-card) 96%, transparent);
+  border-left-color: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.away-ss-root[data-head-open="true"] .away-ss-edge-tab {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(100%);
+}
+
+.away-ss-edge-dot,
+.away-ss-head-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: var(--radius-pill);
+  background: var(--st-done);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--st-done) 22%, transparent), 0 0 10px color-mix(in srgb, var(--st-done) 55%, transparent);
+  flex-shrink: 0;
+}
+
+.away-ss-edge-dot {
+  animation: away-ss-edge-pulse 2.2s ease-in-out infinite;
+}
+
+.away-ss-edge-dot.is-thinking,
+.away-ss-head-dot.is-thinking {
+  background: var(--st-run);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--st-run) 22%, transparent), 0 0 10px color-mix(in srgb, var(--st-run) 55%, transparent);
+}
+
+@keyframes away-ss-edge-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.16); opacity: 0.78; }
+}
+
+.away-ss-edge-icon {
+  font-size: 16px;
+  line-height: 1;
+}
+
+.away-ss-edge-label {
+  writing-mode: vertical-rl;
+  text-orientation: upright;
+  letter-spacing: 0.16em;
+  font-size: var(--fs-md);
+  font-weight: var(--fw-bold);
+  color: var(--text-primary);
+}
+
+.away-ss-edge-unread {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  color: var(--accent-text);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-bold);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 4px 10px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+/* 우측 펼침 360px Head 미니 대화창 드로어 */
+.away-ss-head-drawer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: var(--away-head-drawer-w);
+  max-width: 92vw;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  background: color-mix(in srgb, var(--bg-sidebar) 96%, transparent);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border-left: 1px solid var(--line-strong);
+  box-shadow: -14px 0 38px rgba(0, 0, 0, 0.48);
+  transform: translateX(100%);
+  transition: transform 0.28s var(--away-ease-panel), background 0.2s ease;
+  user-select: text;
+}
+
+.away-ss-root[data-head-open="true"] .away-ss-head-drawer {
+  transform: translateX(0);
+}
+
+.away-ss-root[data-head-open="true"][data-head-pinned="false"] .away-ss-head-drawer {
+  background: color-mix(in srgb, var(--bg-sidebar) 88%, transparent);
+}
+
+.away-ss-head-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line-hair);
+  background: color-mix(in srgb, var(--bg-shell) 60%, transparent);
+  user-select: none;
+}
+
+.away-ss-head-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.away-ss-head-title {
+  font-size: var(--fs-body);
+  font-weight: var(--fw-bold);
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.away-ss-head-status {
+  font-size: var(--fs-meta);
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.away-ss-head-top-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.away-ss-panel-btn {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+
+.away-ss-panel-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--accent);
+}
+
+.away-ss-panel-btn.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.away-ss-head-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.away-ss-head-body > * {
+  flex: 1;
+  min-height: 0;
+}
+
+.away-ss-head-body .stage-id {
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: 4px 6px;
+}
+
+.away-ss-head-body .model-pill-wrap {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.away-ss-head-body .model-pill {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.away-ss-head-empty {
+  padding: 24px 16px;
+  font-size: var(--fs-md);
+  color: var(--text-muted);
+  text-align: center;
+  line-height: var(--lh-body);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .away-ss-stage-area,
+  .away-ss-stage-frame,
+  .away-ss-dim-layer,
+  .away-ss-actions,
+  .away-ss-btn,
+  .away-ss-edge-tab,
+  .away-ss-head-drawer,
+  .away-ss-panel-btn {
+    transition: none;
+  }
+
+  .away-ss-clock-colon,
+  .away-ss-edge-dot {
+    animation: none;
+  }
+}

@@ -1,0 +1,35 @@
+AI-Stro — 주요 서드파티 오픈소스 고지 / Third-Party Notices
+
+Electron — MIT
+https://github.com/electron/electron/blob/main/LICENSE
+
+React / React DOM — MIT
+https://github.com/facebook/react/blob/main/LICENSE
+
+Vite — MIT
+https://github.com/vitejs/vite/blob/main/LICENSE.md
+
+xterm.js (@xterm/xterm 및 애드온 / and add-ons) — MIT
+https://github.com/xtermjs/xterm.js/blob/master/LICENSE
+
+node-pty — MIT
+https://github.com/microsoft/node-pty/blob/main/LICENSE
+
+Zod — MIT
+https://github.com/colinhacks/zod/blob/main/LICENSE
+
+Pretendard — SIL Open Font License 1.1
+app/resources/fonts/Pretendard-LICENSE.txt
+https://github.com/orioncactus/pretendard
+
+Git for Windows / MinGit — Git: GPL-2.0
+MinGit에 포함된 지원 구성 요소에는 각 업스트림 라이선스가 적용됩니다.
+Supporting components in MinGit carry their respective upstream licenses.
+사용 중인 MinGit 버전과 같은 태그에서 소스 및 배포 고지를 확인할 수 있습니다.
+See the matching MinGit release tag for source and distribution notices.
+https://gitforwindows.org/mingit.html
+https://github.com/git-for-windows/git/releases
+https://github.com/git-for-windows/build-extra
+
+저작권과 라이선스 전문은 각 구성 요소의 배포본에 포함된 고지를 참조하세요.
+See each component's distribution for its copyright and full license text.

@@ -1,0 +1,10 @@
+/*
+ * TASK-162(DEC-232·DEC-233): 라이브러리 칸 Chromium `WebContentsView` 도킹 영역.
+ * 메인 프로세스가 만든 네이티브 뷰가 `.preview-native-host`의 화면 좌표 위에 겹쳐 붙는다. 이 칸은 뷰가 붙기 전·실패했을 때의 바탕과 안내만 맡는다.
+ * 색은 디자인 토큰(var)만 쓴다(HEX·인라인 style 금지, DEC-33).
+ */
+.preview-native-host { position: absolute; inset: 0; background: var(--bg-card); }
+.preview-native-overlay { position: absolute; inset: 0; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 16px; text-align: center; background: var(--bg-card); }
+.preview-native-overlay strong { color: var(--text-primary); }
+.preview-native-loading { position: absolute; left: 0; right: 0; bottom: 0; padding: 4px 10px; font-size: var(--fs-xs); color: var(--text-muted); border-top: 1px solid var(--line-hair); background: var(--bg-sidebar); }
+.preview-bar .preview-kind { flex-shrink: 0; }

@@ -1,0 +1,66 @@
+name: Bug Report / 버그 제보
+description: Report a bug or unexpected behavior in AI-Stro Studio / AI-Stro Studio의 버그나 예상치 못한 동작을 제보합니다.
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a bug! / 버그를 제보해 주셔서 감사합니다!
+        **Security notice:** Never paste API keys, bot tokens, TOTP secrets, or personal credentials. For security vulnerabilities, please report privately via `SECURITY.md`.
+        **보안 안내:** API 키, 봇 토큰, TOTP 시크릿, 개인 인증정보는 절대 붙여넣지 마세요. 보안 취약점은 `SECURITY.md`를 통해 비공개로 제보해 주세요.
+
+  - type: input
+    id: app-version
+    attributes:
+      label: AI-Stro Version / 앱 버전
+      description: Example: v1.0.0 or commit hash
+      placeholder: v1.0.0
+    validations:
+      required: true
+
+  - type: input
+    id: windows-version
+    attributes:
+      label: Windows Version / Windows 버전
+      description: Example: Windows 11 24H2 (26100) / Windows 10 22H2
+      placeholder: Windows 11 24H2
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction Steps / 재현 단계
+      description: Clear steps to reproduce the issue.
+      placeholder: |
+        1. Open AI-Stro Studio
+        2. Click '...'
+        3. See error
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior / 예상 동작
+      description: What did you expect to happen?
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual Behavior / 실제 동작
+      description: What actually happened?
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized Logs / 정제된 로그 (Optional / 선택)
+      description: Paste relevant logs only after removing API keys, tokens, emails, and personal file paths. (Never paste API keys or tokens!)
+      render: shell
+    validations:
+      required: false

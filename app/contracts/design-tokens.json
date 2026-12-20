@@ -1,0 +1,585 @@
+{
+  "$description": "C-05 AI-Stro Conductor Studio 디자인 토큰 정본 (W3C Design Tokens Community Group 형식: $type · $value · $description · $extensions). 값의 원천: docs/design/v5/ai_stro_v5_ui_studio_draft.html (.theme-nocturne · .theme-paper · :root 폰트). 상태: 변경중(Head가 CONTRACTS.md에 SHA-256과 함께 고정 등록하기 전까지). 인코딩: UTF-8(무 BOM) · LF.",
+  "$extensions": {
+    "dev.aistro.contract": {
+      "id": "C-05",
+      "version": "1.1.0",
+      "basis": [
+        "DEC-29 ①③",
+        "TASK-013 REQ-3",
+        "DEC-78",
+        "TASK-066 REQ-1~2"
+      ],
+      "valueNotation": "색은 #RRGGBB 또는 #RRGGBBAA(시안의 rgba 알파를 0~255로 반올림), 크기는 px 문자열. 원본 rgba 표기는 각 토큰 $extensions.dev.aistro.source에 보존.",
+      "usageRule": "컴포넌트는 HEX를 직접 쓰지 않고 이 토큰에서 생성한 CSS 변수만 쓴다."
+    }
+  },
+  "font": {
+    "family": {
+      "$type": "fontFamily",
+      "ui": {
+        "$value": [
+          "Pretendard Variable",
+          "Pretendard",
+          "-apple-system",
+          "BlinkMacSystemFont",
+          "Malgun Gothic",
+          "sans-serif"
+        ],
+        "$description": "앱 동봉 가변 폰트 이름은 'Pretendard Variable'(app/resources/fonts/PretendardVariable.woff2, SIL OFL 1.1)."
+      },
+      "mono": {
+        "$value": [
+          "JetBrains Mono",
+          "D2Coding",
+          "Consolas",
+          "monospace"
+        ],
+        "$description": "JetBrains Mono는 아직 앱에 동봉되지 않음(후속 작업). 동봉 전에는 다음 폰트로 대체된다."
+      }
+    },
+    "weight": {
+      "$type": "fontWeight",
+      "regular": {
+        "$value": 400
+      },
+      "medium": {
+        "$value": 500
+      },
+      "semibold": {
+        "$value": 600
+      },
+      "bold": {
+        "$value": 700
+      }
+    },
+    "size": {
+      "$type": "dimension",
+      "$description": "시안에서 실제 쓰인 글자 크기를 의미 단계로 묶은 것.",
+      "meta": {
+        "$value": "10.5px",
+        "$description": "배지·작은 메타"
+      },
+      "xs": {
+        "$value": "11px",
+        "$description": "타임스탬프·보조 라벨(시안 최다 사용)"
+      },
+      "sm": {
+        "$value": "11.5px"
+      },
+      "md": {
+        "$value": "12px"
+      },
+      "body": {
+        "$value": "13.5px",
+        "$description": "본문 기본"
+      },
+      "lg": {
+        "$value": "15px"
+      },
+      "xl": {
+        "$value": "17px"
+      },
+      "xxl": {
+        "$value": "18px",
+        "$description": "화면 제목"
+      }
+    },
+    "lineHeight": {
+      "$type": "number",
+      "body": {
+        "$value": 1.5
+      }
+    }
+  },
+  "radius": {
+    "$type": "dimension",
+    "xs": {
+      "$value": "4px"
+    },
+    "sm": {
+      "$value": "6px"
+    },
+    "md": {
+      "$value": "8px"
+    },
+    "lg": {
+      "$value": "10px"
+    },
+    "pill": {
+      "$value": "999px"
+    }
+  },
+  "theme": {
+    "nocturne": {
+      "$description": "Nocturne Ink — 다크(따뜻한 흑요석 + 샴페인 샌드)",
+      "$extensions": {
+        "dev.aistro.contrast": {
+          "method": "WCAG 2.x 상대 휘도 대비, TASK-013 실측",
+          "text.primary": {
+            "vsStage": 15.36,
+            "minAcrossBg": 12.64,
+            "grade": "AAA"
+          },
+          "text.secondary": {
+            "vsStage": 7.5,
+            "minAcrossBg": 6.17,
+            "minBg": "bg.elevated",
+            "grade": "stage·card 위 AAA, elevated 위 AA"
+          },
+          "text.muted": {
+            "vsStage": 5.51,
+            "minAcrossBg": 4.5,
+            "minBg": "bg.elevated",
+            "grade": "전 배경 AA 충족 (DEC-31 B안 보정)"
+          },
+          "accent.text on accent": {
+            "ratio": 9.91,
+            "grade": "AAA"
+          },
+          "state on bg.stage": {
+            "run": 6.34,
+            "done": 7.77,
+            "warn": 7.18,
+            "err": 4.91
+          }
+        }
+      },
+      "color": {
+        "$type": "color",
+        "bg": {
+          "shell": {
+            "$value": "#0F1012",
+            "$description": "최외곽 레일·셸"
+          },
+          "sidebar": {
+            "$value": "#141518",
+            "$description": "채널·부서 사이드바"
+          },
+          "stage": {
+            "$value": "#1A1B1F",
+            "$description": "플로팅 인셋 메인 캔버스"
+          },
+          "card": {
+            "$value": "#212329",
+            "$description": "카드·임베드·인스펙터"
+          },
+          "elevated": {
+            "$value": "#282B33",
+            "$description": "호버·활성 행·칩"
+          },
+          "terminal": {
+            "$value": "#121316",
+            "$description": "코드·원본 PTY"
+          }
+        },
+        "line": {
+          "hair": {
+            "$value": "#262830",
+            "$description": "1px 구분선"
+          },
+          "strong": {
+            "$value": "#353844",
+            "$description": "강조 경계"
+          }
+        },
+        "text": {
+          "primary": {
+            "$value": "#F3F2EE"
+          },
+          "secondary": {
+            "$value": "#A8ABB5"
+          },
+          "muted": {
+            "$value": "#8D919E"
+          }
+        },
+        "accent": {
+          "base": {
+            "$value": "#E2B96F",
+            "$description": "샴페인 샌드"
+          },
+          "text": {
+            "$value": "#141518",
+            "$description": "액센트 위 텍스트"
+          },
+          "soft": {
+            "$value": "#E2B96F21",
+            "$extensions": {
+              "dev.aistro.source": "rgba(226, 185, 111, 0.13)"
+            }
+          }
+        },
+        "state": {
+          "run": {
+            "$value": "#5CA4D6"
+          },
+          "runBg": {
+            "$value": "#5CA4D621",
+            "$extensions": {
+              "dev.aistro.source": "rgba(92, 164, 214, 0.13)"
+            }
+          },
+          "done": {
+            "$value": "#4CC38A"
+          },
+          "doneBg": {
+            "$value": "#4CC38A21",
+            "$extensions": {
+              "dev.aistro.source": "rgba(76, 195, 138, 0.13)"
+            }
+          },
+          "warn": {
+            "$value": "#FB8856",
+            "$description": "주의색(주황). 1.1.0에서 금색(accent #E2B96F)과 분리(옛 #E5A93C는 색상각 약 39°로 금색과 같았음)."
+          },
+          "warnBg": {
+            "$value": "#FB885621",
+            "$extensions": {
+              "dev.aistro.source": "rgba(251, 136, 86, 0.13)"
+            }
+          },
+          "err": {
+            "$value": "#E55B60"
+          },
+          "errBg": {
+            "$value": "#E55B6024",
+            "$extensions": {
+              "dev.aistro.source": "rgba(229, 91, 96, 0.14)"
+            }
+          }
+        },
+        "sem": {
+          "$description": "의미 별칭(COLOR_RULES.md, DEC-78). 이름만으로 역할이 드러나며 값은 alias가 가리키는 원색과 같다(nocturne danger-bg만 알약 대비 보정을 위해 알파를 낮춤).",
+          "danger": {
+            "$value": "#E55B60",
+            "$extensions": {
+              "dev.aistro.alias": "state.err"
+            }
+          },
+          "dangerBg": {
+            "$value": "#E55B6014",
+            "$description": "nocturne 알약 글자 대비 4.5:1(기본 표면 bg.stage)을 맞추려고 st-err-bg(알파 0x24)보다 옅게(알파 0x14) 정의.",
+            "$extensions": {
+              "dev.aistro.alias": "state.errBg"
+            }
+          },
+          "caution": {
+            "$value": "#FB8856",
+            "$extensions": {
+              "dev.aistro.alias": "state.warn"
+            }
+          },
+          "cautionBg": {
+            "$value": "#FB885621",
+            "$extensions": {
+              "dev.aistro.alias": "state.warnBg"
+            }
+          },
+          "routine": {
+            "$value": "#E2B96F",
+            "$extensions": {
+              "dev.aistro.alias": "accent.base"
+            }
+          },
+          "routineBg": {
+            "$value": "#E2B96F21",
+            "$extensions": {
+              "dev.aistro.alias": "accent.soft"
+            }
+          },
+          "progress": {
+            "$value": "#5CA4D6",
+            "$extensions": {
+              "dev.aistro.alias": "state.run"
+            }
+          },
+          "progressBg": {
+            "$value": "#5CA4D621",
+            "$extensions": {
+              "dev.aistro.alias": "state.runBg"
+            }
+          },
+          "success": {
+            "$value": "#4CC38A",
+            "$extensions": {
+              "dev.aistro.alias": "state.done"
+            }
+          },
+          "successBg": {
+            "$value": "#4CC38A21",
+            "$extensions": {
+              "dev.aistro.alias": "state.doneBg"
+            }
+          },
+          "neutral": {
+            "$value": "#8D919E",
+            "$extensions": {
+              "dev.aistro.alias": "text.muted"
+            }
+          },
+          "neutralBg": {
+            "$value": "#212329",
+            "$extensions": {
+              "dev.aistro.alias": "bg.card"
+            }
+          }
+        }
+      },
+      "shadow": {
+        "stage": {
+          "$type": "shadow",
+          "$value": [
+            {
+              "color": "#272932",
+              "offsetX": "0px",
+              "offsetY": "0px",
+              "blur": "0px",
+              "spread": "1px"
+            },
+            {
+              "color": "#00000073",
+              "offsetX": "0px",
+              "offsetY": "10px",
+              "blur": "28px",
+              "spread": "0px"
+            }
+          ],
+          "$extensions": {
+            "dev.aistro.source": "0 0 0 1px #272932, 0 10px 28px rgba(0, 0, 0, 0.45)"
+          }
+        }
+      }
+    },
+    "paper": {
+      "$description": "Atelier Paper — 라이트(따뜻한 스톤 + 딥 포레스트 잉크)",
+      "$extensions": {
+        "dev.aistro.contrast": {
+          "method": "WCAG 2.x 상대 휘도 대비, TASK-013 실측",
+          "text.primary": {
+            "vsStage": 17.59,
+            "minAcrossBg": 14.35,
+            "grade": "AAA"
+          },
+          "text.secondary": {
+            "vsStage": 7.73,
+            "minAcrossBg": 6.31,
+            "minBg": "bg.shell",
+            "grade": "stage·card 위 AAA, shell 위 AA"
+          },
+          "text.muted": {
+            "vsStage": 5.6,
+            "minAcrossBg": 4.56,
+            "minBg": "bg.shell",
+            "grade": "전 배경 AA 충족 (DEC-31 B안 보정)"
+          },
+          "accent.text on accent": {
+            "ratio": 9.59,
+            "grade": "AAA"
+          },
+          "state on bg.stage": {
+            "run": 6.01,
+            "done": 5.33,
+            "warn": 6.61,
+            "err": 5.74
+          }
+        }
+      },
+      "color": {
+        "$type": "color",
+        "bg": {
+          "shell": {
+            "$value": "#E9E8E4"
+          },
+          "sidebar": {
+            "$value": "#F2F1ED"
+          },
+          "stage": {
+            "$value": "#FFFFFF"
+          },
+          "card": {
+            "$value": "#F8F7F4"
+          },
+          "elevated": {
+            "$value": "#ECEBE6"
+          },
+          "terminal": {
+            "$value": "#F5F4F0"
+          }
+        },
+        "line": {
+          "hair": {
+            "$value": "#E2E0DA"
+          },
+          "strong": {
+            "$value": "#CECCC4"
+          }
+        },
+        "text": {
+          "primary": {
+            "$value": "#191918"
+          },
+          "secondary": {
+            "$value": "#53534E"
+          },
+          "muted": {
+            "$value": "#696862"
+          }
+        },
+        "accent": {
+          "base": {
+            "$value": "#1E4D40",
+            "$description": "딥 포레스트 잉크"
+          },
+          "text": {
+            "$value": "#FFFFFF"
+          },
+          "soft": {
+            "$value": "#1E4D401A",
+            "$extensions": {
+              "dev.aistro.source": "rgba(30, 77, 64, 0.10)"
+            }
+          }
+        },
+        "state": {
+          "run": {
+            "$value": "#246896"
+          },
+          "runBg": {
+            "$value": "#2468961A",
+            "$extensions": {
+              "dev.aistro.source": "rgba(36, 104, 150, 0.10)"
+            }
+          },
+          "done": {
+            "$value": "#1E7A4C"
+          },
+          "doneBg": {
+            "$value": "#1E7A4C1A",
+            "$extensions": {
+              "dev.aistro.source": "rgba(30, 122, 76, 0.10)"
+            }
+          },
+          "warn": {
+            "$value": "#964608",
+            "$description": "주의색(주황). 1.1.0에서 금빛 갈색(옛 #9E680B, 색상각 약 38°)에서 주황 계열로 조정."
+          },
+          "warnBg": {
+            "$value": "#9646081C",
+            "$extensions": {
+              "dev.aistro.source": "rgba(150, 70, 8, 0.11)"
+            }
+          },
+          "err": {
+            "$value": "#BD3138"
+          },
+          "errBg": {
+            "$value": "#BD31381A",
+            "$extensions": {
+              "dev.aistro.source": "rgba(189, 49, 56, 0.10)"
+            }
+          }
+        },
+        "sem": {
+          "$description": "의미 별칭(COLOR_RULES.md, DEC-78). 이름만으로 역할이 드러나며 값은 alias가 가리키는 원색과 같다.",
+          "danger": {
+            "$value": "#BD3138",
+            "$extensions": {
+              "dev.aistro.alias": "state.err"
+            }
+          },
+          "dangerBg": {
+            "$value": "#BD31381A",
+            "$extensions": {
+              "dev.aistro.alias": "state.errBg"
+            }
+          },
+          "caution": {
+            "$value": "#964608",
+            "$extensions": {
+              "dev.aistro.alias": "state.warn"
+            }
+          },
+          "cautionBg": {
+            "$value": "#9646081C",
+            "$extensions": {
+              "dev.aistro.alias": "state.warnBg"
+            }
+          },
+          "routine": {
+            "$value": "#1E4D40",
+            "$extensions": {
+              "dev.aistro.alias": "accent.base"
+            }
+          },
+          "routineBg": {
+            "$value": "#1E4D401A",
+            "$extensions": {
+              "dev.aistro.alias": "accent.soft"
+            }
+          },
+          "progress": {
+            "$value": "#246896",
+            "$extensions": {
+              "dev.aistro.alias": "state.run"
+            }
+          },
+          "progressBg": {
+            "$value": "#2468961A",
+            "$extensions": {
+              "dev.aistro.alias": "state.runBg"
+            }
+          },
+          "success": {
+            "$value": "#1E7A4C",
+            "$extensions": {
+              "dev.aistro.alias": "state.done"
+            }
+          },
+          "successBg": {
+            "$value": "#1E7A4C1A",
+            "$extensions": {
+              "dev.aistro.alias": "state.doneBg"
+            }
+          },
+          "neutral": {
+            "$value": "#696862",
+            "$extensions": {
+              "dev.aistro.alias": "text.muted"
+            }
+          },
+          "neutralBg": {
+            "$value": "#F8F7F4",
+            "$extensions": {
+              "dev.aistro.alias": "bg.card"
+            }
+          }
+        }
+      },
+      "shadow": {
+        "stage": {
+          "$type": "shadow",
+          "$value": [
+            {
+              "color": "#DDDAD2",
+              "offsetX": "0px",
+              "offsetY": "0px",
+              "blur": "0px",
+              "spread": "1px"
+            },
+            {
+              "color": "#1919180F",
+              "offsetX": "0px",
+              "offsetY": "6px",
+              "blur": "20px",
+              "spread": "0px"
+            }
+          ],
+          "$extensions": {
+            "dev.aistro.source": "0 0 0 1px #DDDAD2, 0 6px 20px rgba(25, 25, 24, 0.06)"
+          }
+        }
+      }
+    }
+  }
+}

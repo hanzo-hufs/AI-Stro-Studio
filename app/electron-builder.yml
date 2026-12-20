@@ -1,0 +1,51 @@
+appId: dev.aistro.conductor
+productName: AI-Stro
+directories:
+  output: release
+  buildResources: resources
+files:
+  - dist/**
+  - src/renderer/content/guide-product-manual.md
+  - package.json
+  - "!**/*.map"
+  - "!node_modules/pretendard/**"
+  - "!node_modules/react/**"
+  - "!node_modules/react-dom/**"
+  - "!node_modules/@xterm/**"
+  - "!node_modules/scheduler/**"
+  - "!node_modules/node-pty/**/*.vcxproj*"
+  - "!node_modules/node-pty/deps/**"
+electronFuses:
+  runAsNode: true
+  enableCookieEncryption: true
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+# node-pty 1.1.0은 N-API 10 사전 빌드(prebuilds/win32-x64)를 내장하므로 재빌드 불필요.
+npmRebuild: false
+# node-pty 네이티브 바이너리(conpty.dll 등)와 ELECTRON_RUN_AS_NODE MCP 진입점은 asar 밖에 풀어야 로드된다.
+asarUnpack:
+  - node_modules/node-pty/**
+  - dist/src/main/computer-use/**
+  - dist/src/main/mcp-toolbox/local-verify-entry.js
+# DEC-32/34: 비개발자용 경량 MinGit 동봉 (process.resourcesPath/mingit/cmd/git.exe)
+extraResources:
+  - from: resources/mingit
+    to: mingit
+win:
+  target:
+    - nsis
+    - portable
+nsis:
+  installerLanguages: ["ko_KR", "en_US"]
+  displayLanguageSelector: true
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: AI-Stro
+  artifactName: AI-Stro-Setup-${version}.${ext}
+portable:
+  artifactName: AI-Stro-Portable-${version}.${ext}

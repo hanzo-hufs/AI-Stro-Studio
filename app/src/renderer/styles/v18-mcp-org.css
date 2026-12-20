@@ -1,0 +1,374 @@
+/* TASK-354 (`DEC-502` · `Q-322: 1안` · `DEC-33`):
+ * MCP 연결/미연결 2섹션 현황판 및 Computer Use [1회 화면 제어 허가] 버튼 스타일.
+ * 불변식: HEX 색상 리터럴 0건 — tokens.css 디자인 토큰(var(--*))과 rgba()만 사용한다.
+ */
+
+.v18-mcp-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.v18-mcp-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 0;
+}
+
+.v18-mcp-section-title {
+  margin: 0;
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: var(--fs-md);
+  font-weight: var(--fw-bold);
+}
+
+.v18-mcp-section-count {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+}
+
+.v18-mcp-empty {
+  margin: 0;
+  padding: 14px 16px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-body);
+}
+
+.v18-mcp-card--inactive {
+  opacity: 0.72;
+  filter: saturate(0.45);
+  border-style: dashed;
+  border-color: var(--line-strong);
+  transition: opacity 0.15s ease, filter 0.15s ease, border-color 0.15s ease;
+}
+
+.v18-mcp-card--inactive:hover,
+.v18-mcp-card--inactive:focus-within {
+  opacity: 0.96;
+  filter: saturate(0.9);
+  border-color: var(--accent);
+}
+
+.v18-mcp-dept-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.v18-mcp-dept-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid var(--st-done);
+  border-radius: var(--radius-pill);
+  background: var(--st-done-bg);
+  color: var(--st-done);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+}
+
+.v18-mcp-compat-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-pill);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+}
+
+.v18-mcp-disconnect-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 10px;
+  border: 1px solid var(--sem-danger);
+  border-radius: var(--radius-sm);
+  background: var(--sem-danger-bg);
+  color: var(--sem-danger);
+  font-family: var(--font-ui);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.v18-mcp-disconnect-btn:hover:not(:disabled) {
+  background: var(--st-err-bg);
+}
+
+.v18-mcp-intro-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px 12px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--font-ui);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-bold);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.v18-mcp-intro-btn:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.v18-mcp-intro-btn:focus-visible,
+.v18-mcp-disconnect-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Computer Use 배너 [1회 화면 제어 허가] 버튼 */
+.v17-cu-grant {
+  border-color: var(--sem-success);
+  background: var(--sem-success-bg);
+  color: var(--sem-success);
+  font-weight: var(--fw-semibold);
+}
+
+.v17-cu-grant:hover:not(:disabled) {
+  border-color: var(--sem-success);
+  background: var(--st-done-bg);
+}
+
+.v17-cu-hint {
+  color: var(--sem-warn);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+}
+
+/* v1.10.0 (DEC-519 · DEC-523): MCP 9종 메타·연결 테스트·실시간 부서 배지 및 세션 사전 허가 버튼 */
+.v18-mcp-price-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+}
+
+.v18-mcp-price-badge--free {
+  background: var(--st-done-bg);
+  color: var(--st-done);
+}
+
+.v18-mcp-price-badge--paid {
+  background: var(--st-warn-bg);
+  color: var(--st-warn);
+}
+
+.v18-mcp-meta-line {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-body);
+}
+
+.v18-mcp-meta-label {
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+}
+
+.v18-mcp-tools-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.v18-mcp-env-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+}
+
+.v18-mcp-env-code {
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  word-break: break-all;
+}
+
+.v18-mcp-copy-btn,
+.v18-mcp-test-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3px 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.v18-mcp-copy-btn:hover:not(:disabled),
+.v18-mcp-test-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.v18-mcp-test-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.v18-mcp-test-result {
+  margin: 0;
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+}
+
+.v18-mcp-test-result.is-ok {
+  color: var(--sem-success);
+}
+
+.v18-mcp-test-result.is-err {
+  color: var(--sem-danger);
+}
+
+.v18-mcp-role-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.v18-mcp-role-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+}
+
+.v18-mcp-role-badge--active {
+  background: var(--st-done-bg);
+  color: var(--st-done);
+}
+
+.v18-mcp-role-badge--skipped {
+  background: var(--st-warn-bg);
+  color: var(--st-warn);
+}
+
+.v18-cu-pregrant-btn {
+  border-color: var(--sem-success);
+  color: var(--sem-success);
+  font-weight: var(--fw-semibold);
+}
+
+.v18-cu-pregrant-btn.is-granted {
+  background: var(--sem-success-bg);
+}
+
+/* TASK-470 (축 C-3): MCP 검색·필터 칩 및 추천 커뮤니티 1클릭 템플릿 카드 (DEC-33 준수) */
+.v18-mcp-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.v18-mcp-search {
+  flex: 1 1 220px;
+  min-width: 180px;
+}
+
+.v18-mcp-filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.v18-mcp-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-pill);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+  cursor: pointer;
+}
+
+.v18-mcp-filter-chip.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.v18-mcp-quick-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.v18-mcp-quick-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 8px;
+}
+
+.v18-mcp-quick-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+}
+
+.v18-mcp-quick-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.v18-mcp-quick-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: auto;
+}
