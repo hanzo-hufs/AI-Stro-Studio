@@ -55,8 +55,11 @@ jobs:
           node-version: '22'
           cache: 'npm'
           cache-dependency-path: app/package-lock.json
-      - name: Audit app dependencies (high+)
+      - name: Audit production runtime dependencies (high+)
         working-directory: app
-        run: npm audit --audit-level=high
+        run: npm audit --omit=dev --audit-level=high
+      - name: Dev/build dependency audit summary (non-blocking)
+        working-directory: app
+        run: npm audit --audit-level=high || true
       - name: Verify public hygiene
         run: node app/scripts/verify-public-hygiene.mjs

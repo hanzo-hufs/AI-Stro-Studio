@@ -23,6 +23,7 @@ export const PUBLIC_ALLOWLIST = Object.freeze([
   '.gitignore',
   '.gitattributes',
   '.gitleaksignore',
+  '.gitleaks.toml',
   '.github/dependabot.yml',
   '.github/ISSUE_TEMPLATE/',
   '.github/PULL_REQUEST_TEMPLATE.md',
