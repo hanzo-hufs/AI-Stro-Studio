@@ -44,7 +44,7 @@
     "electron": "^45.7.0",
     "electron-builder": "^26.18.0",
     "typescript": "^7.0.2",
-    "vite": "^8.4.2",
+    "vite": "^8.4.4",
     "vitest": "^5.1.2"
   }
 }
