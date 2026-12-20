@@ -34,6 +34,38 @@ jobs:
       - name: Verify public hygiene
         run: node app/scripts/verify-public-hygiene.mjs
 
+      - name: Align app version for external release tag
+        shell: pwsh
+        env:
+          RELEASE_REF: ${{ github.ref }}
+          RELEASE_INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          $ref = "$env:RELEASE_REF"
+          $inp = "$env:RELEASE_INPUT_TAG".Trim()
+          $tag = if ($ref.StartsWith("refs/tags/v")) { $ref.Substring("refs/tags/v".Length) } elseif ($inp -ne "") { $inp.TrimStart("v") } else { "" }
+          if ($tag -match '^\d+\.\d+\.\d+$') {
+            $pkgPath = "app/package.json"
+            $pkg = Get-Content $pkgPath -Raw | ConvertFrom-Json
+            $pkg.version = $tag
+            ($pkg | ConvertTo-Json -Depth 20) + "`n" | Set-Content $pkgPath -Encoding utf8NoBOM
+            Write-Host "Aligned app/package.json version to $tag"
+          }
+
+      - name: Fetch verified MinGit for Windows
+        shell: pwsh
+        run: |
+          $target = "app/resources/mingit"
+          if (-not (Test-Path "$target/cmd/git.exe")) {
+            $zip = Join-Path $env:RUNNER_TEMP "MinGit-2.56.1.2-64-bit.zip"
+            $url = "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-2.56.1.2-64-bit.zip"
+            $expected = "e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28"
+            Invoke-WebRequest -Uri $url -OutFile $zip
+            $actual = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $expected) { throw "MinGit SHA-256 mismatch: $actual != $expected" }
+            New-Item -ItemType Directory -Path $target -Force | Out-Null
+            Expand-Archive -Path $zip -DestinationPath $target -Force
+          }
+
       - name: Install dependencies (clean)
         working-directory: app
         run: npm ci
