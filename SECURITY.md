@@ -4,8 +4,8 @@
 
 | Version / 버전 | Supported / 보안 패치 지원 |
 | :--- | :---: |
-| `1.12.x` (latest / 최신) | ✅ Yes |
-| `< 1.12.0` | ❌ No (upgrade to latest / 최신 버전 업그레이드 권장) |
+| `1.0.x` (latest / 최신) | ✅ Yes |
+| `< 1.0.0` | ❌ No (upgrade to latest / 최신 버전 업그레이드 권장) |
 
 ---
 

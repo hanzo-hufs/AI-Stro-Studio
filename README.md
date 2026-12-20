@@ -17,10 +17,9 @@ AI-Stro is a local-first desktop studio for coordinating multiple AI agents from
 - **MCP Toolbox and Developer Mode** provide pinned MCP presets, environment-variable sanitization, and guardrails for development actions.
 - **English and Korean** are available in the desktop UI and installer.
 
-## Versioning policy
+## Versioning
 
-Internal development uses `Beta 1.x.y`. Public desktop releases follow an independent sequence starting at `v1.0.0`, then `v1.1.0` and later versions.  
-The earlier CLI collaboration kits from the `v2`–`v4` era are archived under `0.x`.
+AI-Stro follows [Semantic Versioning](https://semver.org/) (`vMAJOR.MINOR.PATCH`), starting at `v1.0.0`.
 
 ## One-minute quickstart
 

@@ -1,7 +1,7 @@
 {
   "name": "ai-stro-app",
   "productName": "AI-Stro",
-  "version": "1.12.0",
+  "version": "1.0.0",
   "author": "AI-Stro",
   "private": true,
   "description": "AI-Stro Conductor Studio - Windows desktop app that orchestrates official AI CLIs side by side",

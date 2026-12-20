@@ -19,8 +19,7 @@ AI-Stro는 Windows의 프로젝트 작업 공간에서 여러 AI 에이전트를
 
 ## 버전 정책
 
-내부 개발은 `Beta 1.x.y`를 사용합니다. 공개 데스크톱 릴리즈는 `v1.0.0`부터 `v1.1.0` 이후 버전까지 독립적으로 관리합니다.  
-과거 `v2`–`v4` 시기의 CLI 협업 키트는 `0.x` 아카이브로 정리했습니다.
+AI-Stro는 `v1.0.0`부터 [유의적 버전(Semantic Versioning)](https://semver.org/lang/ko/) (`vMAJOR.MINOR.PATCH`) 체계를 따릅니다.
 
 ## 1분 빠른 시작
 

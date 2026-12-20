@@ -105,7 +105,29 @@ function checkExportTree(directory, prefix = '') {
   }
 }
 
-function exportRepo(destination, included, force) {
+function applyPublicVersion(contentDir, publicVersion) {
+  if (!publicVersion) return;
+  if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(publicVersion)) {
+    throw new Error('올바른 SemVer 버전이 아닙니다: ' + publicVersion);
+  }
+  const pkgPath = path.join(contentDir, 'app', 'package.json');
+  if (fs.existsSync(pkgPath)) {
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    pkg.version = publicVersion;
+    fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n', 'utf8');
+  }
+  const lockPath = path.join(contentDir, 'app', 'package-lock.json');
+  if (fs.existsSync(lockPath)) {
+    const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+    lock.version = publicVersion;
+    if (lock.packages && lock.packages['']) {
+      lock.packages[''].version = publicVersion;
+    }
+    fs.writeFileSync(lockPath, JSON.stringify(lock, null, 2) + '\n', 'utf8');
+  }
+}
+
+function exportRepo(destination, included, force, publicVersion) {
   fs.mkdirSync(path.dirname(destination), { recursive: true });
   const staging = fs.mkdtempSync(path.join(path.dirname(destination), '.ai-stro-export-'));
   const content = path.join(staging, 'content');
@@ -122,6 +144,7 @@ function exportRepo(destination, included, force) {
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.copyFileSync(source, target, fs.constants.COPYFILE_EXCL);
     }
+    applyPublicVersion(content, publicVersion);
     checkExportTree(content);
     verify(content);
 
@@ -135,7 +158,7 @@ function exportRepo(destination, included, force) {
     if (restorePrevious) fs.renameSync(previous, destination);
     fs.rmSync(staging, { recursive: true, force: true });
   }
-  console.log('[export-public-repo] PASS (' + included.length + ' files)');
+  console.log('[export-public-repo] PASS (' + included.length + ' files' + (publicVersion ? ', version=' + publicVersion : '') + ')');
 }
 
 try {
@@ -144,11 +167,12 @@ try {
       out: { type: 'string' },
       'dry-run': { type: 'boolean' },
       force: { type: 'boolean' },
+      'public-version': { type: 'string' },
     },
   });
   const dryRun = values['dry-run'];
   if ((!dryRun && !values.out) || (values.out !== undefined && !values.out.trim())) {
-    throw new Error('사용법: node app/scripts/export-public-repo.mjs --out <dir> [--force] 또는 --dry-run');
+    throw new Error('사용법: node app/scripts/export-public-repo.mjs --out <dir> [--force] [--public-version <semver>] 또는 --dry-run');
   }
   let destination;
   if (values.out) {
@@ -164,7 +188,7 @@ try {
     console.log(['포함 파일', ...included, '제외 경로', ...excluded].join('\n'));
     verify(repoRoot, included);
   } else {
-    exportRepo(destination, included, values.force);
+    exportRepo(destination, included, values.force, values['public-version']);
   }
 } catch (error) {
   console.error('[export-public-repo] FAIL: ' + error.message);
