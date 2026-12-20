@@ -3,16 +3,10 @@ title = "AI-Stro Studio Gitleaks Configuration"
 [extend]
 useDefault = true
 
-[[allowlists]]
-description = "Unit test synthetic fixtures validating secret redaction and guardrails"
+[allowlist]
+description = "Allowlist synthetic unit-test fixtures and non-secret localStorage key constants"
 paths = [
   '''^app/tests/unit/''',
-]
-
-[[allowlists]]
-description = "Non-secret browser localStorage key names"
-paths = [
-  '''^app/src/renderer/logic/shortcuts\.ts$''',
 ]
 regexes = [
   '''ai-stro\.ui-zoom\.v1''',

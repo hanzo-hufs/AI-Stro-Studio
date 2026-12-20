@@ -148,19 +148,19 @@ describe('SEC-01: MCP 민감 환경변수 확장 차단 및 실제 경로 연결
 });
 
 describe('SEC-02 & SEC-09: verifyPublicHygiene Allowlist 전수 스캔 및 일반 계정 경로 탐지', () => {
-  it('kit/ 및 .github/ 하위 위반과 일반 계정명 개인 경로를 모두 탐지한다', async () => {
+  it('docs/guides/ 및 .github/ 하위 위반과 일반 계정명 개인 경로를 모두 탐지한다', async () => {
     const root = await makeTempDir('sec02-hygiene-');
-    await mkdir(path.join(root, 'kit'), { recursive: true });
+    await mkdir(path.join(root, 'docs', 'guides'), { recursive: true });
     await mkdir(path.join(root, '.github', 'workflows'), { recursive: true });
     await mkdir(path.join(root, 'app'), { recursive: true });
     await writeFile(path.join(root, 'app', 'package.json'), JSON.stringify({ license: 'Apache-2.0' }));
     const sampleAccount = 'other' + 'person';
-    await writeFile(path.join(root, 'kit', 'setup.ps1'), `Write-Output "C:\\Us` + `ers\\${sampleAccount}\\secret.txt"\n`);
+    await writeFile(path.join(root, 'docs', 'guides', 'setup.ps1'), `Write-Output "C:\\Us` + `ers\\${sampleAccount}\\secret.txt"\n`);
     await writeFile(path.join(root, '.github', 'workflows', 'security.yml'), 'env:\n  MAIL: real.person@company-internal.io\n');
 
     const res = verifyPublicHygiene(root);
     expect(res.ok).toBe(false);
-    expect(res.violations.some((v) => v.includes('kit/setup.ps1') && v.includes('[LOCAL-PATH]'))).toBe(true);
+    expect(res.violations.some((v) => v.includes('docs/guides/setup.ps1') && v.includes('[LOCAL-PATH]'))).toBe(true);
     expect(res.violations.some((v) => v.includes('.github/workflows/security.yml') && v.includes('[EMAIL]'))).toBe(true);
   });
 
