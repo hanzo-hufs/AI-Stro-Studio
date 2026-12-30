@@ -223,7 +223,8 @@ describe('AUD-4 프로젝트 삭제 후 구 세션 부활 차단', () => {
 
   it('app-services project:delete 성공 시 setupSessionHost.remove를 호출한다', () => {
     const src = readFileSync(path.resolve(__dirname, '../../../src/main/ipc/app-services.ts'), 'utf8');
-    expect(src).toMatch(/setupSessionHost\?\.remove\(request\.projectId\)/);
+    expect(src).toMatch(/function cleanupUnlistedProject\(id: string\) \{\s*setupSessionHost\?\.remove\(id\)/);
+    expect(src).toMatch(/'project:delete':[\s\S]*?if \(result\.ok\) cleanupUnlistedProject\(request\.projectId\)/);
   });
 });
 

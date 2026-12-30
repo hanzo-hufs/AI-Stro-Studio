@@ -55,7 +55,7 @@ function block(b: MdBlock, i: number, hooks: RunHooks = {}): ReactNode {
       );
     case 'list': {
       const items = b.items.map((it, j) => <li key={j}>{inline(it)}</li>);
-      return b.ordered ? <ol key={i}>{items}</ol> : <ul key={i}>{items}</ul>;
+      return b.ordered ? <ol key={i} start={b.start}>{items}</ol> : <ul key={i}>{items}</ul>;
     }
     case 'blockquote':
       return <blockquote key={i}>{b.children.map((c, j) => block(c, j, hooks))}</blockquote>;

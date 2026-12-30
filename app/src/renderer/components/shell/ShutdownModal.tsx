@@ -6,7 +6,29 @@
  * - 자동 결정 없음(사용자 클릭 전용). 인라인 style 0건 · HEX 0건.
  */
 
+import { useRef, type KeyboardEvent } from 'react';
 import type { BodySuspendRecord, ShutdownProgressPayload, ShutdownStepId, ShutdownStepState, ShutdownStepStatus } from '../../../../contracts/ipc-channels';
+import { useDialog } from '../common/useDialog';
+
+const FOCUSABLE_SELECTOR = 'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+
+function trapDialogFocus(container: HTMLElement | null, event: KeyboardEvent<HTMLElement>): void {
+  if (event.key !== 'Tab' || !container) return;
+  const focusables = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+  if (focusables.length === 0) return;
+  const first = focusables[0]!;
+  const last = focusables[focusables.length - 1]!;
+  const active = document.activeElement as HTMLElement | null;
+  if (event.shiftKey) {
+    if (active === first || active === container || !container.contains(active)) {
+      event.preventDefault();
+      last.focus();
+    }
+  } else if (active === last || !container.contains(active)) {
+    event.preventDefault();
+    first.focus();
+  }
+}
 
 export const SHUTDOWN_STEP_LABELS: Readonly<Record<ShutdownStepId, string>> = {
   handover: '인수인계서 생성',
@@ -54,6 +76,8 @@ interface Props {
 
 export function ShutdownModal({ progress, busy = false, onCancel, onForce }: Props) {
   const cancelable = canCancelShutdown(progress) && onCancel !== undefined && !busy;
+  const panelRef = useRef<HTMLElement | null>(null);
+  useDialog(panelRef, cancelable ? onCancel : undefined);
   const handover = progress.handover;
   const stepDone = progress.steps.filter((s) => s.status === 'done' || s.status === 'skipped').length;
 
@@ -62,13 +86,14 @@ export function ShutdownModal({ progress, busy = false, onCancel, onForce }: Pro
       className="setup-backdrop shutdown-backdrop"
       role="presentation"
       onKeyDown={(event) => {
+        trapDialogFocus(panelRef.current, event);
         // TASK-322: Escape는 취소 가능한 상태에서만 닫기(=종료 취소)로 동작한다. 강제 종료·세션 종료 단계 중에는 무시한다.
         if (event.key !== 'Escape') return;
         event.preventDefault();
         if (cancelable) onCancel?.();
       }}
     >
-      <section className="panel shutdown-modal" role="dialog" aria-modal="true" aria-labelledby="shutdown-title" tabIndex={-1} autoFocus>
+      <section ref={panelRef} className="panel shutdown-modal" role="dialog" aria-modal="true" aria-labelledby="shutdown-title" tabIndex={-1}>
         <div className="panel-head">
           <strong id="shutdown-title">안전 종료 진행 중</strong>
           <span className="pill tone-warn">{stepDone}/{progress.steps.length || STEP_ORDER.length}단계</span>

@@ -38,7 +38,7 @@ describe('REQ-2 Step 1 반복 인터뷰', () => {
     expect(session.recordInterviewAnswer('대상은 팀 내부 운영자와 관리자입니다.').ok).toBe(true);
     expect(session.getState().phase).toBe('interviewing');
     expect(session.recordInterviewAnswer('핵심 기능은 로그인, 일정 보드, 푸시 알림입니다.').ok).toBe(true);
-    expect(session.getState().interview.clarityPct).toBeLessThan(SETUP_CLARITY_THRESHOLD);
+    expect(session.getState().interview.clarityPct).toBe(100);
     const last = session.recordInterviewAnswer('스택은 Next.js와 TypeScript, 제약은 웹만. 네이티브 앱은 제외.');
     expect(last.ok).toBe(true);
     const state = last.state;

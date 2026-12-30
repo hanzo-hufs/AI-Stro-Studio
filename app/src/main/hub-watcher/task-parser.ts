@@ -1,5 +1,5 @@
 import type { AiId, ContractRef, DependencyGrade, HubEvent, TaskSize } from '../../../contracts/hub-events';
-import { headerFields, proseLines, taskIdPattern, taskIds, unmark } from './markdown';
+import { firstHeaderToken, headerFields, proseLines, taskIdPattern, taskIds, unmark } from './markdown';
 
 export interface ParsedTask {
   readonly event: Extract<HubEvent, { type: 'task.issued' }>;
@@ -71,10 +71,20 @@ export function taskRejectionCodeFromDetail(detail: string): TaskRejectionCode |
   return TASK_REJECTION_CODES.find((code) => code === match[1]) ?? null;
 }
 
+/** 선두 토큰이 `없음`/`해당 없음`인지. 백틱·괄호·이탤릭 부연을 허용한다. */
+function noneReference(text: string): boolean {
+  const raw = text.trim();
+  const fromTicks = raw.startsWith('`') ? firstHeaderToken(raw) : '';
+  const source = fromTicks || unmark(raw);
+  return /^(?:해당 없음|없음)(?=$|\s|\*|[(（])/.test(source.trim());
+}
+
 /** TASK-198: 기존 `참조 계약` 판정 규칙을 그대로 두고 거부 사유(형식 위반 행·중복 경로)만 덧붙여 돌려준다. */
-function parseReferencesDetailed(value: string): { contracts: ContractRef[]; valid: boolean; invalidRow: string | null; duplicate: boolean } {
+function parseReferencesDetailed(value: string, dep?: DependencyGrade): { contracts: ContractRef[]; valid: boolean; invalidRow: string | null; duplicate: boolean } {
   const rows = value.split('\n').map((row) => row.trim()).filter(Boolean);
   if (!rows.length || /^(?:해당 없음|없음)$/.test(unmark(value))) return { contracts: [], valid: true, invalidRow: null, duplicate: false };
+  // D1은 계약 행 형식을 엄격히 유지한다. D0/D2만 선두 `없음`/`해당 없음`+부연을 빈 계약으로 수용한다.
+  if (dep !== 'D1' && noneReference(rows[0]!)) return { contracts: [], valid: true, invalidRow: null, duplicate: false };
   const contracts: ContractRef[] = [];
   let invalidRow: string | null = null;
   for (const row of rows) {
@@ -146,11 +156,11 @@ export function parseTaskResult(text: string, ai: AiId, taskId: string): TaskPar
   const fields = headerFields(lines);
   const sizeRaw = fields.get('작업 크기') ?? fields.get('크기') ?? '';
   const depRaw = fields.get('의존 등급') ?? '';
-  const size = /^[SML](?=\s|$|\()/.exec(unmark(sizeRaw))?.[0] as TaskSize | undefined;
-  const dep = /^D[012](?=\s|$|\()/.exec(unmark(depRaw))?.[0] as DependencyGrade | undefined;
+  const size = /^[SML](?=\s|$|\()/.exec(firstHeaderToken(sizeRaw) || unmark(sizeRaw))?.[0] as TaskSize | undefined;
+  const dep = /^D[012](?=\s|$|\()/.exec(firstHeaderToken(depRaw) || unmark(depRaw))?.[0] as DependencyGrade | undefined;
   const idRaw = fields.get('작업 ID') ?? '';
   const missing: { readonly name: string; readonly raw: string }[] = [];
-  if (unmark(idRaw) !== taskId) missing.push({ name: '작업 ID', raw: idRaw });
+  if (firstHeaderToken(idRaw) !== taskId && unmark(idRaw) !== taskId) missing.push({ name: '작업 ID', raw: idRaw });
   if (!size) missing.push({ name: '작업 크기', raw: sizeRaw });
   if (!dep) missing.push({ name: '의존 등급', raw: depRaw });
   if (missing.length > 0) {
@@ -167,7 +177,7 @@ export function parseTaskResult(text: string, ai: AiId, taskId: string): TaskPar
   const recommendedModel = ( /^`([^`]+)`/.exec(model)?.[1] ?? model.split(/\s+\*?\(/)[0]?.trim()) || null;
   const refs = [...fields].filter(([name]) => /^참조 계약(?:$|\s|\()/.test(name));
   const refValue = refs[0]?.[1] ?? '';
-  const parsed = parseReferencesDetailed(refValue);
+  const parsed = parseReferencesDetailed(refValue, dep);
   const dept = parseDepartment(fields.get('담당 부서'));
   const title = parseTaskTitle(lines, taskId);
   const pinned = /^(?:사용자 지정|`사용자 지정`)$/.test(fields.get('배정 방식')?.trim() ?? '');

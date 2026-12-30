@@ -17,6 +17,8 @@ const DEFAULT_AUTO_RESUME_COOLDOWN_MS = 30_000;
 const DEFAULT_REQUEST_COOLDOWN_MS = 10_000;
 /** SEC-07: 세션·작업당 연속 자동 재개 상한(무한 재개 루프 방지). */
 export const MAX_CONSECUTIVE_AUTO_RESUMES = 3;
+/** SEC-CL08: 세션 단위 총 자동 재개 상한(작업 ID 회전 무한 재개 차단). 완료 마커가 오면 리셋된다. */
+export const MAX_SESSION_AUTO_RESUMES = 6;
 
 export interface ProgressReport {
   readonly taskId: string;
@@ -46,6 +48,8 @@ export interface IngestBodyProgressInput {
   readonly dept: string;
   readonly cli: string;
   readonly text: string;
+  /** SEC-CL08: 현재 세션에 배정된 작업 ID(선택). 제공 시 보고의 taskId와 일치할 때만 자동 재개한다. */
+  readonly assignedTaskId?: string | null;
 }
 
 export interface BodyProgressRelayResult {
@@ -259,6 +263,7 @@ export function createProgressReportRelay(deps: ProgressRelayDeps = {}): Progres
   const lastNotice = new Map<string, number>();
   const lastAutoResume = new Map<string, number>();
   const autoResumeCount = new Map<string, number>();
+  const sessionAutoResumeCount = new Map<string, number>();
   const lastRequest = new Map<string, number>();
   const sessionProject = new Map<string, string>();
 
@@ -281,15 +286,24 @@ export function createProgressReportRelay(deps: ProgressRelayDeps = {}): Progres
       const resumeKey = `${input.sessionId}\0${report.taskId}`;
       if (complete || report.blocked === true) {
         autoResumeCount.delete(resumeKey);
+        // SEC-CL08: 완료·막힘 신호가 오면 세션 총 재개 예산도 리셋한다(작업 경계 기준).
+        sessionAutoResumeCount.delete(input.sessionId);
       }
       const prevResume = lastAutoResume.get(resumeKey);
       const count = autoResumeCount.get(resumeKey) ?? 0;
+      const sessionCount = sessionAutoResumeCount.get(input.sessionId) ?? 0;
+      // SEC-CL08: assignedTaskId가 제공되면 현재 배정된 작업 ID와 보고의 taskId가 일치할 때만 자동 재개한다(회전 우회 차단).
+      const assignedId = input.assignedTaskId;
+      const assignmentOk = assignedId === undefined || assignedId === null || assignedId === '' || report.taskId === assignedId;
       const shouldAutoResume = !complete && report.blocked !== true
         && count < MAX_CONSECUTIVE_AUTO_RESUMES
+        && sessionCount < MAX_SESSION_AUTO_RESUMES
+        && assignmentOk
         && (prevResume === undefined || at - prevResume >= autoResumeCooldownMs);
       if (shouldAutoResume) {
         lastAutoResume.set(resumeKey, at);
         autoResumeCount.set(resumeKey, count + 1);
+        sessionAutoResumeCount.set(input.sessionId, sessionCount + 1);
       }
       return { report, notice, shouldAutoResume };
     },
@@ -316,6 +330,7 @@ export function createProgressReportRelay(deps: ProgressRelayDeps = {}): Progres
         const resumePrefix = `${sessionId}\0`;
         for (const key of lastAutoResume.keys()) if (key.startsWith(resumePrefix)) lastAutoResume.delete(key);
         for (const key of autoResumeCount.keys()) if (key.startsWith(resumePrefix)) autoResumeCount.delete(key);
+        sessionAutoResumeCount.delete(sessionId);
       }
       lastRequest.clear();
     },

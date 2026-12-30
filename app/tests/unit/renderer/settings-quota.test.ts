@@ -5,6 +5,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { CliQuotaPayload, GlobalAppSettings } from '../../../contracts/ipc-channels';
 import { SettingsView } from '../../../src/renderer/components/views/SettingsView';
+import { GuideView } from '../../../src/renderer/components/views/GuideView';
 import { DEMO_DIAGNOSE, DEMO_QUOTA } from '../../../src/renderer/data/demo';
 import { pctBucket, pctClass } from '../../../src/renderer/logic/gauge';
 import { applyOverrides, effectivePlan, needsFallback, planBadge, planIdFor, prefillPlans, quotaStatus, withOverride, type QuotaSnapshots } from '../../../src/renderer/logic/quota';
@@ -35,30 +36,40 @@ function quota(partial: Partial<CliQuotaPayload>): CliQuotaPayload {
   };
 }
 
-describe('앱 전역 설정 — 전역 7개 카테고리(TASK-258 · TASK-298 · TASK-461) · 기본값(DEC-44)', () => {
-  it('전역 7개 카테고리 순서·ID·힌트(7번째 guide)', () => {
-    expect(SETTINGS_TABS.map((t) => t.id)).toEqual(['quota', 'dispatch', 'security', 'away', 'display', 'system', 'guide']);
+describe('앱 전역 설정 — 전역 12개 카테고리(TASK-258 · TASK-298 · TASK-461 · TASK-503 · TASK-672 · TASK-676 · TASK-696) · 기본값(DEC-44)', () => {
+  it('전역 12개 카테고리 순서·ID·힌트(1번째 helper, 9번째 remote-pc, 11번째 labs, 12번째 guide)', () => {
+    expect(SETTINGS_TABS.map((t) => t.id)).toEqual(['helper', 'quota', 'dispatch', 'security', 'away', 'display', 'system', 'remote-host', 'remote-pc', 'plugins', 'labs', 'guide']);
     expect(SETTINGS_TABS.map((t) => t.label)).toEqual([
+      '설정 도우미',
       'AI 요금제 · API',
       '배정 · 권한대행',
       '보안 · 기본 권한',
       '자리비움',
       '화면 · 오피스 · 알림',
       '시스템 · CLI · 업데이트',
+      '원격 호스트 · 모바일',
+      '다른 PC 연결 (PC ↔ PC)',
+      '플러그인 관리',
+      '실험실',
       '사용 가이드',
     ]);
     expect(SETTINGS_TABS.map((t) => t.hint)).toEqual([
+      'CLI 설치 · 로그인 · API 키 · 초기 안내',
       '6-AI 구독 · 한도 감지 · API 토큰',
       '자동 배정 · 모델 추천 · 딥리서치 · 권한대행',
       '기본 편집 권한 · AI 안전 심사 · 조작 · 개발자 모드',
       '화면보호기·잠금 자동 감지 · 유휴 대기',
       '테마 · 글꼴 · 2D 오피스 · 알림',
-      'Claude Code Mode · CLI 진단 · 폴더 · 업데이트',
+      'CLI 진단 · 기본 폴더 · 업데이트 · 로컬 AI',
+      'Cloudflare 터널 · QR 페어링 · Android 화면',
+      '노트북·보조 PC에서 집 메인 PC 접속 · 연결 해제',
+      '전역 플러그인 다운로드 · PC 불러오기 · ON/OFF',
+      '커스텀 테마 · 용어 도우미 · 드라이브 백업 · Claude Code Mode',
       '시작 가이드 · 제품 사용설명서',
     ]);
   });
 
-  it('SettingsView guide 탭은 GuideView embedded를 렌더한다', () => {
+  it('SettingsView guide 탭은 지연 로딩된 GuideView를 Suspense로 감싸고, GuideView는 embedded로 렌더된다', () => {
     const html = renderToStaticMarkup(
       createElement(SettingsView, {
         policy: null,
@@ -85,8 +96,11 @@ describe('앱 전역 설정 — 전역 7개 카테고리(TASK-258 · TASK-298 ·
         initialTab: 'guide',
       }),
     );
-    expect(html).toContain('class="page guide-page is-embedded"');
-    expect(html).toContain('data-guide-section="chapter-1"');
+    // lazy GuideView는 동기 SSR(renderToStaticMarkup)에서 Suspense 폴백을 렌더한다.
+    expect(html).toContain('사용 가이드를 불러오는 중입니다.');
+    const guideHtml = renderToStaticMarkup(createElement(GuideView, { embedded: true }));
+    expect(guideHtml).toContain('class="page guide-page is-embedded"');
+    expect(guideHtml).toContain('data-guide-section="chapter-1"');
   });
 
   it('기본값: 오피스 시작, 자동 시간대, 2fps, 피곤 30 · 고열 15, 초고비용 자동 추천 차단', () => {
@@ -239,6 +253,7 @@ describe('DEC-48 A-2 · DEC-217 설정 탭 1 — AI당 요금제 드롭다운 1�
           probe: () => Promise.resolve(true),
         },
         projectId: 'demo',
+        initialTab: 'quota',
         onTheme: () => undefined,
         onPolicy: () => undefined,
         onOpenSetup: () => undefined,
@@ -259,7 +274,7 @@ describe('DEC-48 A-2 · DEC-217 설정 탭 1 — AI당 요금제 드롭다운 1�
     const on = renderToStaticMarkup(createElement(SettingsView, {
       policy: null, diagnose: DEMO_DIAGNOSE, theme: 'nocturne',
       global: { settings: { ...DEFAULT_GLOBAL_SETTINGS, fallbackPlans: { ...DEFAULT_GLOBAL_SETTINGS.fallbackPlans, deepseek: 'pay-as-you-go' } }, quota: DEMO_QUOTA, probedAt: null, probing: false, error: null, bgStatusMap: {}, refreshBgStatus: () => undefined, updateSettings: () => Promise.resolve(null), shutdownProgress: null, startShutdown: () => Promise.resolve(false), cancelShutdown: () => Promise.resolve(false), probe: () => Promise.resolve(true) },
-      projectId: 'demo', onTheme: () => undefined, onPolicy: () => undefined, onOpenSetup: () => undefined,
+      projectId: 'demo', initialTab: 'quota', onTheme: () => undefined, onPolicy: () => undefined, onOpenSetup: () => undefined,
     }));
     const select = /<select id="[^"]*-plan-deepseek"[^>]*>([\s\S]*?)<\/select>/.exec(on)?.[1] ?? '';
     expect(select.match(/<option /g)).toHaveLength(2);
@@ -280,6 +295,7 @@ describe('DEC-48 A-2 · DEC-217 설정 탭 1 — AI당 요금제 드롭다운 1�
         theme: 'nocturne',
         global: { settings: DEFAULT_GLOBAL_SETTINGS, quota: null, probedAt: null, probing: false, error: null, bgStatusMap: {}, refreshBgStatus: () => undefined, updateSettings: () => Promise.resolve(null), shutdownProgress: null, startShutdown: () => Promise.resolve(false), cancelShutdown: () => Promise.resolve(false), probe: () => Promise.resolve(true) },
         projectId: 'demo',
+        initialTab: 'quota',
         onTheme: () => undefined,
         onPolicy: () => undefined,
         onOpenSetup: () => undefined,

@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import type { DeveloperModePolicyException } from '../../../../contracts/ipc-channels';
-import { errorText, getIpc } from '../../data/bridge';
+import { errorText, useIpc } from '../../data/bridge';
 
 export interface DevExceptionProposalView {
   readonly projectId: string;
@@ -18,7 +18,7 @@ export interface DevExceptionProposalCardProps {
 
 /**
  * Head가 제안한 안전한 개발자 모드 예외 규칙 1건 승인 카드.
- * 자동 적용 경로 없음 — 사용자가 직접 [1클릭 예외 적용]을 눌러야 반영된다.
+ * 자동 적용 경로 없음 — 사용자가 직접 [예외 바로 적용]을 눌러야 반영된다.
  */
 export function DevExceptionProposalCard({
   proposal,
@@ -26,6 +26,7 @@ export function DevExceptionProposalCard({
   onApply,
   onDismiss,
 }: DevExceptionProposalCardProps): ReactNode {
+  const ipc = useIpc();
   const [busy, setBusy] = useState(false);
   const [applied, setApplied] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -44,7 +45,6 @@ export function DevExceptionProposalCard({
         setApplied(true);
         return;
       }
-      const ipc = getIpc();
       if (!ipc) {
         setError('앱 IPC 연결이 없어 예외를 적용할 수 없습니다.');
         return;
@@ -81,7 +81,7 @@ export function DevExceptionProposalCard({
         <p className="dev-proposal-card__notice">개발자 모드가 꺼져 있어 적용할 수 없습니다. 설정에서 먼저 활성화해 주세요.</p>
       )}
       {error && <p className="dev-mode-error" role="alert">{error}</p>}
-      {applied && <p className="dev-mode-success">예외 규칙이 적용되었습니다.</p>}
+      {applied && <p className="dev-mode-success">예외 규칙을 적용했습니다.</p>}
       <div className="dev-proposal-card__actions">
         <button
           type="button"
@@ -89,7 +89,7 @@ export function DevExceptionProposalCard({
           disabled={!devModeEnabled || busy || applied}
           onClick={() => void handleApply()}
         >
-          {applied ? '적용됨' : busy ? '적용 중...' : '1클릭 예외 적용'}
+          {applied ? '적용됨' : busy ? '적용 중...' : '예외 바로 적용'}
         </button>
         <button
           type="button"

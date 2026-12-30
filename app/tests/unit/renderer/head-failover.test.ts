@@ -58,7 +58,7 @@ function slots(): StudioSession[] {
 }
 
 describe('REQ-1 failover 순수 로직', () => {
-  it('기본 설정: 활성 · 1클릭 확인 · 자동 원대복귀 · 6-AI 우선순위(DEC-259) · 최근 10턴', () => {
+  it('기본 설정: 활성 · 확인 후 전환 · 자동 원대복귀 · 6-AI 우선순위(DEC-259) · 최근 10턴', () => {
     expect(DEFAULT_HEAD_FAILOVER_SETTINGS).toEqual({
       enabled: true,
       takeoverMode: 'confirm',

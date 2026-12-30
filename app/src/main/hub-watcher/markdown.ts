@@ -1,7 +1,7 @@
-export const taskIdPattern = /^TASK-\d{3}(?:-(?:R|H)\d+)?$/;
+export const taskIdPattern = /^TASK-\d{3,}(?:-(?:R|H)\d+)?$/;
 
 export function taskIds(text: string): string[] {
-  return [...new Set(text.match(/\bTASK-\d{3}(?:-(?:R|H)\d+)?(?![\w-])/g) ?? [])];
+  return [...new Set(text.match(/\bTASK-\d{3,}(?:-(?:R|H)\d+)?(?![\w-])/g) ?? [])];
 }
 
 export function proseLines(text: string): string[] {
@@ -55,8 +55,29 @@ export function tableCells(line: string): string[] {
   return value.slice(1, -1).split(/(?<!\\)\|/).map((cell) => unmark(cell.replace(/\\\|/g, '|')));
 }
 
+/** 표 셀이 파일 경로인지(구분자 또는 확장자). */
+export function looksLikePath(value: string): boolean {
+  return /[\\/]|\.[A-Za-z0-9]+$/.test(value);
+}
+
+/** §3 변경 파일 표의 한 행. `[상태 | 경로]`와 `[경로 | 상태]` 순서를 모두 읽고, 변경 행이 아니면 null. */
+export function changedFileRow(line: string): { readonly action: string; readonly path: string } | null {
+  const cells = tableCells(line);
+  const actionOf = (cell = '') => {
+    const text = cell.replace(/`/g, '').trim();
+    return /없음/.test(text) ? undefined : /^(?:신규(?:\s*생성)?|생성|추가|복사|수정|삭제)(?=$|[\s(·,/])/.exec(text)?.[0];
+  };
+  const pathOf = (cell = '') => /^`([^`]+)`/.exec(cell)?.[1]?.trim() ?? cell;
+  const first = actionOf(cells[0]);
+  if (first) return cells[1] ? { action: first, path: pathOf(cells[1]) } : null;
+  const second = actionOf(cells[1]);
+  const file = pathOf(cells[0]);
+  return second && looksLikePath(file) ? { action: second, path: file } : null;
+}
+
 export function section(lines: readonly string[], number: number): string[] {
-  const start = lines.findIndex((line) => new RegExp('^##\\s+' + number + '\\.\\s').test(line));
+  const heading = new RegExp(`^##\\s+(?:§\\s*)?${number}(?:\\.(?!\\d)|\\s|$)`);
+  const start = lines.findIndex((line) => heading.test(line));
   if (start < 0) return [];
   const end = lines.findIndex((line, index) => index > start && /^##\s/.test(line));
   return lines.slice(start + 1, end < 0 ? undefined : end);

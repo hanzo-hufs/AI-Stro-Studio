@@ -2,23 +2,103 @@
  * REQ-2·3: Set-UP 4단계 상태 머신. 전이 규칙은 지시서 원문을 그대로 코드로 옮긴다.
  */
 import type { PersonalPlansConfig, ProjectRoleSpec } from '../../../contracts/ipc-channels';
+import { z } from 'zod';
+import { PERSONAL_PLANS_SCHEMA, PROJECT_ROLE_SCHEMA } from '../ipc/schemas';
 import { executeApply, pendingApplySteps, type RunApplyInput, type RunApplyResult } from './apply';
 import {
-  applyAnswerToPlan, applyPlanFeedback, clarityFromAxes, detectAxesFromText, emptyAxes, emptyPlanSummary,
-  formatReadablePlanSummary, nextInterviewQuestion, reachedPlanReview,
+  SETUP_INTERVIEW_MAX_ROUNDS, applyInterviewText, applyPlanFeedback, clarityFromAxes,
+  detectResolvedDecisionIds, emptyAxes, emptyPlanSummary, formatReadablePlanSummary,
+  INTERVIEW_INPUT_EXAMPLE, isInterviewHelpRequest, nextInterviewQuestion, reachedPlanReview, selectNextDecisionNode,
 } from './interview';
 import {
   buildOrgForEfficiencyStage, recommendEfficiencyStage, tradeoffsNoteFor, validateCustomRoles,
 } from './org';
 import type {
-  SetupActionResult, SetupEfficiencyStage, SetupOrgMode, SetupOrgState, SetupPhase, SetupSessionState, SetupStep,
+  SetupActionResult, SetupAttachmentSummary, SetupEfficiencyStage, SetupInterviewDepth,
+  SetupInterviewState, SetupOrgMode, SetupOrgState, SetupPhase, SetupPlanSummary,
+  SetupSessionState, SetupStep,
 } from './types';
-import { SETUP_CLARITY_THRESHOLD } from './types';
+import { SETUP_APPLY_STEP_IDS, SETUP_CLARITY_THRESHOLD } from './types';
 
 export interface CreateSetupSessionInput {
   readonly projectName: string;
   readonly plans: PersonalPlansConfig;
   readonly topic?: string;
+  readonly attachments?: readonly SetupAttachmentSummary[];
+  readonly depth?: SetupInterviewDepth;
+}
+
+const snapshotText = z.string();
+const snapshotStrings = z.array(snapshotText);
+const snapshotCounter = z.number().int().nonnegative();
+const snapshotStage = z.literal([1, 2, 3, 4, 5]);
+const setupSnapshotSchema = z.object({
+  version: z.literal(1),
+  interviewTexts: snapshotStrings,
+  manualResolvedIds: snapshotStrings,
+  state: z.object({
+    step: z.literal([1, 2, 3, 4]),
+    phase: z.enum(['interviewing', 'plan-review', 'org-design', 'notice-pending', 'applying', 'completed', 'aborted', 'error']),
+    locked: z.boolean(),
+    active: z.boolean(),
+    retired: z.boolean(),
+    projectName: snapshotText,
+    plans: PERSONAL_PLANS_SCHEMA,
+    interview: z.object({
+      round: snapshotCounter,
+      clarityPct: z.number().min(0).max(100),
+      axes: z.object({ goal: z.boolean(), audience: z.boolean(), mvpFeatures: z.boolean(), stackAndConstraints: z.boolean() }),
+      planDraft: z.object({
+        topic: snapshotText, goal: snapshotText, audience: snapshotText, mvpFeatures: snapshotStrings,
+        stackAndConstraints: snapshotText, outOfScope: snapshotText,
+        referenceFiles: z.array(z.string().regex(/^docs\/references\/[^/\\]+$/).refine(file => !file.includes('..'))).optional(),
+      }),
+      revisionCount: snapshotCounter,
+      lastQuestion: snapshotText.nullable(),
+      depth: z.enum(['quick', 'deep']).optional(),
+      maxRounds: snapshotCounter.optional(),
+      currentNode: z.object({
+        id: snapshotText, question: snapshotText, recommendedOptionId: snapshotText,
+        branch: z.enum(['goal', 'core-flow', 'user-scenario', 'data-state', 'edge-failure', 'scope-cut', 'ux-polish']),
+        options: z.array(z.object({ id: snapshotText, label: snapshotText, value: snapshotText, recommended: z.boolean().optional() })),
+      }).nullable().optional(),
+      resolvedDecisionIds: snapshotStrings.optional(),
+      canFinishEarly: z.boolean().optional(),
+    }),
+    org: z.object({
+      mode: z.enum(['recommended', 'single-ai-split', 'single-ai-merged', 'custom']),
+      tradeoffsNote: snapshotText,
+      roles: z.array(PROJECT_ROLE_SCHEMA).max(30),
+      noticeAcknowledged: z.boolean(),
+      efficiencyStage: snapshotStage.optional(),
+      recommendedEfficiencyStage: snapshotStage.optional(),
+      recommendedEfficiencyReason: snapshotText.optional(),
+    }),
+    applySteps: z.array(z.object({ id: z.enum(SETUP_APPLY_STEP_IDS), status: z.enum(['pending', 'running', 'done', 'aborted']) })),
+    handoverPrompt: snapshotText,
+    lastError: snapshotText.nullable(),
+  }),
+});
+
+function withReferences(plan: SetupPlanSummary, attachments: readonly SetupAttachmentSummary[]): SetupPlanSummary {
+  if (attachments.length === 0) return plan;
+  return { ...plan, referenceFiles: [...new Set([
+    ...(plan.referenceFiles ?? []),
+    ...attachments.map(({ relativePath }) => relativePath)
+      .filter((relativePath) => /^docs\/references\/[^/\\]+$/.test(relativePath) && !relativePath.includes('..')),
+  ])] };
+}
+
+function collectInterview(planDraft: SetupPlanSummary, axes: SetupSessionState['interview']['axes'],
+  text: string, attachments: readonly SetupAttachmentSummary[]) {
+  const prose = [text, ...attachments.map(({ extractedText }) => extractedText)]
+    .map((part) => part.trim()).filter(Boolean);
+  for (const part of prose) {
+    const result = applyInterviewText(planDraft, part, axes);
+    planDraft = result.plan;
+    axes = result.axes;
+  }
+  return { planDraft: withReferences(planDraft, attachments), axes };
 }
 
 function snapshot(state: SetupSessionState): SetupSessionState {
@@ -27,9 +107,26 @@ function snapshot(state: SetupSessionState): SetupSessionState {
     interview: {
       ...state.interview,
       axes: { ...state.interview.axes },
-      planDraft: { ...state.interview.planDraft, mvpFeatures: [...state.interview.planDraft.mvpFeatures] },
+      planDraft: {
+        ...state.interview.planDraft,
+        mvpFeatures: [...state.interview.planDraft.mvpFeatures],
+        ...(state.interview.planDraft.referenceFiles
+          ? { referenceFiles: [...state.interview.planDraft.referenceFiles] } : {}),
+      },
+      ...(state.interview.currentNode !== undefined
+        ? {
+            currentNode: state.interview.currentNode
+              ? {
+                  ...state.interview.currentNode,
+                  options: state.interview.currentNode.options.map((option) => ({ ...option })),
+                }
+              : null,
+          }
+        : {}),
+      ...(state.interview.resolvedDecisionIds
+        ? { resolvedDecisionIds: [...state.interview.resolvedDecisionIds] } : {}),
     },
-    org: { ...state.org, roles: [...state.org.roles] },
+  org: { ...state.org, roles: state.org.roles.map(role => ({ ...role })) },
     applySteps: state.applySteps.map((step) => ({ ...step })),
     plans: { ...state.plans },
   };
@@ -55,29 +152,33 @@ export class SetupSession {
   private state: SetupSessionState;
   private applying = false;
   private abortRequested = false;
+  private interviewTexts: string[] = [];
+  private manualResolvedIds: string[] = [];
 
   constructor(input: CreateSetupSessionInput) {
     const topic = input.topic?.trim() ?? '';
-    const axes = topic === '' ? emptyAxes() : detectAxesFromText(topic, emptyAxes());
-    const planDraft = topic === '' ? emptyPlanSummary() : applyAnswerToPlan(emptyPlanSummary(topic), topic, emptyAxes());
-    const clarityPct = clarityFromAxes(axes);
-    const reviewing = reachedPlanReview(clarityPct);
+    const attachments = input.attachments ?? [];
+    const depth: SetupInterviewDepth = input.depth ?? 'quick';
+    this.appendInterviewTexts(topic, attachments);
+    const { axes, planDraft } = collectInterview(emptyPlanSummary(), emptyAxes(), topic, attachments);
+    const round = isInterviewHelpRequest(topic) && attachments.length === 0 ? 0 : 1;
+    const { phase, interview } = this.buildInterviewProgress({
+      depth,
+      round,
+      axes,
+      planDraft,
+      revisionCount: 0,
+      stayInPlanReview: false,
+    });
     this.state = withLock({
       step: 1,
-      phase: reviewing ? 'plan-review' : 'interviewing',
+      phase,
       locked: false,
       active: true,
       retired: false,
       projectName: input.projectName,
       plans: { ...input.plans },
-      interview: {
-        round: topic === '' ? 0 : 1,
-        clarityPct,
-        axes,
-        planDraft,
-        revisionCount: 0,
-        lastQuestion: reviewing ? null : nextInterviewQuestion(axes),
-      },
+      interview: topic !== '' && round === 0 ? { ...interview, lastQuestion: INTERVIEW_INPUT_EXAMPLE } : interview,
       org: {
         mode: 'recommended',
         tradeoffsNote: tradeoffsNoteFor(input.plans, 'recommended'),
@@ -90,8 +191,82 @@ export class SetupSession {
     });
   }
 
+  private appendInterviewTexts(text: string, attachments: readonly SetupAttachmentSummary[]): void {
+    const trimmed = text.trim();
+    if (!isInterviewHelpRequest(trimmed)) this.interviewTexts.push(trimmed);
+    for (const attachment of attachments) {
+      const extracted = attachment.extractedText.trim();
+      if (extracted !== '') this.interviewTexts.push(extracted);
+    }
+  }
+
+  private buildInterviewProgress(input: {
+    readonly depth: SetupInterviewDepth;
+    readonly round: number;
+    readonly axes: SetupInterviewState['axes'];
+    readonly planDraft: SetupPlanSummary;
+    readonly revisionCount: number;
+    readonly stayInPlanReview: boolean;
+  }): { readonly phase: 'interviewing' | 'plan-review'; readonly interview: SetupInterviewState } {
+    const clarityPct = clarityFromAxes(input.axes);
+    const maxRounds = SETUP_INTERVIEW_MAX_ROUNDS[input.depth];
+    const canFinishEarly = input.axes.goal && input.axes.mvpFeatures;
+    const resolvedDecisionIds = detectResolvedDecisionIds(
+      input.planDraft, input.axes, this.manualResolvedIds, this.interviewTexts,
+    );
+    const nextNode = selectNextDecisionNode(
+      input.planDraft, input.axes, input.depth, resolvedDecisionIds, this.interviewTexts,
+    );
+    const reviewing = input.stayInPlanReview
+      || (input.depth === 'quick'
+        ? reachedPlanReview(clarityPct)
+        : reachedPlanReview(clarityPct) && (nextNode === null || input.round >= maxRounds));
+    const currentNode = reviewing ? null : nextNode;
+    return {
+      phase: reviewing ? 'plan-review' : 'interviewing',
+      interview: {
+        round: input.round,
+        clarityPct,
+        axes: input.axes,
+        planDraft: input.planDraft,
+        revisionCount: input.revisionCount,
+        lastQuestion: reviewing ? null : (currentNode?.question ?? nextInterviewQuestion(input.axes)),
+        depth: input.depth,
+        maxRounds,
+        currentNode,
+        resolvedDecisionIds,
+        canFinishEarly,
+      },
+    };
+  }
+
   getState(): SetupSessionState {
     return snapshot(this.state);
+  }
+
+  exportSnapshot(): string {
+    return JSON.stringify({ version: 1, state: this.state, interviewTexts: this.interviewTexts, manualResolvedIds: this.manualResolvedIds });
+  }
+
+  static restoreSnapshot(serialized: string): SetupSession | null {
+    if (serialized.length > 16 * 1024 * 1024) return null;
+    try {
+      const parsed = setupSnapshotSchema.safeParse(JSON.parse(serialized));
+      if (!parsed.success) return null;
+      const { state, interviewTexts, manualResolvedIds } = parsed.data;
+      const phaseStep = { interviewing: 1, 'plan-review': 1, 'org-design': 2, 'notice-pending': 2, applying: 3, error: 3, completed: 4 } as const;
+      if (state.phase !== 'aborted' && state.step !== phaseStep[state.phase]) return null;
+      if (state.applySteps.length !== SETUP_APPLY_STEP_IDS.length
+        || state.applySteps.some((step, index) => step.id !== SETUP_APPLY_STEP_IDS[index])) return null;
+      const session = new SetupSession({ projectName: state.projectName, plans: state.plans });
+      session.state = withLock(state as SetupSessionState);
+      session.interviewTexts = interviewTexts;
+      session.manualResolvedIds = manualResolvedIds;
+      if (state.phase === 'applying' || state.phase === 'notice-pending') session.returnToOrgReview();
+      return session;
+    } catch {
+      return null;
+    }
   }
 
   private orgForStage(
@@ -118,31 +293,98 @@ export class SetupSession {
     return null;
   }
 
-  recordInterviewAnswer(text: string): SetupActionResult {
+  setInterviewDepth(depth: SetupInterviewDepth): SetupActionResult {
+    const blocked = this.guardMutable('인터뷰 깊이 변경');
+    if (blocked) return fail(this.state, blocked);
+    if (this.state.step !== 1 || this.state.phase !== 'interviewing') {
+      return fail(this.state, '기획 인터뷰 진행 중에만 인터뷰 깊이를 변경할 수 있습니다.');
+    }
+    const { phase, interview } = this.buildInterviewProgress({
+      depth,
+      round: this.state.interview.round,
+      axes: this.state.interview.axes,
+      planDraft: this.state.interview.planDraft,
+      revisionCount: this.state.interview.revisionCount,
+      stayInPlanReview: false,
+    });
+    this.state = withLock({
+      ...this.state,
+      step: 1,
+      phase,
+      interview,
+    });
+    return ok(this.state);
+  }
+
+  finishInterviewEarly(): SetupActionResult {
+    const blocked = this.guardMutable('인터뷰 조기 완료');
+    if (blocked) return fail(this.state, blocked);
+    if (this.state.step !== 1 || this.state.phase !== 'interviewing') {
+      return fail(this.state, '기획 인터뷰 진행 중에만 조기 완료할 수 있습니다.');
+    }
+    const canFinishEarly = this.state.interview.axes.goal && this.state.interview.axes.mvpFeatures;
+    if (!canFinishEarly) {
+      return fail(this.state, '필수 기획 축(목표와 핵심 기능)이 채워져야 인터뷰를 조기 완료할 수 있습니다.');
+    }
+    this.state = withLock({
+      ...this.state,
+      step: 1,
+      phase: 'plan-review',
+      interview: {
+        ...this.state.interview,
+        clarityPct: Math.max(this.state.interview.clarityPct, SETUP_CLARITY_THRESHOLD),
+        currentNode: null,
+        lastQuestion: null,
+        canFinishEarly: true,
+      },
+    });
+    return ok(this.state);
+  }
+
+  recordInterviewAnswer(text: string, attachments: readonly SetupAttachmentSummary[] = []): SetupActionResult {
     const blocked = this.guardMutable('인터뷰 답변');
     if (blocked) return fail(this.state, blocked);
     if (this.state.step !== 1 || (this.state.phase !== 'interviewing' && this.state.phase !== 'plan-review')) {
       return fail(this.state, '기획 파악 단계가 아닙니다.');
     }
-    const raw = text.replace(/\s+/g, ' ').trim();
-    if (raw === '') return fail(this.state, '빈 답변은 반영하지 않습니다.');
+    const trimmed = text.trim();
+    if (trimmed === '' && attachments.length === 0) return fail(this.state, '빈 답변은 반영하지 않습니다.');
+    if (attachments.length === 0 && isInterviewHelpRequest(trimmed)) {
+      this.state = { ...this.state, interview: { ...this.state.interview, lastQuestion: INTERVIEW_INPUT_EXAMPLE } };
+      return ok(this.state);
+    }
 
-    const axes = detectAxesFromText(raw, this.state.interview.axes);
-    const planDraft = applyAnswerToPlan(this.state.interview.planDraft, raw, this.state.interview.axes);
-    const clarityPct = clarityFromAxes(axes);
-    const reviewing = reachedPlanReview(clarityPct);
+    const activeNode = this.state.interview.currentNode ?? null;
+    const matchedOption = activeNode?.options.find((option) => option.id === trimmed || option.label === trimmed);
+    const effectiveText = matchedOption ? matchedOption.value : text;
+
+    this.appendInterviewTexts(effectiveText, attachments);
+    const { planDraft, axes } = collectInterview(this.state.interview.planDraft, this.state.interview.axes, effectiveText, attachments);
+    if (activeNode) {
+      const canResolveActive = activeNode.branch === 'goal'
+        ? axes.goal
+        : activeNode.branch === 'core-flow'
+          ? axes.mvpFeatures
+          : true;
+      if (canResolveActive && !this.manualResolvedIds.includes(activeNode.id)) {
+        this.manualResolvedIds.push(activeNode.id);
+      }
+    }
+
+    const depth: SetupInterviewDepth = this.state.interview.depth ?? 'quick';
+    const { phase, interview } = this.buildInterviewProgress({
+      depth,
+      round: this.state.interview.round + 1,
+      axes,
+      planDraft,
+      revisionCount: this.state.interview.revisionCount,
+      stayInPlanReview: this.state.phase === 'plan-review',
+    });
     this.state = withLock({
       ...this.state,
       step: 1,
-      phase: reviewing ? 'plan-review' : 'interviewing',
-      interview: {
-        round: this.state.interview.round + 1,
-        clarityPct,
-        axes,
-        planDraft,
-        revisionCount: this.state.interview.revisionCount,
-        lastQuestion: reviewing ? null : nextInterviewQuestion(axes),
-      },
+      phase,
+      interview,
     });
     return ok(this.state);
   }
@@ -156,21 +398,24 @@ export class SetupSession {
     return formatReadablePlanSummary(this.state.interview.planDraft);
   }
 
-  revisePlan(feedback: string): SetupActionResult {
+  revisePlan(feedback: string, attachments: readonly SetupAttachmentSummary[] = []): SetupActionResult {
     const blocked = this.guardMutable('기획 수정');
     if (blocked) return fail(this.state, blocked);
     if (this.state.phase !== 'plan-review') {
       return fail(this.state, '요약 카드 검토 단계에서만 피드백을 반영합니다.');
     }
-    const raw = feedback.replace(/\s+/g, ' ').trim();
-    if (raw === '') return fail(this.state, '빈 피드백은 반영하지 않습니다.');
+    const raw = feedback.trim();
+    if (raw === '' && attachments.length === 0) return fail(this.state, '빈 피드백은 반영하지 않습니다.');
+    const revised = applyPlanFeedback(this.state.interview.planDraft, raw);
+    const { planDraft, axes } = collectInterview(revised, this.state.interview.axes, '', attachments);
     this.state = withLock({
       ...this.state,
       step: 1,
       phase: 'plan-review',
       interview: {
         ...this.state.interview,
-        planDraft: applyPlanFeedback(this.state.interview.planDraft, raw),
+        planDraft,
+        axes,
         revisionCount: this.state.interview.revisionCount + 1,
       },
     });
@@ -286,6 +531,7 @@ export class SetupSession {
   startApply(): SetupActionResult {
     const blocked = this.guardMutable('자동 셋업 시작');
     if (blocked) return fail(this.state, blocked);
+    if (this.state.phase === 'error') return this.returnToOrgReview();
     if (!this.state.org.noticeAcknowledged) {
       return fail(this.state, '권한 부여·개입 불가·E-STOP 공고를 확인하기 전에는 자동 셋업을 시작할 수 없습니다.');
     }
@@ -299,6 +545,24 @@ export class SetupSession {
     return ok(this.state);
   }
 
+  /** 실패한 셋업은 기존 조직도를 다시 검토하고 공고를 확인한 뒤 적용한다. */
+  retry(): SetupActionResult {
+    if (this.state.phase !== 'error' || this.applying || this.state.retired) {
+      return fail(this.state, '재시도할 수 있는 오류 상태가 아닙니다.');
+    }
+    return this.returnToOrgReview();
+  }
+
+  private returnToOrgReview(): SetupActionResult {
+    this.abortRequested = false;
+    this.state = withLock({
+      ...this.state, step: 2, phase: 'org-design', active: true, retired: false,
+      org: { ...this.state.org, noticeAcknowledged: false },
+      applySteps: pendingApplySteps(), handoverPrompt: '', lastError: null,
+    });
+    return ok(this.state);
+  }
+
   async runApply(input: Omit<RunApplyInput, 'projectName'> & { readonly projectName?: string }): Promise<RunApplyResult> {
     if (!this.state.org.noticeAcknowledged) {
       const refused = this.startApply();
@@ -306,7 +570,7 @@ export class SetupSession {
     }
     if (this.state.phase !== 'applying') {
       const started = this.startApply();
-      if (!started.ok) return { state: started.state, greeting: '', written: [], skippedExisting: [] };
+      if (!started.ok || started.state.phase !== 'applying') return { state: started.state, greeting: '', written: [], skippedExisting: [] };
     }
     if (this.applying) {
       return {

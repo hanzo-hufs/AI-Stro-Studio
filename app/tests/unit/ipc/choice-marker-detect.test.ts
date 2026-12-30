@@ -41,13 +41,20 @@ describe('REQ-1 감지 규칙', () => {
     expect(needsChoiceMarker(`${WORDS}\n${oneOption}`)).toBe(false);
   });
 
-  it('④ 논안이 없거나 1안·2안 중 하나만 있으면 false(마커 없어도 결정 질문이 아니다)', () => {
+  it('④ 1안·2안 중 하나만 있거나 문장 속 언급이면 false(마커 없어도 결정 질문이 아니다)', () => {
     expect(needsChoiceMarker('`Q-42` 1안으로 확정했습니다')).toBe(false);
-    expect(needsChoiceMarker('1안: 가\n2안: 나')).toBe(false);
+    expect(needsChoiceMarker('어제 1안과 2안을 비교해 1안으로 진행했습니다')).toBe(false);
     expect(needsChoiceMarker('논안: x\n1안: 가')).toBe(false);
     expect(needsChoiceMarker('논안: x\n2안: 나')).toBe(false);
     expect(needsChoiceMarker('')).toBe(false);
     expect(needsChoiceMarker('안녕하세요')).toBe(false);
+  });
+
+  it('TASK-711: 논안 낱말이 없어도 줄 머리의 1안·2안 짝이나 Q-n 번호 선택지는 결정 질문이다', () => {
+    expect(needsChoiceMarker('1안: 가\n2안: 나')).toBe(true);
+    expect(needsChoiceMarker('- **1안(추천):** 가\n- **2안:** 나')).toBe(true);
+    expect(needsChoiceMarker('### Q-7 어느 쪽으로 할까요?\n1. 가\n2. 나')).toBe(true);
+    expect(needsChoiceMarker('Q-7 결과를 반영했습니다.\n1. 가\n2. 나')).toBe(false);
   });
 
   it('⑤ 빈 문자열·수 MB 문자열도 2초 이내', () => {

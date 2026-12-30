@@ -263,7 +263,7 @@ describe('TASK-267 REQ-1 — PLAN_CATALOG 전 모델 개방 + recommendLocalSetu
   });
 
   it('Claude·Codex·Copilot·DeepSeek·Grok 요금제별 모델 목록이 열려 있다', () => {
-    expect(PLAN_CATALOG.claude.plans.find((p) => p.id === 'pro')?.models).toEqual(['Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5']);
+    expect(PLAN_CATALOG.claude.plans.find((p) => p.id === 'pro')?.models).toEqual(['Sonnet 5.6', 'Opus 5.6', 'Haiku 5.5']);
     for (const id of ['pro_500', 'pro_200', 'pro_100', 'plus'] as const) {
       const models = PLAN_CATALOG.codex.plans.find((p) => p.id === id)?.models ?? [];
       expect(models).toEqual(expect.arrayContaining(['GPT-6.2 Sol', 'GPT-6.2 Astra', 'GPT-6.2 Mini']));
@@ -276,7 +276,7 @@ describe('TASK-267 REQ-1 — PLAN_CATALOG 전 모델 개방 + recommendLocalSetu
 
   it('recommendLocalSetupModel: 보유 요금제 기준 최고 성능 1순위와 후보 목록을 돌려준다', () => {
     const result = recommendLocalSetupModel(PLANS);
-    expect(result.primary).toMatchObject({ aiKey: 'claude', cli: 'claude', model: 'Opus 5.5', effort: 'high', recommended: true });
+    expect(result.primary).toMatchObject({ aiKey: 'claude', cli: 'claude', model: 'Opus 5.6', effort: 'high', recommended: true });
     expect(result.candidates.map((c) => c.aiKey)).toEqual(['claude', 'codex', 'gemini']);
     expect(result.candidates.filter((c) => c.recommended)).toHaveLength(1);
     // Gemini Pro만 있으면 gemini-4-neon이 1순위.
@@ -325,8 +325,8 @@ describe('TASK-267 REQ-2 — ProjectWizard 3단계 마법사', () => {
     resetHarness();
   });
 
-  it('상단 스텝퍼는 3단계(폴더 · 방식 → AI 요금제 → 제목 · Set-UP 모델)다', () => {
-    expect(WIZARD_STEPS.map((s) => s.label)).toEqual(['폴더 · 방식', 'AI 요금제', '제목 · Set-UP 모델']);
+  it('상단 스텝퍼는 3단계(폴더 · 방식 → AI 요금제 → 제목 · 빠른 질문지)다', () => {
+    expect(WIZARD_STEPS.map((s) => s.label)).toEqual(['폴더 · 방식', 'AI 요금제', '제목 · 빠른 질문지']);
     const html = renderToStaticMarkup(createElement(ProjectWizard, { fallbackPlans: PLANS, onCreated: () => undefined }));
     expect((html.match(/class="step-tab/g) ?? []).length).toBe(3);
     expect(html).toContain('단계 1 / 3 · 폴더 · 방식');
@@ -339,7 +339,7 @@ describe('TASK-267 REQ-2 — ProjectWizard 3단계 마법사', () => {
     expect(ui.has('생성 직후 임시 Set-UP 세션이 열려 기획·조직도를 안내합니다')).toBe(true);
     expect(ui.has('생성 방식')).toBe(true);
     expect(ui.has('새 프로젝트 만들기')).toBe(true);
-    expect(ui.has('기존 프로젝트 열기')).toBe(true);
+    expect(ui.has('프로젝트 불러오기')).toBe(true);
   });
 
   it('1단계: project:inspect-dir이 needsSetup=false면 "기존 조직도 발견 — 바로 입장" 안내를 바꾼다', async () => {
@@ -354,7 +354,7 @@ describe('TASK-267 REQ-2 — ProjectWizard 3단계 마법사', () => {
     expect(ui.has('생성 직후 임시 Set-UP 세션이 열려 기획·조직도를 안내합니다')).toBe(false);
   });
 
-  it('1단계→2단계→3단계: 제목 입력 + 추천 배지 + 자유 선택 후 project:create에 setupModel 전달', async () => {
+  it('1단계→2단계→3단계: 제목 입력 + 빠른 질문지 안내 후 project:create에 setupModel 전달', async () => {
     const onCreated = vi.fn();
     const ipc = installIpc(defaultHandlers());
     const ui = mountWizard({ onCreated });
@@ -367,19 +367,12 @@ describe('TASK-267 REQ-2 — ProjectWizard 3단계 마법사', () => {
 
     // 2 → 3
     await ui.click('다음 단계 →');
-    expect(ui.has('단계 3 / 3 · 제목 · Set-UP 모델')).toBe(true);
-    expect(ui.has('Set-UP 담당 AI · 모델 선택')).toBe(true);
+    expect(ui.has('단계 3 / 3 · 제목 · 빠른 질문지')).toBe(true);
+    expect(ui.has('빠른 질문지 (생성 직후 자동 시작)')).toBe(true);
     expect(ipc.calls.some((c) => c.channel === 'setup-session:recommend')).toBe(true);
-    // 1순위 추천 배지(Claude · Opus 5.5)가 보이고, 제목 입력란이 3단계에 있다.
-    expect(ui.has('추천: Claude · Opus 5.5 (high)')).toBe(true);
     expect(findAll(ui.tree, (n) => n.props.id === 'wiz-name')).toHaveLength(1);
 
-    // 추천 배지는 표시만 — 사용자가 다른 AI·모델로 자유롭게 바꾼다(Gemini → gemini-4-carbon).
-    ui.change('wiz-setup-ai', 'gemini');
-    ui.change('wiz-setup-model', 'gemini-4-carbon');
-    const nameInput = findAll(ui.tree, (n) => n.props.id === 'wiz-name')[0]!;
-    (nameInput.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: 'WIZ_DEMO' } });
-    ui.change('wiz-setup-effort', 'medium');
+    ui.change('wiz-name', 'WIZ_DEMO');
 
     await ui.click('프로젝트 생성');
     const createCall = ipc.calls.find((c) => c.channel === 'project:create');
@@ -390,26 +383,26 @@ describe('TASK-267 REQ-2 — ProjectWizard 3단계 마법사', () => {
       topic: '',
       orgPreset: 'D',
       roles: [],
-      setupModel: { cli: 'agy', model: 'gemini-4-carbon', effort: 'medium' },
+      setupModel: { cli: 'claude', model: 'Opus 5.5', effort: 'high' },
     });
     expect(onCreated).toHaveBeenCalledTimes(1);
   });
 
-  it('추천 후보 칩을 클릭해도 자유롭게 모델이 바뀐다', async () => {
+  it('3단계에서는 AI 모델 선택 드롭다운을 숨기고 빠른 질문지로 단순 표시한다(C11)', async () => {
     const ipc = installIpc(defaultHandlers());
     const ui = mountWizard();
     await ui.settle();
     await ui.click('다음 단계 →');
     await ui.click('다음 단계 →');
-    expect(findAll(ui.tree, (n) => n.type === 'button' && textOf(n.props.children).includes('Gemini · gemini-4-neon')).length).toBeGreaterThan(0);
-    await ui.clickContaining('Gemini · gemini-4-neon');
+    expect(ui.has('빠른 질문지')).toBe(true);
+    expect(findAll(ui.tree, (n) => n.props.id === 'wiz-setup-ai')).toHaveLength(0);
     await ui.click('프로젝트 생성');
     const createCall = ipc.calls.find((c) => c.channel === 'project:create');
-    expect(createCall?.request).toMatchObject({ setupModel: { cli: 'agy', model: 'gemini-4-neon', effort: 'high' } });
+    expect(createCall?.request).toMatchObject({ setupModel: { cli: 'claude', model: 'Opus 5.5', effort: 'high' } });
   });
 
-  it('setup-session:recommend 실패/미연결 시 recommendLocalSetupModel 폴백을 그대로 쓴다', async () => {
-    installIpc({
+  it('setup-session:recommend 실패/미연결 시 recommendLocalSetupModel 폴백을 그대로 project:create에 전달한다', async () => {
+    const ipc = installIpc({
       ...defaultHandlers(),
       'setup-session:recommend': () => Promise.reject(new Error('IPC 없음')),
       'project:create': () => ({ ok: true, project: DEMO_PROJECT, error: null }),
@@ -418,8 +411,9 @@ describe('TASK-267 REQ-2 — ProjectWizard 3단계 마법사', () => {
     await ui.settle();
     await ui.click('다음 단계 →');
     await ui.click('다음 단계 →');
-    // 로컬 추천(Claude Max → Opus 5.5)이 그대로 표시된다.
-    expect(ui.has('추천: Claude · Opus 5.5 (high)')).toBe(true);
+    await ui.click('프로젝트 생성');
+    const createCall = ipc.calls.find((c) => c.channel === 'project:create');
+    expect(createCall?.request).toMatchObject({ setupModel: { cli: 'claude', effort: 'high' } });
   });
 
   it('기존 ROSTER.md가 있는 폴더는 inspect-dir의 orgPreset·roles를 project:create에 실어 보낸다', async () => {
@@ -434,7 +428,7 @@ describe('TASK-267 REQ-2 — ProjectWizard 3단계 마법사', () => {
     await ui.click('다음 단계 →');
     await ui.click('프로젝트 생성');
     const createCall = ipc.calls.find((c) => c.channel === 'project:create');
-    expect(createCall?.request).toMatchObject({ orgPreset: 'B', roles: existingRoles });
+    expect(createCall?.request).toMatchObject({ mode: 'open', orgPreset: 'B', roles: existingRoles });
   });
 });
 
@@ -559,7 +553,7 @@ describe('TASK-267 REQ-4 — DEC-33 JSX 인라인 style= 0건', () => {
     expect(tsx).toContain('needsSetup');
     expect(tsx).toContain('기존 조직도가 감지되어 생성 즉시 프로젝트로 입장합니다');
     expect(tsx).toContain('생성 직후 임시 Set-UP 세션이 열려 기획·조직도를 안내합니다');
-    expect(tsx).toContain('추론 수준');
+    expect(tsx).toContain('빠른 질문지');
     expect(tsx).not.toContain('추론 강도');
     expect(tsx).toContain('실무(Body) · Head 대행 가능');
     expect(tsx).not.toContain('실무(Body) 역할만 맡습니다');

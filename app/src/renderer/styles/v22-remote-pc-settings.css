@@ -1,0 +1,348 @@
+/* TASK-594 · DEC-625 · Q-414: 2안 — 태블릿·모바일 공용 원격 PC 설정
+ * (DEC-33: tokens.css 변수만 사용, 하드코딩 HEX 0건) */
+
+.rpc-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+}
+
+.rpc-settings-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.rpc-settings-title {
+  margin: 0;
+  flex: 1 1 auto;
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-semibold);
+  color: var(--text-primary);
+}
+
+.rpc-settings-refresh {
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: var(--fs-md);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+}
+
+.rpc-settings-refresh:disabled {
+  color: var(--text-muted);
+  cursor: default;
+}
+
+.rpc-settings-refresh:focus-visible,
+.rpc-settings-toggle:focus-visible,
+.rpc-settings-select:focus-visible,
+.rpc-settings-input:focus-visible,
+.rpc-settings-seg-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.rpc-settings-status {
+  margin: 0;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-body);
+  color: var(--text-secondary);
+}
+
+.rpc-settings-status.is-ok { color: var(--st-done); }
+.rpc-settings-status.is-err { color: var(--st-err); }
+.rpc-settings-status.is-busy { color: var(--st-run); }
+
+.rpc-settings-notice {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-body);
+}
+
+.rpc-settings-notice.is-warn {
+  border-color: var(--st-warn);
+  background: var(--st-warn-bg);
+  color: var(--text-primary);
+}
+
+.rpc-settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+}
+
+.rpc-settings-section-title {
+  margin: 0;
+  font-size: var(--fs-md);
+  font-weight: var(--fw-semibold);
+  color: var(--text-primary);
+}
+
+.rpc-settings-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rpc-settings-label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 140px;
+  font-size: var(--fs-md);
+  color: var(--text-primary);
+}
+
+.rpc-settings-hint {
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.rpc-settings-toggle {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.rpc-settings-toggle:disabled,
+.rpc-settings-select:disabled,
+.rpc-settings-input:disabled,
+.rpc-settings-seg-btn:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.rpc-settings-select,
+.rpc-settings-input {
+  min-height: 44px;
+  min-width: 120px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: var(--fs-md);
+}
+
+.rpc-settings-input {
+  width: 88px;
+  min-width: 88px;
+}
+
+.rpc-settings-seg {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.rpc-settings-seg-btn {
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: var(--fs-md);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+}
+
+.rpc-settings-seg-btn.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: var(--fw-semibold);
+}
+
+.rpc-settings-footer {
+  margin: 0;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-body);
+  color: var(--text-muted);
+}
+
+/* 앱 무선 업데이트 카드 (ClientApkUpdateCard — DEC-33: tokens.css 변수만 사용, 하드코딩 HEX 0건) */
+
+.rpc-apk-card {
+  gap: 12px;
+}
+
+.rpc-apk-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rpc-apk-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 160px;
+}
+
+.rpc-apk-current-ver {
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.rpc-apk-meta {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+}
+
+.rpc-apk-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--fs-sm);
+}
+
+.rpc-apk-meta-label {
+  color: var(--text-muted);
+}
+
+.rpc-apk-meta-value {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-primary);
+  font-weight: var(--fw-medium);
+  text-align: right;
+}
+
+.rpc-apk-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-semibold);
+}
+
+.rpc-apk-badge.is-new {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.rpc-apk-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rpc-apk-progress-bar {
+  width: 100%;
+  height: 8px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: var(--bg-elevated);
+  accent-color: var(--accent);
+  overflow: hidden;
+}
+
+.rpc-apk-progress-bar::-webkit-progress-bar {
+  background: var(--bg-elevated);
+  border-radius: var(--radius-pill);
+}
+
+.rpc-apk-progress-bar::-webkit-progress-value {
+  background: var(--accent);
+  border-radius: var(--radius-pill);
+}
+
+.rpc-apk-progress-text {
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  color: var(--st-run);
+}
+
+.rpc-apk-feedback {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-body);
+  color: var(--text-secondary);
+  background: var(--bg-elevated);
+}
+
+.rpc-apk-feedback.is-ok {
+  color: var(--st-done);
+  background: var(--st-done-bg);
+}
+
+.rpc-apk-feedback.is-warn {
+  color: var(--st-warn);
+  background: var(--st-warn-bg);
+}
+
+.rpc-apk-feedback.is-err {
+  color: var(--st-err);
+  background: var(--st-err-bg);
+}
+
+.rpc-apk-feedback.is-busy {
+  color: var(--st-run);
+  background: var(--st-run-bg);
+}
+
+.rpc-apk-install-btn {
+  min-height: 44px;
+  width: 100%;
+  padding: 10px 14px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: var(--accent-text);
+  font-family: var(--font-ui);
+  font-size: var(--fs-md);
+  font-weight: var(--fw-semibold);
+  cursor: pointer;
+}
+
+.rpc-apk-install-btn:disabled {
+  border-color: var(--line-hair);
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  cursor: default;
+}
+
+.rpc-apk-install-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}

@@ -183,7 +183,7 @@ export function createMcpToolboxStore(deps: McpToolboxStoreDeps): McpToolboxStor
     await writeFileAtomically(filePath, `${JSON.stringify(state, null, 2)}\n`);
   }
 
-  async function backupCorrupt(bytes: string): Promise<string | null> {
+  async function backupCorrupt(bytes: Buffer): Promise<string> {
     const backupFile = path.join(
       path.dirname(filePath),
       `mcp-toolbox.corrupt-${Date.now()}-${randomUUID()}.json`,
@@ -193,14 +193,14 @@ export function createMcpToolboxStore(deps: McpToolboxStoreDeps): McpToolboxStor
       return backupFile;
     } catch (error) {
       onError('mcp-toolbox.backup', error);
-      return null;
+      throw new Error('손상된 도구함 설정을 백업하지 못했습니다.', { cause: error });
     }
   }
 
   async function loadUnlocked(): Promise<McpToolboxState> {
-    let raw: string;
+    let raw: Buffer;
     try {
-      raw = await readFile(filePath, 'utf8');
+      raw = await readFile(filePath);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code === 'ENOENT') return emptyMcpToolboxState();
@@ -208,15 +208,19 @@ export function createMcpToolboxStore(deps: McpToolboxStoreDeps): McpToolboxStor
       throw error;
     }
     try {
-      const parsed = parseState(JSON.parse(raw) as unknown);
+      const parsed = parseState(JSON.parse(raw.toString('utf8')) as unknown);
       if (parsed === null) throw new Error('invalid-shape');
       return stripUnknownEnabled(parsed);
-    } catch (error) {
-      onError('mcp-toolbox.corrupt', error);
+    } catch {
+      onError('mcp-toolbox.corrupt', new Error('도구함 설정 형식이 올바르지 않습니다.'));
       const backupFile = await backupCorrupt(raw);
       const state = emptyMcpToolboxState();
       recovery = { backupFile, at: new Date().toISOString() };
-      try { await persist(state); } catch (saveError) { onError('mcp-toolbox.recover', saveError); }
+      try { await persist(state); }
+      catch (saveError) {
+        onError('mcp-toolbox.recover', saveError);
+        throw saveError;
+      }
       return state;
     }
   }

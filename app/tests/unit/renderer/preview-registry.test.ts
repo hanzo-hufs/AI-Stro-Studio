@@ -43,6 +43,7 @@ describe('C-06 PreviewViewer 레지스트리 매칭', () => {
     ['logo.svg', 'image'],
     ['README.md', 'markdown'],
     ['notes.markdown', 'markdown'],
+    ['release.apk', 'apk'],
   ] as const)('%s → %s 뷰어', (path, kind) => {
     expect(registryWithAllKinds().resolve(file(path))?.kind).toBe(kind);
   });
@@ -107,14 +108,14 @@ describe('C-06 PreviewViewer 레지스트리 매칭', () => {
   });
 });
 
-describe('TASK-162 Chromium 도킹 종류 판별 · 12종 라벨 (C-06 1.2.0)', () => {
-  it('isNativeWebViewKind: web·pdf·video·audio·text만 true, 나머지 7종은 false(렌더러 내장 뷰어)', () => {
+describe('Chromium 도킹 종류 판별 · 13종 라벨 (C-06 1.3.0)', () => {
+  it('isNativeWebViewKind: web·pdf·video·audio·text만 true, 나머지 8종은 false(렌더러 내장 뷰어)', () => {
     for (const kind of ['web', 'pdf', 'video', 'audio', 'text'] as const) expect(isNativeWebViewKind(kind), kind).toBe(true);
-    for (const kind of ['image', 'markdown', 'model3d', 'code', 'spreadsheet', 'document', 'diagram'] as const) expect(isNativeWebViewKind(kind), kind).toBe(false);
+    for (const kind of ['image', 'markdown', 'model3d', 'code', 'spreadsheet', 'document', 'diagram', 'apk'] as const) expect(isNativeWebViewKind(kind), kind).toBe(false);
     expect([...NATIVE_WEB_VIEW_KINDS].sort()).toEqual(['audio', 'pdf', 'text', 'video', 'web']);
-    // 12종이 도킹 5종 + 렌더러 7종으로 빠짐없이 나뉜다.
+    // 13종이 도킹 5종 + 렌더러 8종으로 빠짐없이 나뉜다.
     expect(PREVIEW_KINDS.filter(isNativeWebViewKind)).toHaveLength(5);
-    expect(PREVIEW_KINDS.filter((kind) => !isNativeWebViewKind(kind))).toHaveLength(7);
+    expect(PREVIEW_KINDS.filter((kind) => !isNativeWebViewKind(kind))).toHaveLength(8);
   });
 
   it('localhost 원천은 web이라 도킹 종류다', () => {
@@ -122,13 +123,13 @@ describe('TASK-162 Chromium 도킹 종류 판별 · 12종 라벨 (C-06 1.2.0)', 
     expect(local && isNativeWebViewKind(sourceKind(local))).toBe(true);
   });
 
-  it('배지 라벨 12종이 모두 비어 있지 않고 서로 다르다', () => {
+  it('배지 라벨 13종이 모두 비어 있지 않고 서로 다르다', () => {
     const labels = PREVIEW_KINDS.map(previewKindLabel);
-    expect(labels).toEqual(['WEB', 'PDF', '이미지', 'Markdown', '3D', '동영상', '오디오', '텍스트', '코드', '표·시트', '문서', '다이어그램']);
-    expect(new Set(labels).size).toBe(12);
+    expect(labels).toEqual(['WEB', 'PDF', '이미지', 'Markdown', '3D', '동영상', '오디오', '텍스트', '코드', '표·시트', '문서', '다이어그램', 'APK']);
+    expect(new Set(labels).size).toBe(13);
   });
 
-  it('내장 레지스트리(createBuiltinRegistry)는 12종 모두에 뷰어를 돌려준다', async () => {
+  it('내장 레지스트리는 12종을 처리하고 APK는 전용 프리뷰로 분기한다', async () => {
     const { createBuiltinRegistry } = await import('../../../src/renderer/components/preview/viewers');
     const reg = createBuiltinRegistry();
     for (const path of ['a.html', 'a.pdf', 'a.png', 'a.md', 'a.glb', 'a.mp4', 'a.mp3', 'a.json', 'a.ts', 'a.xlsx', 'a.docx', 'a.mmd']) {
@@ -136,7 +137,9 @@ describe('TASK-162 Chromium 도킹 종류 판별 · 12종 라벨 (C-06 1.2.0)', 
       expect(viewer, path).not.toBeNull();
       expect(viewer?.id.length).toBeGreaterThan(0);
     }
-    expect(reg.list().map((v) => v.kind).sort()).toEqual([...PREVIEW_KINDS].sort());
+    expect(reg.list().map((v) => v.kind).sort()).toEqual(PREVIEW_KINDS.filter((kind) => kind !== 'apk').sort());
+    expect(sourceKind(file('a.apk'))).toBe('apk');
+    expect(reg.resolve(file('a.apk'))).toBeNull();
     const local = localhostSource('http://127.0.0.1:5173/');
     expect(local && reg.resolve(local)?.kind).toBe('web');
   });

@@ -12,8 +12,8 @@ export interface EquivalentModelMatch {
 const MODEL_NAMES: Readonly<Record<CliId, Readonly<Record<ModelPerformanceTier, ModelSelection>>>> = {
   claude: {
     light: { model: 'haiku', effort: 'medium' },
-    standard: { model: 'claude-sonnet-5-5', effort: 'medium' },
-    high: { model: 'claude-sonnet-5-5', effort: 'high' },
+    standard: { model: 'claude-sonnet-5-6', effort: 'medium' },
+    high: { model: 'claude-sonnet-5-6', effort: 'high' },
     flagship: { model: 'claude-fable-5-2', effort: 'high' },
   },
   codex: {

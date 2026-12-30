@@ -15,8 +15,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { RemoteApprovalChallengePayload, RemoteApprovalSettings } from '../../../contracts/ipc-channels';
 import { createChallengeStore, type RandomInt } from './challenge';
-import { buildDiscordNoticeMessage, createDiscordNoticeLimiter, type DiscordNoticeDirective, type DiscordNoticeMessage } from './discord-notice';
-import { isSnowflake } from './discord/messages';
 import { classifyRemoteApproval, type RemoteMethod } from './policy';
 import { mintRemoteApprovalToken, type RemoteApprovalToken } from './token';
 import type { TotpSessionStore } from './totp-session';
@@ -49,19 +47,7 @@ export interface RemoteApprovalServiceDeps {
   readonly challenge: (payload: RemoteApprovalChallengePayload) => void;
   readonly audit: (record: RemoteApprovalAuditRecord) => void;
   readonly randomInt?: RandomInt;
-  /**
-   * TASK-319 (DEC-407): 일반 문자 알림을 설정한 채널에 올린다. 보냈으면 true, Discord에 연결되어 있지 않으면 false, 전송 오류는 예외.
-   * 없으면 `sendNotice`는 `not-connected`를 돌려준다.
-   */
-  readonly postNotice?: (channelId: string, message: DiscordNoticeMessage) => Promise<boolean>;
-  /** SEC-105: E-STOP 활성 시 외부 Discord 알림 발송을 차단한다. */
-  readonly isStopped?: () => boolean;
 }
-
-/** TASK-319 (DEC-407): `sendNotice` 결과. 실패해도 예외를 던지지 않는다. */
-export type SendNoticeResult =
-  | { readonly sent: true }
-  | { readonly sent: false; readonly reason: 'disabled' | 'stopped' | 'web-tainted' | 'no-channel' | 'not-connected' | 'empty' | 'duplicate' | 'rate-limited' | 'send-failed' };
 
 export interface RemoteOpenRequest {
   readonly sessionId: string;
@@ -101,11 +87,6 @@ export interface RemoteApprovalService {
   onSessionEnded(sessionId: string): void;
   /** 턴이 끝나면 채팅 서비스가 그 턴의 승인 카드를 버린다(해결 이벤트 없이). 그 세션의 열린 요청을 닫아 낡은 요청이 새 카드에 적용되지 않게 한다. */
   onTurnEnded(sessionId: string): void;
-  /**
-   * TASK-319 (DEC-407): 일반 문자 알림(버튼 없음). 문자열은 `info` 본문, 지시문은 그대로 쓴다. 비밀을 가리고 1,500자로 자르며,
-   * 같은 내용 60초 쿨다운·분당 5건을 지킨다. 설정이 꺼졌거나 채널이 없거나 연결이 없으면 보내지 않고 이유만 돌려준다.
-   */
-  sendNotice(input: string | DiscordNoticeDirective, options?: { readonly webTainted?: boolean }): Promise<SendNoticeResult>;
   size(): number;
   dispose(): void;
 }
@@ -144,7 +125,6 @@ export function createRemoteApprovalService(deps: RemoteApprovalServiceDeps): Re
   const lockedIds = new Map<string, number>();
   const challenges = createChallengeStore({ now: deps.now, ...(deps.randomInt === undefined ? {} : { randomInt: deps.randomInt }) });
   const salt = randomBytes(16);
-  const noticeLimiter = createDiscordNoticeLimiter({ now: deps.now });
   let disposed = false;
 
   const hashed = (value: string): string => `sha256:${createHash('sha256').update(salt).update(value, 'utf8').digest('hex').slice(0, 16)}`;
@@ -358,31 +338,6 @@ export function createRemoteApprovalService(deps: RemoteApprovalServiceDeps): Re
         if (state.sessionId !== sessionId || state.deciding) continue;
         audit('turn-ended', state);
         close(state);
-      }
-    },
-
-    async sendNotice(input, options) {
-      if (disposed) return { sent: false, reason: 'disabled' };
-      try {
-        if (deps.isStopped?.() === true) return { sent: false, reason: 'stopped' };
-      } catch {
-        return { sent: false, reason: 'stopped' };
-      }
-      if (options?.webTainted === true) return { sent: false, reason: 'web-tainted' };
-      const settings = readSettings();
-      if (settings === null) return { sent: false, reason: 'disabled' };
-      const { channelId } = settings;
-      if (!isSnowflake(channelId)) return { sent: false, reason: 'no-channel' };
-      if (deps.postNotice === undefined) return { sent: false, reason: 'not-connected' };
-      const message = buildDiscordNoticeMessage(input);
-      if (message === null) return { sent: false, reason: 'empty' };
-      // 한도 확인과 기록은 동기라서 동시에 여러 건을 불러도 상한을 넘지 않는다.
-      const verdict = noticeLimiter.check(message.content);
-      if (verdict !== 'ok') return { sent: false, reason: verdict };
-      try {
-        return (await deps.postNotice(channelId, message)) === true ? { sent: true } : { sent: false, reason: 'not-connected' };
-      } catch {
-        return { sent: false, reason: 'send-failed' };
       }
     },
 

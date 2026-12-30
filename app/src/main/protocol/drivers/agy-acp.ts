@@ -15,6 +15,7 @@
  * - 스트림 처리기에서 예외를 밖으로 내보내지 않는다. 로그에는 본문을 넣지 않는다.
  */
 
+import { publishAvailableModels, type ProviderModelListener } from '../../models/provider-probes';
 import { randomUUID } from 'node:crypto';
 import { readFile as readFileFromDisk } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -53,6 +54,7 @@ import { attachmentReferenceText, isPathInputPart, pathAttachmentMeta } from '..
 import { ProtocolDriverError, classifyTurnError, type DriverLogEntry, type DriverLogger, type TurnErrorClass } from '../core/errors';
 import { ChatEventBus, type ChatEventInput } from '../core/event-bus';
 import { approvalGateRules } from '../core/gate-patterns';
+import { headDelegationDenial } from './head-delegation-guard';
 import { LEASE_ENV, LEASE_SESSION_ENV } from '../../computer-use/types';
 import { JsonRpcClient, JsonRpcError, type JsonRpcId, type JsonRpcInboundRequest, type JsonRpcNotification } from '../core/jsonrpc-client';
 import { createNdjsonJsonReader, type NdjsonFramer } from '../core/ndjson-framer';
@@ -106,6 +108,9 @@ const DEFAULT_CANCEL_GRACE_MS = 5_000;
 const DEFAULT_TIMEOUTS: AgyDriverTimeouts = { handshakeMs: 30_000, requestMs: 30_000, loadMs: 120_000, closeGraceMs: 3_000, killWaitMs: 2_000 };
 
 export interface AgyAcpDriverDeps {
+  readonly onAvailableModels?: ProviderModelListener;
+  readonly sessionRole?: 'Head' | 'Body';
+  readonly hasBodyRoles?: boolean;
   readonly isNetworkOnline?: NetworkProbe;
   /** `agy.exe` 절대 경로(C-01과 같은 PATH 탐색 결과). */
   readonly command: string;
@@ -202,6 +207,8 @@ const WIRE_PERMISSION_MODE: Readonly<Record<ChatPermissionMode, string>> = {
   plan: 'plan',
   // DEC-478: agy 문서화된 최고 허용은 accept-edits(`auto` 미전송). 잔여 카드는 앱이 full-access origin으로 자동 허용한다.
   'full-access': 'accept-edits',
+  // DEC-677: 사용자지정 권한은 CLI를 '매번 확인'으로 두고, 허용 여부는 메인의 승인 분류가 정한다.
+  custom: 'default',
 };
 
 function normalizeSlashCommands(raw: unknown): ProtocolSlashCommand[] {
@@ -225,6 +232,7 @@ function normalizeSlashCommands(raw: unknown): ProtocolSlashCommand[] {
 function approvalOriginAllowed(origin: ApprovalOrigin, mode: ChatPermissionMode, decision: ApprovalDecision): boolean {
   if (origin === 'user-click') return true;
   if (origin === 'full-access' && mode === 'full-access' && decision === 'allow-once') return true;
+  if (origin === 'custom-permission' && mode === 'custom' && decision === 'allow-once') return true;
   if (origin === 'proactive-policy' && (mode === 'proactive' || mode === 'full-access') && decision === 'allow-once') return true;
   if (origin === 'head-delegate' && (mode === 'proactive' || mode === 'full-access') && (decision === 'allow-once' || decision === 'deny')) return true;
   return false;
@@ -240,11 +248,23 @@ function appModeOf(wire: string): ChatPermissionMode | null {
 /**
  * 앱의 모델 선택 → `session/set_model`의 `modelId`. 실측 ID는 `gemini-4-hydrogen-low`처럼 모델 이름 뒤에 추론 수준이 붙는다.
  * Helium만 실측 `agy models` ID에 `-4-`가 없으므로(`gemini-helium-{low,medium,high,xhigh}`), 레거시 별칭 `gemini-4-helium`을 `gemini-helium`으로 정규화한다.
- * 추론 수준이 없으면 모델 이름 그대로다.
+ * 추론 수준이 없으면 모델 이름 그대로다. 추론 수준이 있으면 모델 이름에 남은 접미사를 떼고 한 번만 붙인다(TASK-612).
  */
 export function agyModelId(selection: ModelSelection): string {
   const model = selection.model.replace(/^gemini-4-helium/i, 'gemini-helium');
-  return selection.effort === null ? model : `${model}-${selection.effort}`;
+  return selection.effort === null ? model : `${model.replace(AGY_EFFORT_SUFFIX, '')}-${selection.effort}`;
+}
+
+const AGY_EFFORT_SUFFIX = /-(minimal|none|low|medium|high|xhigh|max)$/i;
+
+/** `currentModelId`(결합 ID)를 모델 이름과 추론 수준으로 나눈다. agy가 지원하지 않는 수준이면 null이다. */
+function splitAgyModelId(modelId: string): ModelSelection {
+  const normalized = modelId.replace(/^gemini-4-helium/i, 'gemini-helium');
+  const suffix = AGY_EFFORT_SUFFIX.exec(normalized)?.[1]?.toLowerCase() ?? null;
+  return {
+    model: normalized.replace(AGY_EFFORT_SUFFIX, ''),
+    effort: suffix !== null && SUPPORTED_EFFORTS.agy.includes(suffix) ? suffix : null,
+  };
 }
 
 function stopReasonOf(wire: string | null): TurnStopReason {
@@ -658,14 +678,15 @@ export class AgyAcpDriver implements ProtocolSessionDriver {
     this.loadSessionSupported = capabilities?.['loadSession'] === true || capabilities?.['load_session'] === true;
   }
 
-  private mcpServersForSession(): readonly { readonly name: string; readonly command: string; readonly args: readonly string[]; readonly env?: Readonly<Record<string, string>> }[] {
+  private mcpServersForSession(): readonly { readonly name: string; readonly command: string; readonly args: readonly string[]; readonly env: readonly { readonly name: string; readonly value: string }[] }[] {
     const sessionId = this.appSessionId;
     return (this.deps.mcpServers ?? []).map((server) => {
       const env = { ...(server.env ?? {}) };
       if (typeof env[LEASE_ENV] === 'string' && env[LEASE_ENV] !== '' && sessionId !== '') {
         env[LEASE_SESSION_ENV] = sessionId;
       }
-      return { ...server, env };
+      // ACP McpServerStdio 규격: `env`는 `EnvVariable[]` (`[{ name, value }]`)다.
+      return { ...server, env: Object.entries(env).map(([name, value]) => ({ name, value })) };
     });
   }
 
@@ -700,17 +721,19 @@ export class AgyAcpDriver implements ProtocolSessionDriver {
 
   /** `session/new`·`session/load` 결과에서 현재 모델·모드를 읽는다. */
   private readSessionConfig(result: Json): void {
+    publishAvailableModels(this.deps.onAvailableModels, rec(result['models']));
     const currentModel = str(rec(result['models'])?.['currentModelId']);
-    if (this.pendingSelection === null && currentModel !== null) {
-      this.model = currentModel;
-      this.effort = null;
+    const current = currentModel === null ? null : splitAgyModelId(currentModel);
+    if (this.pendingSelection === null && current !== null) {
+      this.model = current.model;
+      this.effort = current.effort;
     }
-    this.lastProviderModel = currentModel;
+    this.lastProviderSelection = current;
     const currentMode = str(rec(result['modes'])?.['currentModeId']);
     if (currentMode !== null) this.wireMode = currentMode;
   }
 
-  private lastProviderModel: string | null = null;
+  private lastProviderSelection: ModelSelection | null = null;
 
   /** 지금 앱 모드를 agy에 보낸다. 실패하면 agy가 알려 준 모드를 그대로 둔다. */
   private async pushMode(): Promise<boolean> {
@@ -742,8 +765,8 @@ export class AgyAcpDriver implements ProtocolSessionDriver {
       this.effort = selection.effort;
     } catch (error) {
       if (error instanceof JsonRpcError && error.kind === 'closed') return;
-      this.model = this.lastProviderModel;
-      this.effort = null;
+      this.model = this.lastProviderSelection?.model ?? null;
+      this.effort = this.lastProviderSelection?.effort ?? null;
       this.emit({
         type: 'session.notice',
         level: 'warning',
@@ -798,7 +821,7 @@ export class AgyAcpDriver implements ProtocolSessionDriver {
 
   /** ask 모드가 처음 적용될 때 한 번만 안내한다(DEC-42 Q1=A). C-07에 'permission-mode' 코드가 없어 'other'를 쓴다. */
   private maybeAskNotice(): void {
-    if (this.permissionMode !== 'ask' || this.askNoticeSent) return;
+    if ((this.permissionMode !== 'ask' && this.permissionMode !== 'custom') || this.askNoticeSent) return;
     this.askNoticeSent = true;
     this.emit({ type: 'session.notice', level: 'info', code: 'other', text: AGY_ASK_MODE_NOTICE, gateRule: null });
   }
@@ -1676,6 +1699,14 @@ export class AgyAcpDriver implements ProtocolSessionDriver {
       // 'allow_always'·'reject_always'는 쓰지 않는다(C-07: v1.0.0은 'allow-session'을 내지 않는다).
       if (option?.['kind'] === 'allow_once' && allowOptionId === null) allowOptionId = optionId;
       if (option?.['kind'] === 'reject_once' && rejectOptionId === null) rejectOptionId = optionId;
+    }
+    const toolName = view.name === 'tool' ? view.title : view.name;
+    if (headDelegationDenial(this.deps, toolName, view.args, view.kind, view.command) !== null) {
+      if (state !== null) this.declinedTools.add(state.toolCallId);
+      client.respond(request.id, { outcome: rejectOptionId === null
+        ? { outcome: 'cancelled' }
+        : { outcome: 'selected', optionId: rejectOptionId } });
+      return;
     }
     const allowed: ApprovalDecision[] = [...(allowOptionId === null ? [] : (['allow-once'] as const)), 'deny', 'cancel'];
     const kind: ApprovalKind = view.kind === 'execute' ? 'command' : view.kind === 'edit' ? 'file-change' : 'tool';

@@ -39,7 +39,7 @@ export function createProjectActions(options: ProjectActionsOptions) {
       } catch (error) {
         options.onError?.('project.readRules', error, { projectId });
         return {
-          ok: false, files: { 'START.md': null, 'GEMINI.md': null, 'CLAUDE.md': null, 'GPT.md': null, 'DEEPSEEK.md': null, 'GROK.md': null },
+          ok: false, files: { 'START.md': null, 'GEMINI.md': null, 'CLAUDE.md': null, 'GPT.md': null, 'DEEPSEEK.md': null, 'GROK.md': null, 'AGENTS.md': null, 'COPILOT.md': null },
           commonRules: '', error: '프로젝트 규칙을 읽지 못했습니다.',
         };
       }

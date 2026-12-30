@@ -1,20 +1,22 @@
 import { useEffect, useState } from 'react';
 import type { DriveBackupSettings, IpcInvokeMap } from '../../../../contracts/ipc-channels';
-import { getIpc } from '../../data/bridge';
+import { useIpc, useIsRemoteIpc } from '../../data/bridge';
 
-const defaults: DriveBackupSettings = { enabled: false, mode: 'local-folder', minFileSizeMb: 10 };
+export const DRIVE_BACKUP_DEFAULTS: DriveBackupSettings = { enabled: false, mode: 'local-folder', minFileSizeMb: 10 };
 const tokenFields = [
   ['accessToken', 'Access Token'], ['refreshToken', 'Refresh Token'],
   ['clientId', 'Client ID'], ['clientSecret', 'Client Secret'],
 ] as const;
 type TokenFields = IpcInvokeMap['drive-backup:set-google-token']['request'];
 
-export function DriveBackupPanel({ activeProjectId, settings, save }: {
+export function DriveBackupPanel({ activeProjectId, settings, save, embedded = false }: {
   readonly activeProjectId: string | null | undefined;
   readonly settings?: DriveBackupSettings;
   readonly save: (settings: DriveBackupSettings) => Promise<string | null>;
+  /** 실험실 카드 안에 넣을 때 true — 카드·제목·활성화 체크박스는 바깥 카드가 맡는다. */
+  readonly embedded?: boolean;
 }) {
-  const config = settings ?? defaults;
+  const config = settings ?? DRIVE_BACKUP_DEFAULTS;
   const [draft, setDraft] = useState(config);
   const [size, setSize] = useState(String(config.minFileSizeMb));
   const [dirty, setDirty] = useState(false);
@@ -25,7 +27,9 @@ export function DriveBackupPanel({ activeProjectId, settings, save }: {
   const [revision, setRevision] = useState(0);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
-  const ipc = getIpc();
+  const ipc = useIpc();
+  // TASK-679: 폴더 선택과 토큰 저장·삭제는 메인 PC 전용.
+  const isRemote = useIsRemoteIpc();
 
   useEffect(() => {
     if (dirty) return;
@@ -66,16 +70,20 @@ export function DriveBackupPanel({ activeProjectId, settings, save }: {
   const validSize = Number.isInteger(minFileSizeMb) && minFileSizeMb >= 1 && minFileSizeMb <= 10_240;
   const localFolderPath = draft.localFolderPath?.trim() || undefined;
   const googleDriveFolderId = draft.googleDriveFolderId?.trim() || undefined;
-  const hasChanges = config.enabled !== draft.enabled || config.mode !== draft.mode
+  // embedded에서는 바깥 토글이 enabled의 정본이라 초안 값을 쓰지 않는다.
+  const enabled = embedded ? config.enabled : draft.enabled;
+  const hasChanges = config.enabled !== enabled || config.mode !== draft.mode
     || config.minFileSizeMb !== minFileSizeMb || config.localFolderPath !== localFolderPath
     || config.googleDriveFolderId !== googleDriveFolderId;
 
   return (
-    <div className="card">
-      <h3>대용량 파일 드라이브 백업</h3>
+    <div className={embedded ? undefined : 'card'}>
+      {!embedded && <h3>대용량 파일 드라이브 백업</h3>}
       <fieldset disabled={busy}>
-        <label><input type="checkbox" className="check" checked={draft.enabled}
-          onChange={event => updateDraft({ ...draft, enabled: event.target.checked })} /> 백업 활성화</label>
+        {!embedded && (
+          <label><input type="checkbox" className="check" checked={draft.enabled}
+            onChange={event => updateDraft({ ...draft, enabled: event.target.checked })} /> 백업 활성화</label>
+        )}
         <div className="ins-row">
           <label>백업 모드 <select className="input" value={draft.mode}
             onChange={event => updateDraft({ ...draft, mode: event.target.value === 'google-drive' ? 'google-drive' : 'local-folder' })}>
@@ -87,7 +95,7 @@ export function DriveBackupPanel({ activeProjectId, settings, save }: {
           <div className="ins-row">
             <label>로컬 드라이브 폴더 <input className="input" value={draft.localFolderPath ?? ''}
               onChange={event => updateDraft({ ...draft, localFolderPath: event.target.value })} /></label>
-            <button type="button" className="btn btn-sm" disabled={!ipc} onClick={() => ipc && void perform(async () => {
+            <button type="button" className="btn btn-sm" disabled={!ipc || isRemote} onClick={() => ipc && void perform(async () => {
               const result = await ipc.invoke('project:pick-dir', { defaultPath: localFolderPath });
               if (!result.canceled && result.dirPath) updateDraft({ ...draft, localFolderPath: result.dirPath });
               return '';
@@ -106,7 +114,7 @@ export function DriveBackupPanel({ activeProjectId, settings, save }: {
                   onChange={event => setTokens({ ...tokens, [field]: event.target.value })} /></label>
               </div>
             ))}
-            <button type="button" className="btn btn-sm" disabled={!ipc || history?.encryptionAvailable === false}
+            <button type="button" className="btn btn-sm" disabled={!ipc || isRemote || history?.encryptionAvailable === false}
               onClick={() => ipc && void perform(async () => {
                 const request = {
                   accessToken: tokens.accessToken?.trim() || undefined,
@@ -119,7 +127,7 @@ export function DriveBackupPanel({ activeProjectId, settings, save }: {
                 setRevision(value => value + 1);
                 return result.error ?? '토큰을 암호화 저장했습니다.';
               })}>토큰 암호화 저장</button>
-            <button type="button" className="btn btn-sm" disabled={!ipc || history?.hasGoogleToken === false}
+            <button type="button" className="btn btn-sm" disabled={!ipc || isRemote || history?.hasGoogleToken === false}
               onClick={() => ipc && void perform(async () => {
                 const result = await ipc.invoke('drive-backup:clear-google-token', {});
                 setRevision(value => value + 1);
@@ -127,11 +135,12 @@ export function DriveBackupPanel({ activeProjectId, settings, save }: {
               })}>토큰 삭제</button>
           </div>
         )}
+        {isRemote && <p className="small muted">폴더 선택과 토큰 저장·삭제는 메인 PC에서만 할 수 있습니다.</p>}
         <div className="ins-row">
           <label>최소 크기 (MB) <input className="input" type="number" min={1} max={10_240} value={size}
             aria-invalid={!validSize} onChange={event => updateSize(event.target.value)} /></label>
           <button type="button" className="btn btn-sm" disabled={!validSize || !hasChanges} onClick={() => void perform(async () => {
-            const error = await save({ ...draft, minFileSizeMb, localFolderPath, googleDriveFolderId });
+            const error = await save({ ...draft, enabled, minFileSizeMb, localFolderPath, googleDriveFolderId });
             if (error !== null) return error;
             setDirty(false);
             setScan(null);

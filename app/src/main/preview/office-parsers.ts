@@ -37,10 +37,11 @@ function fail(error: string): { ok: false; error: string } {
   return { ok: false, error };
 }
 
-function isUnsafeZipPath(name: string): boolean {
+export function isUnsafeZipPath(name: string): boolean {
   if (name.length === 0 || name.includes('\0')) return true;
   if (name.startsWith('/') || name.startsWith('\\') || /^[a-zA-Z]:/.test(name)) return true;
-  return name.split(/[\\/]+/).some((seg) => seg === '..');
+  // SEC-DS01: NTFS ADS(`:`)와 끝 점·공백(`[. ]$`)을 명시 거부한다(Windows가 지워 다른 이름으로 읽힌다).
+  return name.split(/[\\/]+/).some((seg) => seg === '..' || seg.includes(':') || /[. ]$/.test(seg));
 }
 
 function normalizeLimits(limits: ZipLimits): ZipLimits {
@@ -159,7 +160,11 @@ export function decodeXmlEntities(s: string): string {
       case 'quot': return '"';
       case 'apos': return '\'';
       default: {
-        const cp = g[1] === 'x' ? Number.parseInt(g.slice(2), 16) : Number.parseInt(g.slice(1), 10);
+        const hex = g[1] === 'x';
+        const digits = g.slice(hex ? 2 : 1);
+        // SEC-DS04: 숫자 엔티티 자릿수 상한(10진 7자리·16진 6자리)을 넘으면 해석하지 않는다.
+        if (digits.length > (hex ? 6 : 7)) return '�';
+        const cp = hex ? Number.parseInt(digits, 16) : Number.parseInt(digits, 10);
         if (!Number.isFinite(cp) || cp < 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) || cp === 0) return '�';
         return String.fromCodePoint(cp);
       }

@@ -33,14 +33,14 @@ it('초기 열림은 복귀로 세지 않고 닫힘·열림 전이만 전달한 
   expect(error).not.toHaveBeenCalled();
 });
 
-it.each(['NO_LID', 'error'] as const)('%s 뒤에는 진단 한 줄을 남기고 재시작하지 않는다', mode => {
+it.each(['NO_LID', 'error'] as const)('%s 뒤에는 재시작하지 않고 실패만 진단을 남긴다', mode => {
   const { processHandle, monitor, error } = setup();
   const close = vi.fn();
   const off = monitor.onLidClose(close);
   if (mode === 'NO_LID') processHandle.stdout.write('NO_LID\n');
   else processHandle.emit('error', new Error('실패'));
   processHandle.emit('close', 1);
-  expect(error).toHaveBeenCalledTimes(1);
+  expect(error).toHaveBeenCalledTimes(mode === 'NO_LID' ? 0 : 1);
   expect(close).not.toHaveBeenCalled();
   off();
   monitor.onLidOpen(() => undefined)();

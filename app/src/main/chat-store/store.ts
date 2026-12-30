@@ -5,7 +5,7 @@ import {
   CHAT_LIMITS, CHAT_STORE_LIMITS, CHAT_STORE_SCHEMA_VERSION, PROTOCOL_ENGINE_BY_CLI,
   type ChatTranscriptItem, type PersistedChatSession,
 } from '../../../contracts/protocol-engine';
-import { renameWithRetry } from '../projects/atomic-file';
+import { renameWithRetry, writeFileAtomically } from '../projects/atomic-file';
 import { redactSecrets } from '../shutdown/mask';
 import { indexSchema, itemSchema, sessionSchema } from './validation';
 
@@ -80,22 +80,22 @@ function maskSensitiveItem(item: ChatTranscriptItem): ChatTranscriptItem {
   return item;
 }
 
-/** TASK-380 (`SEC-210`): 손상 행 정리·덮어쓰기 전 최신 1개 `.bak` 파일을 원자 보존한다(실패해도 본 작업 차단 금지). */
-async function writeBackup(targetPath: string, content: string): Promise<void> {
-  const backupPath = `${targetPath}.bak`;
-  const temp = `${backupPath}.${randomUUID()}.tmp`;
-  try {
-    const file = await fs.open(temp, 'wx', CHAT_STORE_LIMITS.fileMode);
-    try {
-      await file.writeFile(content, 'utf8');
-      await file.sync();
-    } finally {
-      await file.close();
-    }
-    await renameWithRetry(temp, backupPath, (source, dest) => fs.rename(source, dest));
-  } catch {
-    await fs.rm(temp, { force: true }).catch(() => undefined);
+function parseIndex(content: Buffer): { sessions: Session[]; dropped: number } {
+  const entries = indexSchema.parse(JSON.parse(content.toString('utf8'))).sessions;
+  const keys = new Set<string>();
+  const files = new Set<string>();
+  const sessions: Session[] = [];
+  for (const entry of entries) {
+    const parsed = sessionSchema.safeParse(entry);
+    if (!parsed.success) continue;
+    const s = parsed.data;
+    const key = JSON.stringify([s.projectId, s.roleKey]);
+    if (s.historyFile !== filename(s.projectId, s.roleKey) || keys.has(key) || files.has(s.historyFile)) continue;
+    keys.add(key);
+    files.add(s.historyFile);
+    sessions.push(s);
   }
+  return { sessions, dropped: entries.length - sessions.length };
 }
 
 async function copyBackupFile(sourcePath: string): Promise<void> {
@@ -178,7 +178,27 @@ export class ChatStore {
     this.key = process.platform === 'win32' ? this.index.toLowerCase() : this.index;
   }
 
-  private async write(sessions: Session[], sync: boolean) {
+  private async readIndexFile(file: string): Promise<Buffer | null> {
+    try { return await fs.readFile(file); }
+    catch (error) { if (missing(error)) return null; throw error; }
+  }
+
+  private preserveCorruptIndex(raw: Buffer): Promise<void> {
+    const name = `index.corrupt-${Date.now()}-${randomUUID()}.json`;
+    return writeFileAtomically(path.join(this.dir, name), raw);
+  }
+
+  private async backupIndex(): Promise<void> {
+    const previous = await this.readIndexFile(this.index);
+    if (previous === null) return;
+    let valid = false;
+    try { valid = parseIndex(previous).dropped === 0; }
+    catch { /* 원본을 보존하고 직전 정상 백업을 유지한다. */ }
+    if (valid) await writeFileAtomically(`${this.index}.bak`, previous);
+    else await this.preserveCorruptIndex(previous);
+  }
+
+  private async write(sessions: Session[], sync: boolean, keepPrevious = true) {
     await fs.mkdir(this.dir, { recursive: true, mode: 0o700 });
     const temp = this.index + '.' + randomUUID() + '.tmp';
     const file = await fs.open(temp, 'wx', CHAT_STORE_LIMITS.fileMode);
@@ -187,6 +207,7 @@ export class ChatStore {
         await file.writeFile(JSON.stringify({ schemaVersion: CHAT_STORE_SCHEMA_VERSION, sessions }) + '\n');
         if (sync) await file.sync();
       } finally { await file.close(); }
+      if (keepPrevious) await this.backupIndex();
       await renameWithRetry(temp, this.index, (source, dest) => fs.rename(source, dest));
       this.unsyncedIndex = !sync;
       const st = await fs.stat(this.index, { bigint: true }).catch(() => null);
@@ -217,40 +238,36 @@ export class ChatStore {
         const st = await fs.stat(this.index, { bigint: true });
         if (Number(st.size) === cached.size && st.mtimeNs === cached.mtimeNs) return cached.sessions.slice();
       } catch (error) {
-        if (missing(error)) {
-          indexCache.delete(this.key);
-          return [];
-        }
-        throw error;
+        if (!missing(error)) throw error;
       }
       indexCache.delete(this.key);
     }
-    let content: string;
-    try { content = await fs.readFile(this.index, 'utf8'); }
-    catch (error) { if (missing(error)) return []; throw error; }
-    let entries: unknown[];
-    try { entries = indexSchema.parse(JSON.parse(content)).sessions; }
-    catch {
-      const backup = 'index.corrupt-' + Date.now() + '-' + randomUUID() + '.json';
-      await renameWithRetry(this.index, path.join(this.dir, backup), (source, dest) => fs.rename(source, dest));
-      await this.write([], true);
-      return [];
+    const content = await this.readIndexFile(this.index);
+    let parsed: ReturnType<typeof parseIndex> | undefined;
+    if (content !== null) {
+      try { parsed = parseIndex(content); }
+      catch { /* 백업 복구 경로에서 원본을 보존한다. */ }
     }
-    const keys = new Set<string>();
-    const files = new Set<string>();
-    const result: Session[] = [];
-    let dropped = 0;
-    for (const entry of entries) {
-      const parsed = sessionSchema.safeParse(entry);
-      if (!parsed.success) { dropped++; continue; }
-      const s = parsed.data;
-      const key = JSON.stringify([s.projectId, s.roleKey]);
-      if (s.historyFile !== filename(s.projectId, s.roleKey) || keys.has(key) || files.has(s.historyFile)) { dropped++; continue; }
-      keys.add(key);
-      files.add(s.historyFile);
-      result.push(s);
+    if (parsed === undefined || parsed.dropped > 0) {
+      if (content !== null) await this.preserveCorruptIndex(content);
+      const backup = await this.readIndexFile(`${this.index}.bak`);
+      let recovered: ReturnType<typeof parseIndex> | undefined;
+      if (backup !== null) {
+        try { recovered = parseIndex(backup); }
+        catch { /* 기존 대화 파일로 복구할 수 있도록 원본을 남긴다. */ }
+      }
+      if (recovered?.dropped === 0) {
+        await this.write(recovered.sessions, true, false);
+        return recovered.sessions;
+      }
+      if (content === null && backup === null) return [];
+      const historyFiles = (await fs.readdir(this.dir)).filter((file) => /^h-.*\.jsonl$/i.test(file)).length;
+      console.warn('대화 인덱스 정상 백업을 찾지 못했습니다. 복구 가능한 대화 기록 파일 수:', historyFiles);
+      const sessions = parsed?.sessions ?? [];
+      await this.write(sessions, true, false);
+      return sessions;
     }
-    if (dropped > 0) await writeBackup(this.index, content);
+    const result = parsed.sessions;
     const st = await fs.stat(this.index, { bigint: true }).catch(() => null);
     if (st !== null) indexCache.set(this.key, { sessions: result.slice(), size: Number(st.size), mtimeNs: st.mtimeNs });
     return result;

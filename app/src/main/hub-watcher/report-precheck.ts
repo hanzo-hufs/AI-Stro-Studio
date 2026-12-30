@@ -4,17 +4,25 @@
  * Head `"TASK-NNN 보고 확인해"` 체인 메시지에 붙일 1줄 체크리스트 요약을 만든다.
  */
 import path from 'node:path';
-import { tableCells } from './markdown';
+import { previewKindFromPath, type PreviewKind } from '../../../contracts/preview-viewer';
+import { changedFileRow, looksLikePath, tableCells } from './markdown';
+
+/** 사용자에게 그림·화면으로 보여줄 초안/시안 종류. */
+export const VISUAL_PREVIEW_KINDS: readonly PreviewKind[] = ['image', 'web', 'pdf', 'diagram'];
 
 export interface ReportPrecheckInput {
   readonly taskId: string;
   readonly reportText: string;
   readonly taskText?: string | null;
+  /** 앱이 감지한 시각 산출물의 상대 경로. 생략하면 보고서 §3에서 찾는다. */
+  readonly visualDeliverables?: readonly string[];
 }
 
 export interface ReportPrecheckResult {
   readonly ok: boolean;
   readonly summaryLine: string;
+  /** 시각 산출물이 있을 때 `summaryLine` 끝에 붙는 PREVIEW 안내 1줄. 없으면 null. */
+  readonly visualHint: string | null;
   readonly issues: readonly string[];
   readonly expectedReqs: number;
   readonly reportedReqs: number;
@@ -22,12 +30,12 @@ export interface ReportPrecheckResult {
 }
 
 const SECTION_RE = [
-  /^##\s*1\./m,
-  /^##\s*2\./m,
-  /^##\s*3\./m,
-  /^##\s*4\./m,
-  /^##\s*5\./m,
-  /^##\s*6\./m,
+  /^##\s*(?:§\s*)?1(?:\.(?!\d)|\s|$)/m,
+  /^##\s*(?:§\s*)?2(?:\.(?!\d)|\s|$)/m,
+  /^##\s*(?:§\s*)?3(?:\.(?!\d)|\s|$)/m,
+  /^##\s*(?:§\s*)?4(?:\.(?!\d)|\s|$)/m,
+  /^##\s*(?:§\s*)?5(?:\.(?!\d)|\s|$)/m,
+  /^##\s*(?:§\s*)?6(?:\.(?!\d)|\s|$)/m,
 ] as const;
 
 function nonEmptyLines(text: string): string[] {
@@ -71,7 +79,7 @@ function extractReportReqInfo(reportText: string): {
   const declaredExpected = countMatch ? Number(countMatch[1]) : null;
   const declaredReported = countMatch ? Number(countMatch[2]) : null;
 
-  const section2Match = /^##\s*2\.[\s\S]*?(?=^##\s*3\.|(?![\s\S]))/m.exec(reportText);
+  const section2Match = /^##\s*(?:§\s*)?2(?:\.(?!\d)|\s|$)[\s\S]*?(?=^##\s*(?:§\s*)?3(?:\.(?!\d)|\s|$)|(?![\s\S]))/m.exec(reportText);
   const section2 = section2Match ? section2Match[0] : '';
   const seen = new Set<string>();
   let hasIncompleteReq = false;
@@ -95,32 +103,70 @@ function extractOverallStatus(reportText: string): string | null {
 
 function extractAllowedPaths(taskText: string | null | undefined): string[] {
   if (!taskText) return [];
-  const blockMatch = /^###\s*생성[·・\s/]*수정\s*허용[\s\S]*?(?=^###\s|^##\s|(?![\s\S]))/m.exec(taskText);
-  if (!blockMatch) return [];
   const patterns: string[] = [];
-  for (const line of blockMatch[0].split(/\r?\n/)) {
+  const blockMatch = /^###\s*생성[·・\s/]*수정\s*허용[\s\S]*?(?=^###\s|^##\s|(?![\s\S]))/m.exec(taskText);
+  for (const line of blockMatch?.[0].split(/\r?\n/) ?? []) {
     const trimmed = line.trim();
     if (!trimmed.startsWith('-')) continue;
     const codeMatch = /`([^`]+)`/.exec(trimmed);
     if (codeMatch) patterns.push(normalizePath(codeMatch[1]!));
   }
+  return [...patterns, ...bulletAllowedPaths(taskText)];
+}
+
+/** `- **생성·수정 허용:** …` 불릿의 같은 줄 경로와 그 아래 들여쓴 하위 목록을 읽는다. 다음 같은 수준 항목이나 제목에서 끝난다. */
+function bulletAllowedPaths(taskText: string): string[] {
+  const patterns: string[] = [];
+  let indent = -1;
+  for (const line of taskText.split(/\r?\n/)) {
+    const head = /^(\s*)[-*]\s+\*\*\s*생성[·・\s/]*수정\s*허용[^*]*\*\*\s*:?(.*)$/.exec(line);
+    const current = /^\s*/.exec(line)![0].length;
+    let text: string;
+    if (head) {
+      indent = head[1]!.length;
+      text = head[2]!;
+    } else {
+      if (indent < 0 || line.trim() === '') continue;
+      if (current <= indent || /^\s*#/.test(line)) { indent = -1; continue; }
+      text = line;
+    }
+    // 한 줄에 경로를 여러 개 적을 수 있다. 공백이 든 코드 조각(명령 등)은 경로로 보지 않는다.
+    for (const match of text.matchAll(/`([^`]+)`/g)) {
+      const value = match[1]!.trim();
+      if (looksLikePath(value) && !/\s/.test(value)) patterns.push(normalizePath(value));
+    }
+  }
   return patterns;
 }
 
-function extractChangedPaths(reportText: string): string[] {
-  const section3Match = /^##\s*3\.[\s\S]*?(?=^##\s*4\.|(?![\s\S]))/m.exec(reportText);
+function extractChangedRows(reportText: string): { readonly action: string; readonly path: string }[] {
+  const section3Match = /^##\s*(?:§\s*)?3(?:\.(?!\d)|\s|$)[\s\S]*?(?=^##\s*(?:§\s*)?4(?:\.(?!\d)|\s|$)|(?![\s\S]))/m.exec(reportText);
   if (!section3Match) return [];
-  const paths: string[] = [];
-  for (const line of section3Match[0].split(/\r?\n/)) {
-    if (!line.trim().startsWith('|')) continue;
-    const cells = tableCells(line);
-    const action = (cells[0] ?? '').replace(/`/g, '').trim();
-    if (!/^(생성|수정|삭제)$/.test(action)) continue;
-    const rawPath = cells[1] ?? '';
-    const cleaned = normalizePath(rawPath.split(/\s+/)[0] ?? '');
-    if (cleaned) paths.push(cleaned);
-  }
-  return paths;
+  return section3Match[0].split(/\r?\n/).flatMap((line) => changedFileRow(line) ?? []);
+}
+
+function extractChangedPaths(reportText: string): string[] {
+  return extractChangedRows(reportText).map((row) => normalizePath(row.path.split(/\s+/)[0] ?? '')).filter(Boolean);
+}
+
+function extractVisualPaths(reportText: string): string[] {
+  const paths = extractChangedRows(reportText).filter((row) => row.action !== '삭제').map((row) => normalizePath(row.path));
+  return [...new Set(paths)].filter((file) => {
+    const kind = previewKindFromPath(file);
+    return !isUnsafePath(file) && kind !== null && VISUAL_PREVIEW_KINDS.includes(kind);
+  });
+}
+
+function buildVisualHint(paths: readonly string[]): string | null {
+  if (paths.length === 0) return null;
+  const sample = paths.slice(0, 3).join(', ') + (paths.length > 3 ? ` 외 ${paths.length - 3}건` : '');
+  return `[시각 초안 ${paths.length}건: ${sample} — 사용자에게 초안·그림을 보여줄 때는 폴더 경로만 적지 말고 <!-- PREVIEW: 상대경로 -->(또는 비교 HTML 생성 후 PREVIEW 마커)로 직접 프리뷰를 띄우세요]`;
+}
+
+/** `app/tests/*rules*` 처럼 이름 중간에 `*`를 쓴 허용 경로. `*`는 한 폴더 안에서만 맞는다. */
+function globPattern(pattern: string): RegExp {
+  const source = pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*\*?/g, (token) => token === '**' ? '.*' : '[^/]*');
+  return new RegExp(`^${source}$`);
 }
 
 function matchesAllowed(filePath: string, patterns: readonly string[]): boolean {
@@ -138,7 +184,7 @@ function matchesAllowed(filePath: string, patterns: readonly string[]): boolean 
       if (normalized.startsWith(`${prefix}/`) && !normalized.slice(prefix.length + 1).includes('/')) return true;
     } else if (pattern.endsWith('/')) {
       if (normalized.startsWith(pattern)) return true;
-    }
+    } else if (pattern.includes('*') && globPattern(pattern).test(normalized)) return true;
   }
   return false;
 }
@@ -174,20 +220,24 @@ export function precheckReport(input: ReportPrecheckInput): ReportPrecheckResult
   const allowedPatterns = extractAllowedPaths(input.taskText);
   if (allowedPatterns.length > 0) {
     const changed = extractChangedPaths(input.reportText);
-    const outOfScope = changed.filter((p) => !matchesAllowed(p, allowedPatterns));
+    // 자기 보고서는 지시서 목록에 없어도 항상 쓰는 파일이다.
+    const ownReport = new RegExp(`^_ai_hub/[a-z]+/reports/${input.taskId}_report\\.md$`);
+    const outOfScope = changed.filter((p) => !ownReport.test(p) && !matchesAllowed(p, allowedPatterns));
     if (outOfScope.length > 0) {
       issues.push(`허용 외 경로 ${outOfScope.length}건(${outOfScope[0]})`);
     }
   }
 
   const ok = issues.length === 0;
-  const summaryLine = ok
+  const visualHint = buildVisualHint(input.visualDeliverables ?? extractVisualPaths(input.reportText));
+  const checkLine = ok
     ? `[사전검증 통과 · REQ ${reportedReqs}/${expectedReqs} · 6섹션]`
     : `[사전검증 주의: ${issues.join(' · ')}]`;
 
   return {
     ok,
-    summaryLine,
+    summaryLine: visualHint === null ? checkLine : `${checkLine}\n${visualHint}`,
+    visualHint,
     issues,
     expectedReqs,
     reportedReqs,

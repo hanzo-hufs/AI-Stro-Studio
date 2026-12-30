@@ -128,6 +128,18 @@ export function createDispatchLedger(options: {
         await persist(map);
       });
     },
+
+    remove(projectId: string, ai: AiId, taskId: string): Promise<boolean> {
+      return serialize(async () => {
+        const map = await load();
+        if (map === null) return false;
+        const key = dispatchLedgerKey(projectId, ai, taskId);
+        if (!map.has(key)) return false;
+        map.delete(key);
+        await persist(map);
+        return true;
+      });
+    },
   };
 }
 

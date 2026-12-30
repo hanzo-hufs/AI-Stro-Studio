@@ -6,6 +6,7 @@
 
 export * from './core';
 export * from './core/api-token-env';
+export { mergeLiveUserApiEnv, readWindowsUserEnvValue } from './core/api-token-env';
 export * from './drivers/claude-stream-json';
 export * from './drivers/codex-app-server';
 export * from './drivers/agy-acp';

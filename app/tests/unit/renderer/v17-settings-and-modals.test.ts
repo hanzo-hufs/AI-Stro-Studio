@@ -75,16 +75,18 @@ describe('REQ-1 logic/settings — CU 5-AI · full-access 라벨/전역차단', 
     expect(DEFAULT_GLOBAL_SETTINGS.computerUse).toEqual({ claude: false, codex: false, grok: false, agy: false, copilot: false });
   });
 
-  it('PERMISSION_MODE_OPTIONS(전역)은 4종 그대로이고 full-access가 0건이다', () => {
-    expect(PERMISSION_MODE_OPTIONS.map((o) => o.id)).toEqual(['proactive', 'ask', 'accept-edits', 'plan']);
+  it('PERMISSION_MODE_OPTIONS(전역)은 custom 포함 5종이고 full-access가 0건이다', () => {
+    expect(PERMISSION_MODE_OPTIONS.map((o) => o.id)).toEqual(['proactive', 'ask', 'accept-edits', 'plan', 'custom']);
     expect(PERMISSION_MODE_OPTIONS.some((o) => o.id === 'full-access')).toBe(false);
   });
 
-  it('SESSION_PERMISSION_MODE_OPTIONS는 5종(기존 4종 + full-access)이고 안내 문구가 있다', () => {
-    expect(SESSION_PERMISSION_MODE_OPTIONS.map((o) => o.id)).toEqual(['proactive', 'ask', 'accept-edits', 'plan', 'full-access']);
+  it('SESSION_PERMISSION_MODE_OPTIONS는 6종(기존 4종 + full-access + custom)이고 안내 문구가 있다', () => {
+    expect(SESSION_PERMISSION_MODE_OPTIONS.map((o) => o.id)).toEqual(['proactive', 'ask', 'accept-edits', 'plan', 'full-access', 'custom']);
     const full = SESSION_PERMISSION_MODE_OPTIONS.find((o) => o.id === 'full-access');
     expect(full?.label).toBe('전체 권한 (위험)');
-    expect(full?.hint).toBe('E-STOP·사용자 클릭 경계만 유지. 자리비움 중에도 자동 허용');
+    expect(full?.hint).toContain('자리비움 중에도 자동 허용');
+    const custom = SESSION_PERMISSION_MODE_OPTIONS.find((o) => o.id === 'custom');
+    expect(custom?.label).toBe('사용자지정 권한');
   });
 
   it('permissionModeLabel은 full-access에 전체 권한 (위험)을 돌려주고 기존 4종 라벨을 유지한다', () => {

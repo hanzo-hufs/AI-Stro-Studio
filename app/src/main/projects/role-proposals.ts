@@ -1,3 +1,5 @@
+import { stat } from 'node:fs/promises';
+import path from 'node:path';
 import { TextDecoder } from 'node:util';
 import { z } from 'zod';
 import type { IpcInvokeMap, ProjectRoleSpec, RoleProposalPayload } from '../../../contracts/ipc-channels';
@@ -6,6 +8,8 @@ import { readPlanFile, stagePlanFile } from './plan-files';
 import { summarize, type AfterRolesSaved, type createProjectService } from './registry';
 
 const fileName = 'ROLE_PROPOSALS.json';
+// 기존 테스트의 반영 대기(1초) 안에 들어오는 값. 변경이 없는 주기는 stat 1회뿐이다.
+const DEFAULT_POLL_MS = 500;
 const decoder = new TextDecoder('utf-8', { fatal: true });
 
 // ── TASK-178(DEC-107 · A1~B1): 개편 제안 확장 필드(모두 선택 — 기존 필드만 있는 ROLE_PROPOSALS.json은 그대로 통과한다) ──────────
@@ -65,7 +69,17 @@ export async function readRoleProposals(root: string): Promise<readonly RoleProp
   return (await readDocument(root))?.proposals ?? [];
 }
 
-function pending(proposals: readonly RoleProposalPayload[]): readonly RoleProposalPayload[] {
+/** 변경 감지용 값. 확인할 수 없으면 undefined(그때는 그냥 읽는다). */
+async function fileSignature(root: string): Promise<string | undefined> {
+  try {
+    const info = await stat(path.join(root, '_ai_hub', '00_plan', fileName));
+    return `${info.mtimeMs}:${info.size}`;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'absent' : undefined;
+  }
+}
+
+function pending(proposals:readonly RoleProposalPayload[]): readonly RoleProposalPayload[] {
   return proposals.filter((proposal) => proposal.status === 'pending');
 }
 
@@ -77,6 +91,8 @@ interface RoleProposalDependencies {
    * `options.snapshotDone`이면(개편 엔진이 이미 기록함) 부르지 않는다.
    */
   readonly beforeRestructure?: (projectId: string, roles: readonly ProjectRoleSpec[], proposalId: string) => Promise<void>;
+  /** 제안 파일 확인 주기(ms). 기본 0.5초. */
+  readonly pollMs?: number;
 }
 
 /** 내부 호출 옵션(IPC 요청 모양에는 없다): 개편 엔진이 대상 역할을 직접 정해 넘기거나 이미 스냅샷을 남겼을 때. */
@@ -85,7 +101,7 @@ export interface DecideOptions {
   readonly snapshotDone?: boolean;
 }
 
-export function createRoleProposalService({ projects, onError, beforeRestructure }: RoleProposalDependencies) {
+export function createRoleProposalService({ projects, onError, beforeRestructure, pollMs = DEFAULT_POLL_MS }: RoleProposalDependencies) {
   const decisions = new Map<string, Promise<Decision['response']>>();
   let decisionRevision = 0;
 
@@ -93,13 +109,19 @@ export function createRoleProposalService({ projects, onError, beforeRestructure
     let closed = false;
     let reading = false;
     let previous: string | undefined;
+    let signature: string | undefined;
     async function refresh(): Promise<void> {
       if (closed || reading || decisions.has(projectId)) return;
       reading = true;
       const revision = decisionRevision;
       try {
-        const proposals = pending(await readRoleProposals(root));
+        const latest = await fileSignature(root);
+        if (latest !== undefined && latest === signature) return;
+        const document = await readDocument(root);
         if (closed || revision !== decisionRevision || decisions.has(projectId)) return;
+        // 읽기·파싱에 실패한 파일은 기억하지 않아 다음 주기에 다시 읽는다(잠금 등 일시 실패).
+        signature = document !== null || latest === 'absent' ? latest : undefined;
+        const proposals = pending(document?.proposals ?? []);
         const current = JSON.stringify(proposals);
         if (previous === current) return;
         previous = current;
@@ -110,7 +132,7 @@ export function createRoleProposalService({ projects, onError, beforeRestructure
         reading = false;
       }
     }
-    const timer = setInterval(() => void refresh(), 300);
+    const timer = setInterval(() => void refresh(), pollMs);
     timer.unref();
     void refresh();
     return () => { closed = true; clearInterval(timer); };

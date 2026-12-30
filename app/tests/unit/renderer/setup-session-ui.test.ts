@@ -271,7 +271,7 @@ describe('TASK-265 REQ-2 — Step 2 org-design / notice-pending', () => {
 
   it('org-design: 1~5단계 슬라이더 · 장단점 안내 · 역할 카드(Head/Body 배지 · 부서 · AI/모델 · 담당 범위)', () => {
     const html = render(orgState());
-    expect(html).toContain('2단계 · 조직도 · 권한 공고');
+    expect(html).toContain('2단계 · 조직도 · 시작 안내');
     expect(html).toContain('class="setup-eff-range"');
     expect(html).toContain('작업 속도');
     expect(html).toContain('토큰 절약');
@@ -287,32 +287,32 @@ describe('TASK-265 REQ-2 — Step 2 org-design / notice-pending', () => {
     expect(html).toContain('2개 역할');
     expect(html).toContain('<strong>지휘실 (기획/검수)</strong>');
     expect(html).toContain('<strong>코어 구현팀</strong>');
-    expect(html).toContain('Gemini · gemini-4-neon · high');
+    expect(html).toContain('Gemini · Gemini 4 Neon · high');
     expect(html).toContain('Claude · opus-5.5 · high');
     expect(html).toContain('담당 범위: 백엔드 · API');
     expect(html).toMatch(/class="setup-badge accent">Head<\/span>/);
     expect(html).toMatch(/class="setup-badge info">Body<\/span>/);
   });
 
-  it('필수 공고 카드: 3대 공고(권한 부여 · 개입 불가 · E-STOP) + 미확인 시 [잠금 자동 셋업 시작] 비활성', () => {
+  it('필수 안내 카드: 3대 안내(협업 문서 자동 준비 · 자동 준비 중 잠시 대기 · 언제든 안전 중단 가능) + 미확인 시 [자동 셋업 시작] 비활성', () => {
     const html = render(orgState());
-    expect(SETUP_VIEW_NOTICE_ITEMS.map((n) => n.title)).toEqual(['권한 부여', '진행 중 사용자 개입 불가', 'E-STOP 비상구']);
-    expect(html).toContain('aria-label="3단계 자동 셋업 시작 전 필수 공고"');
-    expect(html).toContain('<strong>권한 부여:</strong>');
-    expect(html).toContain('<strong>진행 중 사용자 개입 불가:</strong>');
-    expect(html).toContain('<strong>E-STOP 비상구:</strong>');
-    expect(html).toContain('>위 권한 부여 및 개입 불가 사항 확인</button>');
-    expect(html).not.toContain('✓ 필수 공고 확인 완료');
-    // 공고 미확인 → 시작 버튼 disabled
-    expect(html).toContain('<button type="button" class="btn btn-accent setup-start-btn" disabled="">잠금 자동 셋업 시작</button>');
+    expect(SETUP_VIEW_NOTICE_ITEMS.map((n) => n.title)).toEqual(['협업 문서 자동 준비', '자동 준비 중 잠시 대기', '언제든 안전 중단 가능']);
+    expect(html).toContain('aria-label="3단계 자동 셋업 시작 전 안내"');
+    expect(html).toContain('<strong>협업 문서 자동 준비:</strong>');
+    expect(html).toContain('<strong>자동 준비 중 잠시 대기:</strong>');
+    expect(html).toContain('<strong>언제든 안전 중단 가능:</strong>');
+    expect(html).toContain('>위 안내를 확인했습니다</button>');
+    expect(html).not.toContain('✓ 시작 안내 확인 완료');
+    // 안내 미확인 → 시작 버튼 disabled
+    expect(html).toContain('<button type="button" class="btn btn-accent setup-start-btn" disabled="">자동 셋업 시작</button>');
   });
 
-  it('notice-pending(공고 확인 완료): 확인 버튼 체크 상태 + [잠금 자동 셋업 시작] 활성', () => {
+  it('notice-pending(안내 확인 완료): 확인 버튼 체크 상태 + [자동 셋업 시작] 활성', () => {
     const html = render(orgState({ noticeAcknowledged: true }, 'notice-pending'));
-    expect(html).toContain('공고 확인 완료');
-    expect(html).toContain('<button type="button" class="btn setup-ack-btn is-ack" aria-pressed="true" disabled="">✓ 필수 공고 확인 완료</button>');
-    expect(html).not.toContain('>위 권한 부여 및 개입 불가 사항 확인</button>');
-    expect(html).toContain('<button type="button" class="btn btn-accent setup-start-btn">잠금 자동 셋업 시작</button>');
+    expect(html).toContain('안내 확인 완료');
+    expect(html).toContain('<button type="button" class="btn setup-ack-btn is-ack" aria-pressed="true" disabled="">✓ 시작 안내 확인 완료</button>');
+    expect(html).not.toContain('>위 안내를 확인했습니다</button>');
+    expect(html).toContain('<button type="button" class="btn btn-accent setup-start-btn">자동 셋업 시작</button>');
     expect(html).not.toMatch(/setup-start-btn" disabled/);
   });
 
@@ -343,7 +343,7 @@ describe('TASK-265 REQ-2 — Step 3 applying(잠금 자동 셋업)', () => {
   it('잠금 배너 · 스텝 3 locked-active · 모든 입력 비활성', () => {
     const html = render(applyingState());
     expect(html).toContain('role="alert"');
-    expect(html).toContain('자동 셋업 진행 중 — 사용자 입력이 잠겨 있습니다');
+    expect(html).toContain('자동 셋업 진행 중 — 잠시만 기다려 주세요');
     expect(html).toContain('자동 셋업 실행 로그');
     expect((html.match(/setup-step-rail is-done/g) ?? []).length).toBe(2);
     expect(html).toMatch(/class="setup-step-rail is-locked-active" data-step="3" aria-current="step"/);
@@ -482,8 +482,8 @@ describe('TASK-265 REQ-3 — 순수 헬퍼', () => {
   it('setupStepLabel: 4단계 한국어 라벨', () => {
     expect([1, 2, 3, 4].map((step) => setupStepLabel(step as 1 | 2 | 3 | 4))).toEqual([
       '기획 파악',
-      '조직도 · 권한 공고',
-      '잠금 자동 셋업',
+      '조직도 · 시작 안내',
+      '자동 셋업 실행',
       '완료 · Head 인계',
     ]);
   });

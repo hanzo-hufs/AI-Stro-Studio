@@ -111,6 +111,7 @@ describe('전송: 메인이 다시 검사해 드라이버에 넘긴다', () => {
     ])).resolves.toMatchObject({ accepted: true });
     const sent = drivers[0]!.sendTurn.mock.calls[0]![0];
     expect(sent).toEqual([
+      { type: 'text', text: expect.stringContaining('사용자와의 대화가 최우선') },
       { type: 'text', text: '봐줘' },
       { type: 'file', path: report, name: 'report.pdf', ext: '.pdf', sizeBytes: 321, mime: 'application/pdf' },
       { type: 'folder', path: files, name: 'files' },
@@ -134,7 +135,7 @@ describe('전송: 메인이 다시 검사해 드라이버에 넘긴다', () => {
     const env = path.join(files, '.env');
     await writeFile(env, 'A=1');
     await expect(service.send(sessionId!, [{ type: 'file', path: env }])).resolves.toMatchObject({ accepted: true });
-    expect(drivers[0]!.sendTurn.mock.calls[0]![0][0]).toMatchObject({ type: 'file', name: '.env', secretWarning: expect.stringContaining('비밀 정보') });
+    expect(drivers[0]!.sendTurn.mock.calls[0]![0][1]).toMatchObject({ type: 'file', name: '.env', secretWarning: expect.stringContaining('비밀 정보') });
   });
 
   it('없는 원본은 거부하지 않고 missing으로 보낸다(참조 문구에 "원본이 없음")', async () => {
@@ -142,25 +143,25 @@ describe('전송: 메인이 다시 검사해 드라이버에 넘긴다', () => {
     const { sessionId } = await service.open(OPEN);
     const gone = path.join(files, 'gone.txt');
     await expect(service.send(sessionId!, [{ type: 'file', path: gone }])).resolves.toMatchObject({ accepted: true });
-    const part = drivers[0]!.sendTurn.mock.calls[0]![0][0]!;
+    const part = drivers[0]!.sendTurn.mock.calls[0]![0][1]!;
     expect(part).toEqual({ type: 'file', path: gone, name: 'gone.txt', missing: true });
     expect(isPathInputPart(part) && attachmentReferenceText(part)).toContain('원본이 없음');
   });
 
-  it('글·이미지만 보내면 입력을 그대로 드라이버에 넘긴다(기존 동작 불변)', async () => {
+  it('Head 안내 뒤의 글과 이미지 입력을 그대로 드라이버에 넘긴다', async () => {
     const { service, drivers } = await setup();
     const { sessionId } = await service.open(OPEN);
     const parts: readonly UserInputPart[] = [{ type: 'text', text: '안녕' }, { type: 'image', path: 'C:\\a.png' }];
     await service.send(sessionId!, parts);
-    expect(drivers[0]!.sendTurn.mock.calls[0]![0]).toBe(parts);
+    expect(drivers[0]!.sendTurn.mock.calls[0]![0].slice(1)).toEqual(parts);
   });
 
-  it('자동 입력(sendInternal)은 파일·폴더 검사를 거치지 않는다(원래 글뿐)', async () => {
+  it('자동 입력(sendInternal)은 Head 안내 뒤에 원래 글을 전달한다', async () => {
     const { service, drivers } = await setup();
     const { sessionId } = await service.open(OPEN);
     const parts: readonly UserInputPart[] = [{ type: 'text', text: '자동' }];
     await service.sendInternal(sessionId!, parts, 'chain');
-    expect(drivers[0]!.sendTurn.mock.calls[0]![0]).toBe(parts);
+    expect(drivers[0]!.sendTurn.mock.calls[0]![0].slice(1)).toEqual(parts);
   });
 });
 

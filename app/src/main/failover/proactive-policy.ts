@@ -1880,6 +1880,25 @@ function isAmbiguousLocalScript(command: string, root: string): boolean {
   return names.nameAltered && isBenignNameAlteredShell(command, root, names);
 }
 
+// ── SEC-CL11 (DEC-690): Body 전용 허브·규칙 쓰기 보호 ──────────────────────────────
+// Body가 쓰면 자동 승인하지 않는 경로: 허브 지시서(`_ai_hub/<ai>/tasks`), 현황판(`_ai_hub/00_plan`), 루트 AI 규칙 파일.
+const HUB_TASKS_SEGMENT = /^_ai_hub\/[^/]+\/tasks(?:\/|$)/i;
+const HUB_PLAN_SEGMENT = /^_ai_hub\/00_plan(?:\/|$)/i;
+const ROOT_RULE_FILES: ReadonlySet<string> = new Set(['GEMINI.md', 'CLAUDE.md', 'GPT.md', 'AGENTS.md', 'GROK.md', 'COPILOT.md', 'DEEPSEEK.md']);
+
+/** 후보 경로(상대·절대)가 Body 금지 허브·규칙 영역인가. 워크스페이스 안 상대 경로로 풀리면 그것으로, 아니면 이름만으로 본다. */
+function isBodyHubWritePath(candidate: string, root: string): boolean {
+  const normalized = normalizeEditPath(candidate);
+  const rel = workspaceRelative(root, normalized);
+  if (rel !== null) {
+    if (HUB_TASKS_SEGMENT.test(rel) || HUB_PLAN_SEGMENT.test(rel)) return true;
+    return !rel.includes('/') && ROOT_RULE_FILES.has(rel);
+  }
+  const bare = normalized.replace(/^[A-Za-z]:/, '').replace(/^[\\/]+/, '').replace(/^\.\//, '');
+  if (HUB_TASKS_SEGMENT.test(bare) || HUB_PLAN_SEGMENT.test(bare)) return true;
+  return !bare.includes('/') && ROOT_RULE_FILES.has(bare);
+}
+
 /**
  * `join`은 줄 잇기(`\`·백틱·`^` 뒤 줄바꿈)를 읽는 방식이다(TASK-113): 기본 `'none'`은 bash처럼 아무것도 넣지 않고 잇고, `'space'`는 PowerShell·cmd처럼 공백으로 가르고,
  * `'keep'`은 `^`·주석 끝의 역슬래시처럼 이으지 않고 줄바꿈이 명령을 끝내게 둔다. 줄 잇기가 있는 명령은 세 읽기를 모두 판정해 사유를 합친다(안쪽 호출은 기본이 아닌 읽기로 한 번씩만).
@@ -1888,6 +1907,8 @@ export function evaluateProactiveApproval(input: {
   readonly permissionMode: string;
   readonly event: ApprovalRequestedEvent;
   readonly workspaceRoot: string;
+  /** SEC-CL11 (DEC-690): Body 세션이면 허브 지시서·현황판·루트 규칙 쓰기를 자동 승인하지 않는다(Head 발행 권한 유지). 생략 시 기존 판정 유지. */
+  readonly sessionRole?: 'Head' | 'Body';
 }, join: ContinuationReading = 'none'): ProactiveApprovalResult {
   if (input.permissionMode !== 'proactive') {
     return { autoApprove: false, reasons: ['mode-not-proactive'] };
@@ -1969,6 +1990,22 @@ export function evaluateProactiveApproval(input: {
 
   // TASK-304: 보호 메타 경로 쓰기는 로컬이어도 하드 차단(git 읽기는 isProtectedMetaWrite가 제외).
   if (isProtectedMetaWrite(event, root)) reasons.add('protected-meta-path');
+
+  // SEC-CL11 (DEC-690): Body 역할은 허브 지시서·현황판·루트 규칙 파일 쓰기를 자동 승인하지 않고 사용자 카드로 승격한다(Head의 발행 권한은 유지).
+  if (input.sessionRole === 'Body') {
+    const bodyTargets = [...changePaths, ...(looksLikePath(event.title) ? [event.title] : [])];
+    if (event.kind === 'file-change') {
+      const contentBearing = /^(?:content|new_string|old_string|edits|new_source|patch|diff):/m.test(event.detail);
+      if (contentBearing) {
+        for (const match of event.detail.matchAll(/^(?:file_path|filePath|path|notebook_path|target):\s*(.+)$/gm)) bodyTargets.push((match[1] ?? '').trim());
+      } else {
+        bodyTargets.push(...extractedPaths(event.detail));
+      }
+    } else if (event.kind === 'command') {
+      bodyTargets.push(...extractedPaths(commandText(event.detail)));
+    }
+    if (bodyTargets.some((target) => isBodyHubWritePath(target, root))) reasons.add('body-hub-write');
+  }
 
   // 줄 잇기가 있는 명령은 다른 읽기(공백으로 가르기·줄바꿈 유지)의 사유도 합친다.
   if (join === 'none' && event.kind === 'command' && hasLineContinuation(commandText(event.detail))) {

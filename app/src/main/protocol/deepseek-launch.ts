@@ -11,6 +11,7 @@ import { DEEPSEEK_MODELS } from '../../../contracts/cli-adapter';
 import type { DriverStartRequest } from '../../../contracts/protocol-engine';
 import { DEPLOY_ALTERNATIVE, DEPLOY_MODEL, ensureIsolatedClaudeProfile, resolveProvider, startAnthropicOpenAiBridge, type Provider, type ProviderKind } from '../deepseek';
 import type { PreparedLaunch } from './drivers/claude-stream-json';
+import { buildShellSafeActingHeadPrompt } from './drivers/head-delegation-guard';
 
 export const DEEPSEEK_KEY_MISSING = 'DeepSeek API 키가 없습니다. 환경 변수 DEEPSEEK_API_KEY를 설정한 뒤 앱을 다시 시작해 주세요(키 값은 화면·파일·로그에 남기지 않습니다).';
 export const DEEPSEEK_CLAUDE_MISSING = '딥시크는 Claude Code 실행 파일(claude)로 구동됩니다. claude를 설치하고 PATH에서 찾을 수 있는지 확인해 주세요.';
@@ -30,10 +31,19 @@ export const DEEPSEEK_IDENTITY_PROMPT =
 export const OFFICIAL_MODELS: readonly string[] = DEEPSEEK_MODELS.filter((model) => !model.includes('/'));
 export const DEPLOY_MODELS: readonly string[] = [DEPLOY_MODEL, DEPLOY_ALTERNATIVE];
 
-/** 선택한 모델이 이 공급자에서 쓸 수 있는 것이면 그대로, 아니면 그 공급자의 기본 모델. */
+const SAFE_OFFICIAL_MODEL_ID = /^[a-z0-9][a-z0-9._-]{0,79}$/i;
+const SAFE_DEPLOY_MODEL_ID = /^[a-z0-9][a-z0-9._-]{0,39}\/[a-z0-9][a-z0-9._-]{0,79}$/i;
+
+/** 선택한 모델이 이 공급자에서 쓸 수 있는 것이면 그대로(동적 신모델 포함), 아니면 그 공급자의 기본 모델. */
 export function modelForProvider(kind: ProviderKind, selected: string | null | undefined): string {
   const allowed = kind === 'deepseek' ? OFFICIAL_MODELS : DEPLOY_MODELS;
-  return selected !== null && selected !== undefined && allowed.includes(selected) ? selected : (allowed[0] ?? DEPLOY_MODEL);
+  const trimmed = typeof selected === 'string' ? selected.trim() : '';
+  if (trimmed !== '') {
+    if (allowed.includes(trimmed)) return trimmed;
+    const validForKind = kind === 'deepseek' ? SAFE_OFFICIAL_MODEL_ID.test(trimmed) : SAFE_DEPLOY_MODEL_ID.test(trimmed);
+    if (validForKind) return trimmed;
+  }
+  return allowed[0] ?? DEPLOY_MODEL;
 }
 
 /** 자식(claude)이 물려받으면 안 되거나 우리가 다시 정하는 키(대소문자 무시). 사용자 환경의 다른 공급자 설정이 섞이지 않게 한다. */
@@ -52,7 +62,11 @@ export const DEEPSEEK_UNSET_PREFIXES: readonly string[] = [
   'ANTHROPIC_', 'AWS_', 'CLAUDE_CODE_USE_', 'CLAUDE_CODE_OAUTH', 'CLAUDE_CODE_API', 'CLAUDE_CODE_SUBAGENT', 'VERTEX_', 'CLOUD_ML_', 'GOOGLE_CLOUD_',
 ];
 
-export interface DeepSeekLaunchDeps {
+export interface DeepSeekPrepareLaunchOptions {
+  readonly sessionRole?: 'Head' | 'Body';
+}
+
+export interface DeepSeekLaunchDeps extends DeepSeekPrepareLaunchOptions {
   /** 키를 읽는 환경(보통 앱 프로세스 환경). */
   readonly env: Readonly<Record<string, string | undefined>>;
   /** 격리 `CLAUDE_CONFIG_DIR` 위치(앱 데이터 폴더 아래). 사용자의 `~/.claude`일 수 없다(`profile.ts`가 거부). */
@@ -72,7 +86,7 @@ function scrub(text: string, key: string): string {
  * `ClaudeStreamJsonDriverDeps.prepareLaunch`에 꽂는 함수를 만든다. 키가 없으면 한국어 안내로 던진다(프로세스·브리지 0).
  * 준비 도중 실패하면 이미 연 브리지를 닫고 던진다(누수 0).
  */
-export function createDeepSeekPrepareLaunch(deps: DeepSeekLaunchDeps): (request: DriverStartRequest) => Promise<PreparedLaunch> {
+export function createDeepSeekPrepareLaunch(deps: DeepSeekLaunchDeps): (request: DriverStartRequest & DeepSeekPrepareLaunchOptions) => Promise<PreparedLaunch> {
   const resolve = deps.resolve ?? resolveProvider;
   const ensureProfile = deps.ensureProfile ?? ensureIsolatedClaudeProfile;
   const startBridge = deps.startBridge ?? startAnthropicOpenAiBridge;
@@ -99,7 +113,10 @@ export function createDeepSeekPrepareLaunch(deps: DeepSeekLaunchDeps): (request:
         unset: DEEPSEEK_UNSET_KEYS,
         unsetPrefixes: DEEPSEEK_UNSET_PREFIXES,
         model, // 선택한 모델이 이 공급자에 없으면 기본 모델로(`--model`도 같은 값)
-        appendSystemPrompt: DEEPSEEK_IDENTITY_PROMPT,
+        appendSystemPrompt: (deps.sessionRole ?? request.sessionRole) === 'Head'
+          ? '너는 DeepSeek이며 현재 프로젝트의 Head를 권한대행한다. ' +
+            buildShellSafeActingHeadPrompt()
+          : DEEPSEEK_IDENTITY_PROMPT,
         dispose: async () => { await started?.close(); },
       };
     } catch (error) {

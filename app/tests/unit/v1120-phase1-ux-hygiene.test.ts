@@ -25,7 +25,7 @@ it('배포 제외 규칙, NSIS 언어, 주석 제거와 패키지 메타데이�
   expect(JSON.parse(readApp('tsconfig.main.json')).compilerOptions.removeComments).toBe(true);
   const pkg = JSON.parse(readApp('package.json'));
   expect(pkg.license).toBe('Apache-2.0');
-  expect(pkg.version).toBe('1.12.0');
+  expect(pkg.version).toBe('2.6.1');
   expect(pkg.description).toBe('AI-Stro Conductor Studio - Windows desktop app that orchestrates official AI CLIs side by side');
 });
 

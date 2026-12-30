@@ -7,10 +7,12 @@
 import { useId } from 'react';
 import type { CliId } from '../../../../contracts/cli-adapter';
 import type { PersonalPlansConfig } from '../../../../contracts/ipc-channels';
-import { DEPT_MAX_LENGTH, GROUP_MAX_LENGTH, SCOPE_MAX_LENGTH, cliChoices, effortChoices, modelChoices, withCli, type RoleDraft } from '../../logic/roles';
+import { DEPT_MAX_LENGTH, GROUP_MAX_LENGTH, SCOPE_MAX_LENGTH, cliChoices, effortChoices, modelChoices, withCli, type RoleDraft, type RoleModelsByCli } from '../../logic/roles';
+import { formatRendererModelDisplayName, splitModelEffortSuffix } from '../../logic/dynamic-models';
 import { isHighCostSelection } from '../../logic/wizard';
 
 interface Props {
+  readonly dynamicModelsByCli?: RoleModelsByCli | undefined;
   readonly draft: RoleDraft;
   readonly plans: PersonalPlansConfig;
   readonly onChange: (next: RoleDraft) => void;
@@ -21,8 +23,10 @@ interface Props {
   readonly disabled?: boolean;
 }
 
-export function RoleFields({ draft, plans, onChange, currentModel, nameLocked = false, disabled = false }: Props) {
+export function RoleFields({ draft, plans, onChange, currentModel, dynamicModelsByCli, nameLocked = false, disabled = false }: Props) {
   const id = useId();
+  const visibleModel = currentModel ?? (dynamicModelsByCli === undefined ? undefined : draft.model);
+  const models = modelChoices(draft.cli, plans, visibleModel, dynamicModelsByCli);
   return (
     <div className="role-fields">
       <label className="label" htmlFor={`${id}-dept`}>
@@ -41,7 +45,7 @@ export function RoleFields({ draft, plans, onChange, currentModel, nameLocked = 
       <label className="label" htmlFor={`${id}-cli`}>
         AI
       </label>
-      <select id={`${id}-cli`} className="select" value={draft.cli} disabled={disabled} onChange={(e) => onChange(withCli(draft, e.target.value as CliId, plans))}>
+      <select id={`${id}-cli`} className="select" value={draft.cli} disabled={disabled} onChange={(e) => onChange(withCli(draft, e.target.value as CliId, plans, dynamicModelsByCli))}>
         {cliChoices(plans).map((c) => (
           <option key={c.cli} value={c.cli} disabled={!c.enabled}>
             {c.label}
@@ -52,10 +56,10 @@ export function RoleFields({ draft, plans, onChange, currentModel, nameLocked = 
       <label className="label" htmlFor={`${id}-model`}>
         모델
       </label>
-      <select id={`${id}-model`} className="select" value={draft.model} disabled={disabled} onChange={(e) => onChange({ ...draft, model: e.target.value })}>
-        {modelChoices(draft.cli, plans, currentModel).map((m) => (
+      <select id={`${id}-model`} className="select" value={draft.cli === 'agy' ? splitModelEffortSuffix(draft.model).model : draft.model} disabled={disabled} onChange={(e) => onChange({ ...draft, model: e.target.value })}>
+        {models.map((m) => (
           <option key={m} value={m}>
-            {m}
+            {formatRendererModelDisplayName(m)}
           </option>
         ))}
       </select>

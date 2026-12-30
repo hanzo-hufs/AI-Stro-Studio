@@ -9,15 +9,15 @@ import { PROTOCOL_ENGINE_CONTRACT_VERSION } from '../../../contracts/protocol-en
 import { ALL_CHANNELS, EVENT_CHANNELS, INVOKE_CHANNELS, SEND_CHANNELS } from '../../../src/main/ipc/channels';
 import { GLOBAL_SETTINGS_SCHEMA, INVOKE_SCHEMAS } from '../../../src/main/ipc/schemas';
 
-describe('C-02 3.10.0 118채널', () => {
-  it('버전과 채널 수가 3.10.0 / invoke 86 · send 7 · event 25 = 118이다', () => {
-    expect(IPC_CONTRACT_VERSION).toBe('3.10.0');
-    expect(PROTOCOL_ENGINE_CONTRACT_VERSION).toBe('1.9.0');
-    expect(INVOKE_CHANNELS).toHaveLength(86);
+describe('C-02 3.26.0 187채널', () => {
+  it('버전과 채널 수가 3.26.0 / invoke 143 · send 7 · event 37 = 187이다', () => {
+    expect(IPC_CONTRACT_VERSION).toBe('3.26.0');
+    expect(PROTOCOL_ENGINE_CONTRACT_VERSION).toBe('1.10.0');
+    expect(INVOKE_CHANNELS).toHaveLength(143);
     expect(SEND_CHANNELS).toHaveLength(7);
-    expect(EVENT_CHANNELS).toHaveLength(25);
-    expect(ALL_CHANNELS).toHaveLength(118);
-    expect(new Set(ALL_CHANNELS).size).toBe(118);
+    expect(EVENT_CHANNELS).toHaveLength(37);
+    expect(ALL_CHANNELS).toHaveLength(187);
+    expect(new Set(ALL_CHANNELS).size).toBe(187);
   });
 
   it('신규 4채널이 허용 목록에 있다', () => {
@@ -85,14 +85,10 @@ describe('TASK-324 TASK-319 모듈 배선', () => {
   const settingsSrc = readFileSync(path.resolve(__dirname, '../../../src/main/projects/global-settings.ts'), 'utf8');
   const schemaSrc = readFileSync(path.resolve(__dirname, '../../../src/main/ipc/schemas.ts'), 'utf8');
 
-  it('control-guard · Discord REST · Discord 알림이 앱 실행 경로에 있다', () => {
+  it('control-guard가 앱 실행 경로에 있다', () => {
     expect(source).toContain('createComputerUseControlGuard');
     expect(source).toContain('cuGuard.onEstopActivated');
     expect(source).toContain('cuGuard.grantOnce');
-    expect(source).toContain('extractDiscordNotices');
-    expect(source).toContain('remoteApproval.sendNotice');
-    expect(source).toContain('postNotice');
-    expect(source).toContain('createDiscordRest');
     expect(settingsSrc).toContain('sanitizeDefaultGlobalPermissionMode');
     expect(schemaSrc).toContain('coerceStoredGlobalPermissionMode');
   });

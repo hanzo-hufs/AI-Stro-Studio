@@ -17,8 +17,8 @@ import { buildRolesForOrg } from '../../../src/renderer/logic/wizard';
 
 const noop = () => undefined;
 
-describe('P0-0 · P1-6 · P1-7: Composer 항상 입력 가능 · IME onBlur · 예약/끼어들기 · 이미지 첨부', () => {
-  it('BUSY 상태에서도 textarea가 활성화되고 [예약 전송] + [바로 끼어들기] + 예약 칩을 렌더링한다', () => {
+describe('P0-0 · P1-6 · P1-7: Composer 항상 입력 가능 · IME onBlur · 예약/강제 전송 · 이미지 첨부', () => {
+  it('BUSY 상태에서도 textarea가 활성화되고 [예약 전송] + [강제 전송] + 예약 칩을 렌더링한다', () => {
     const html = renderToStaticMarkup(
       createElement(Composer, {
         target: '코어 개발팀 · Claude',
@@ -33,7 +33,7 @@ describe('P0-0 · P1-6 · P1-7: Composer 항상 입력 가능 · IME onBlur · �
     );
     expect(html).not.toMatch(/<textarea[^>]*disabled/);
     expect(html).toContain('예약 전송');
-    expect(html).toContain('바로 끼어들기');
+    expect(html).toContain('강제 전송');
     expect(html).toContain('다음으로 테스트도 돌려줘');
     expect(html).not.toContain('📎 이미지 첨부');
   });

@@ -5,7 +5,7 @@
  * 도킹 5종의 실제 화면은 메인 프로세스 `WebContentsView`이며 `PreviewPane`이 직접 제어한다(<webview> 태그 미사용).
  */
 
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { PreviewOfficeParseResponse } from '../../../../contracts/ipc-channels';
 import type { PreviewKind, PreviewMountHandle, PreviewPayload, PreviewRegistry, PreviewViewer } from '../../../../contracts/preview-viewer';
@@ -14,6 +14,7 @@ import { renderMermaidToSvg } from '../../preview/mermaid-svg';
 import { detectCodeLanguage, parseDelimitedTable, parseUnifiedDiff, tokenizeCodeLine, type CodeTokenKind as ParsedTokenKind } from '../../preview/parsers';
 import { createPreviewRegistry, isSafeImageMime, kindMatcher, previewKindLabel } from '../../preview/registry';
 import { MarkdownView } from '../common/MarkdownView';
+import { ZoneErrorBoundary } from '../common/ZoneErrorBoundary';
 import { Model3DView } from './Model3DView';
 import {
   CodeDiffView,
@@ -78,15 +79,35 @@ function Unsupported({ text }: { readonly text: string }) {
 
 const ZOOMS = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4] as const;
 
+/** 이 화면의 CSP가 `blob:` 이미지를 허용하는지. CSP 메타가 없으면 허용으로 본다. DOM이 없으면 쓰지 않는다. */
+export function allowsBlobImages(): boolean {
+  if (typeof document === 'undefined' || typeof document.querySelector !== 'function' || typeof URL.createObjectURL !== 'function') return false;
+  const policy = document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content') ?? '';
+  const directives = policy.split(';').map((part) => part.trim());
+  const sources = directives.find((part) => part.startsWith('img-src ')) ?? directives.find((part) => part.startsWith('default-src '));
+  return sources === undefined || sources.split(/\s+/).includes('blob:');
+}
+
 function ImageViewer({ payload }: { readonly payload: PreviewPayload }) {
   const [zoom, setZoom] = useState<number | 'fit'>('fit');
-  const src = useMemo(() => {
-    if (payload.type !== 'bytes') return null;
-    const base = mimeBase(payload.mime);
-    return isSafeImageMime(base) ? `data:${base};base64,${bytesToBase64(payload.data)}` : null;
-  }, [payload]);
-  if (payload.type === 'bytes' && src === null) return <Unsupported text={`허용되지 않은 이미지 형식입니다(${payload.mime || 'MIME 없음'}).`} />;
-  if (src === null) return <Unsupported text="이미지는 메인 프로세스가 읽어 준 바이트로만 표시합니다(로컬 바이트 읽기 전용)." />;
+  const mime = payload.type === 'bytes' ? mimeBase(payload.mime) : '';
+  const safe = isSafeImageMime(mime);
+  // `blob:`이 막힌 화면(현재 index.html CSP)과 SSR에서는 기존 data URL을 쓴다.
+  const [useBlob] = useState(allowsBlobImages);
+  const dataUrl = useMemo(
+    () => (!useBlob && safe && payload.type === 'bytes' ? `data:${mime};base64,${bytesToBase64(payload.data)}` : null),
+    [payload, mime, safe, useBlob],
+  );
+  const [objectUrl, setObjectUrl] = useState<string>();
+  useEffect(() => {
+    if (!useBlob || !safe || payload.type !== 'bytes') return;
+    const url = URL.createObjectURL(new Blob([new Uint8Array(payload.data)], { type: mime }));
+    setObjectUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [payload, mime, safe, useBlob]);
+  const src = useBlob ? objectUrl : dataUrl ?? undefined;
+  if (payload.type === 'bytes' && !safe) return <Unsupported text={`허용되지 않은 이미지 형식입니다(${payload.mime || 'MIME 없음'}).`} />;
+  if (payload.type !== 'bytes') return <Unsupported text="이미지는 메인 프로세스가 읽어 준 바이트로만 표시합니다(로컬 바이트 읽기 전용)." />;
   const idx = zoom === 'fit' ? ZOOMS.indexOf(1) : ZOOMS.findIndex((z) => z >= zoom);
   const step = (d: number) => setZoom(ZOOMS[Math.min(ZOOMS.length - 1, Math.max(0, (idx < 0 ? 3 : idx) + d))] ?? 1);
   return (
@@ -157,15 +178,31 @@ function NativeSlot({ kind }: { readonly kind: PreviewKind }) {
   );
 }
 
-/** `.svg`: `<img>` data URL로만 표시(스크립트 실행 불가). 확대/축소/초기화는 SvgMermaidView가 맡는다. */
+const SVG_EXPANSION_DANGER_RE = /<\s*(?:[a-z0-9_-]+:)?use(?=[\s/>]|$)|<!(?:ENTITY|DOCTYPE)\b/i;
+
+/** TASK-745 (`SEC-GM04`): SVG Billion Laughs(`<use>` 지수 확장 · `<!ENTITY>`/`<!DOCTYPE>`) 포함 여부를 판정한다. */
+export function hasUnsafeSvgExpansion(svgText: string): boolean {
+  return SVG_EXPANSION_DANGER_RE.test(svgText);
+}
+
+/** `.svg`: `<img>` data URL로만 표시(스크립트 실행 불가). `<use>`·`<!ENTITY>` 폭탄은 차단한다. */
 function SvgImageViewer({ payload }: { readonly payload: PreviewPayload }) {
-  const imageUrl = useMemo(() => {
-    if (payload.type !== 'bytes') return null;
+  const result = useMemo((): { readonly imageUrl: string | null; readonly blockedReason: string | null } => {
+    if (payload.type !== 'bytes') {
+      return { imageUrl: null, blockedReason: 'SVG는 메인 프로세스가 읽어 준 바이트로만 표시합니다.' };
+    }
     const base = mimeBase(payload.mime);
-    return isSafeImageMime(base) ? `data:image/svg+xml;base64,${bytesToBase64(payload.data)}` : null;
+    if (!isSafeImageMime(base)) {
+      return { imageUrl: null, blockedReason: 'SVG는 메인 프로세스가 읽어 준 바이트로만 표시합니다.' };
+    }
+    const decoded = new TextDecoder().decode(payload.data);
+    if (hasUnsafeSvgExpansion(decoded)) {
+      return { imageUrl: null, blockedReason: '보안상 <use> 참조 또는 XML 엔티티 확장이 포함된 SVG 파일은 표시할 수 없습니다.' };
+    }
+    return { imageUrl: `data:image/svg+xml;base64,${bytesToBase64(payload.data)}`, blockedReason: null };
   }, [payload]);
-  if (imageUrl === null) return <Unsupported text="SVG는 메인 프로세스가 읽어 준 바이트로만 표시합니다." />;
-  return <SvgMermaidView kind="svg" title="SVG 이미지" imageUrl={imageUrl} />;
+  if (result.imageUrl === null) return <Unsupported text={result.blockedReason ?? 'SVG는 메인 프로세스가 읽어 준 바이트로만 표시합니다.'} />;
+  return <SvgMermaidView kind="svg" title="SVG 이미지" imageUrl={result.imageUrl} />;
 }
 
 const CODE_MAX_LINES = 20_000;
@@ -231,12 +268,55 @@ function parseOfficePayload(payload: PreviewPayload): OfficeJson | null {
   }
 }
 
+/** TASK-745 (`SEC-GM10`): 오피스 XLSX 시트 배열에서 내부 행(`Array.isArray(row)`)을 안전하게 검증한다. */
+export function sanitizeOfficeSheets(rawSheets: unknown): SpreadsheetSheet[] | null {
+  if (!Array.isArray(rawSheets)) return null;
+  const sheets: SpreadsheetSheet[] = [];
+  for (let i = 0; i < rawSheets.length; i += 1) {
+    const raw = rawSheets[i];
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) continue;
+    const record = raw as Record<string, unknown>;
+    if (!Array.isArray(record.rows)) continue;
+    const rows = record.rows.filter((row): row is readonly (string | number | boolean | null | undefined)[] => Array.isArray(row));
+    const name = typeof record.name === 'string' && record.name.trim() !== '' ? record.name : `시트 ${i + 1}`;
+    sheets.push({
+      name,
+      rows,
+      ...(record.truncated === true ? { truncated: true } : {}),
+    });
+  }
+  return sheets;
+}
+
+/** TASK-745 (`SEC-GM10`): 오피스 DOCX 블록 배열에 필수 필드(`kind`별 `text`/`rows` 및 `Array.isArray(row)`) 타입 가드를 적용한다. */
+export function sanitizeDocxBlocks(rawBlocks: unknown): DocxBlock[] | null {
+  if (!Array.isArray(rawBlocks)) return null;
+  const blocks: DocxBlock[] = [];
+  for (const raw of rawBlocks) {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) continue;
+    const record = raw as Record<string, unknown>;
+    if (record.kind === 'heading') {
+      if (typeof record.text !== 'string') continue;
+      const level = typeof record.level === 'number' && Number.isFinite(record.level) ? record.level : undefined;
+      blocks.push(level === undefined ? { kind: 'heading', text: record.text } : { kind: 'heading', text: record.text, level });
+    } else if (record.kind === 'paragraph') {
+      if (typeof record.text !== 'string') continue;
+      blocks.push({ kind: 'paragraph', text: record.text });
+    } else if (record.kind === 'table') {
+      if (!Array.isArray(record.rows)) continue;
+      const rows = record.rows.filter((row): row is readonly (string | number | boolean | null | undefined)[] => Array.isArray(row));
+      blocks.push({ kind: 'table', rows });
+    }
+  }
+  return blocks;
+}
+
 function SpreadsheetViewer({ payload }: { readonly payload: PreviewPayload }) {
   const sheets = useMemo((): SpreadsheetSheet[] | null => {
     const office = parseOfficePayload(payload);
     if (office !== null) {
-      if (office.kind !== 'xlsx' || !Array.isArray(office.sheets)) return null;
-      return (office.sheets as SpreadsheetSheet[]).filter((s) => typeof s === 'object' && s !== null && Array.isArray(s.rows));
+      if (office.kind !== 'xlsx') return null;
+      return sanitizeOfficeSheets(office.sheets);
     }
     const text = decodeText(payload);
     if (text === null || payload.type !== 'bytes') return null;
@@ -250,8 +330,8 @@ function SpreadsheetViewer({ payload }: { readonly payload: PreviewPayload }) {
 function DocumentViewer({ payload }: { readonly payload: PreviewPayload }) {
   const blocks = useMemo((): DocxBlock[] | null => {
     const office = parseOfficePayload(payload);
-    if (office === null || office.kind !== 'docx' || !Array.isArray(office.blocks)) return null;
-    return office.blocks as DocxBlock[];
+    if (office === null || office.kind !== 'docx') return null;
+    return sanitizeDocxBlocks(office.blocks);
   }, [payload]);
   if (blocks === null) return <Unsupported text="문서를 읽지 못했습니다. 이 파일은 외부 앱에서 열어 주세요." />;
   return <DocxReaderView title="DOCX 문서" blocks={blocks} />;
@@ -298,7 +378,13 @@ function reactViewer(id: string, kind: PreviewKind, displayName: string, render:
       container.className = 'viewer-root';
       host.appendChild(container);
       const root = createRoot(container);
-      root.render(render(payload));
+      let renderSeq = 0;
+      const renderBounded = (nextPayload: PreviewPayload) => (
+        <ZoneErrorBoundary zoneName={`프리뷰어(${displayName})`} resetKey={renderSeq}>
+          {render(nextPayload)}
+        </ZoneErrorBoundary>
+      );
+      root.render(renderBounded(payload));
       let disposed = false;
       return {
         dispose() {
@@ -311,7 +397,10 @@ function reactViewer(id: string, kind: PreviewKind, displayName: string, render:
           });
         },
         reload(next) {
-          if (!disposed) root.render(render(next));
+          if (!disposed) {
+            renderSeq += 1;
+            root.render(renderBounded(next));
+          }
         },
       };
     },

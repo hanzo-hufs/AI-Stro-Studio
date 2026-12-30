@@ -1,8 +1,42 @@
 /**
  * C-02 메인 ↔ 렌더러 IPC 계약 (AI-Stro v1.11.0)
- * 버전: 3.10.0 · 상태: `DEC-541` (`Q-357: 1안`) 2단 하이브리드 대용량 파일 드라이브 백업 솔루션(PC 드라이브 폴더 기본 + Google Drive API v3 Resumable Upload 선택) 가산 개정(총 118채널: invoke 86 · send 7 · event 25 · CONTRACTS.md rev-48 고정)
- * 근거: C-07 v1.9.0 §8, DEC-28 ③, DEC-29 ②④, DEC-30 ②, DEC-32~DEC-37, DEC-39~DEC-56, DEC-95, DEC-107, DEC-133·DEC-139, DEC-148, DEC-164, DEC-127·DEC-128·DEC-184, DEC-193·DEC-194·DEC-196, DEC-230, DEC-232·DEC-233, DEC-238·DEC-240, DEC-260, DEC-261, DEC-264, DEC-275, DEC-312, DEC-319, DEC-324, DEC-335, DEC-341, DEC-405, DEC-407, DEC-409, DEC-418, DEC-423, DEC-424, DEC-427, DEC-430, DEC-440, DEC-442, DEC-443, DEC-451, DEC-456, DEC-457, DEC-459, DEC-463, DEC-465, DEC-466, DEC-471, DEC-473, DEC-478, DEC-481, DEC-483, DEC-495, DEC-502, DEC-505, DEC-519, DEC-523, DEC-536, DEC-537, DEC-541
+ * 버전: 3.26.0 · 사용자지정 권한 · Head 직접 푸시 · 설치 중단 (invoke 143 · send 7 · event 37 = 187)
+ * - TASK-715 (`DEC-677`·`DEC-678`): `setup:cancel-install`(로컬 전용)과 이벤트 `push:head-notify`·`chat:approval-expired`(원격 허용)를 추가한다(기존 184채널 100% 호환).
+ * - 선택 필드 추가: `ProjectSummary`·`project:set-permission-mode`의 `customPermissionProfile`·`allowHighCostAutoDispatch`, `setup-session:action` 응답의 `skippedRootFiles`, `setup:install-cli` 응답의 `reason`·`prerequisite`·`manualUrl`.
+ * - TASK-719: `ProjectRuleFileName`에 `'AGENTS.md' | 'COPILOT.md'`를 가산한다(채널 수 불변).
+ * - TASK-723: `PeerAgentAllowLevel`에 `'full-auto'`를 가산한다(채널 수 불변).
+ *
+ * 3.25.0 · 피어 PC 제어 · Windows 원격 업데이터 (invoke 142 · send 7 · event 35 = 184)
+ * - TASK-689-R1: `peer-agent:*` invoke 5개 · `remote-client:install-windows-update` · 이벤트 `peer-agent:changed`를 추가한다(전부 원격 차단, 기존 177채널 100% 호환).
+ *
+ * 3.24.0 주요 변경:
+ * - DEC-650: 설정 도우미 로컬 전용 invoke 4개와 이벤트 1개를 추가한다.
+ *
+ * 3.22.0 주요 변경 (가산만, 기존 166채널 100% 호환):
+ * - 추가: `chat:queued-mutate` · `chat:queued-command` 요청의 선택 `attachments?: readonly ChatPathAttachment[]`.
+ *
+ * 3.21.0 주요 변경 (가산만, 기존 166채널 100% 호환):
+ * - 추가: `DesignLexiconPackId` (9팩 유니온) 및 `GlobalAppSettings.experimentalDesignLexicon?: boolean`(기본 false) · `GlobalAppSettings.experimentalDesignLexiconPacks?: readonly DesignLexiconPackId[]`(기본 3팩).
+ * - 채널 수 불변(invoke 127 · send 7 · event 32 = 166). 원격 안전 화이트리스트 허용.
+ *
+ * 3.19.0 주요 변경 (`DEC-610` · `Q-403` · `Beta 2.1.1` 가산만, 기존 160채널 100% 호환):
+ * - 추가: Invoke 1채널(`remote-host:usb-pair`, `LOCAL_ONLY` — USB 연결 기기에 `adb reverse` + `aistro://pair` 딥링크로 QR·OTP 없이 바로 페어링).
+ * - 총 161채널(invoke 124 · send 7 · event 30). 신규 기기 기본 `trustTier`는 `trusted`, 페어링 QR은 초경량 `v:2`.
+ *
+ * 3.15.0 · TASK-525 Android 에뮬레이터 및 기기 IPC 가산 (invoke 115 · send 7 · event 28 = 150)
+ * 근거: C-07 v1.9.0 §8, DEC-28 ③, DEC-29 ②④, DEC-30 ②, DEC-32~DEC-37, DEC-39~DEC-56, DEC-95, DEC-107, DEC-133·DEC-139, DEC-148, DEC-164, DEC-127·DEC-128·DEC-184, DEC-193·DEC-194·DEC-196, DEC-230, DEC-232·DEC-233, DEC-238·DEC-240, DEC-260, DEC-261, DEC-264, DEC-275, DEC-312, DEC-319, DEC-324, DEC-335, DEC-341, DEC-405, DEC-407, DEC-409, DEC-418, DEC-423, DEC-424, DEC-427, DEC-430, DEC-440, DEC-442, DEC-443, DEC-451, DEC-456, DEC-457, DEC-459, DEC-463, DEC-465, DEC-466, DEC-471, DEC-473, DEC-478, DEC-481, DEC-483, DEC-495, DEC-502, DEC-505, DEC-519, DEC-523, DEC-536, DEC-537, DEC-541, DEC-558
  * 인코딩: UTF-8(무 BOM) · LF
+ *
+ * 3.13.0 주요 변경 (`DEC-562`·`DEC-563` · `Beta 2.0.0` Phase 5 가산만, 기존 132채널 100% 호환):
+ * - 추가: `DeviceTrustTier`(`readonly`/`standard`/`trusted`) · `RemoteHostDeviceSummary.trustTier` · `AndroidBuildPhase` · `AndroidToolchainStatus` · `AndroidBuildProgressPayload`.
+ * - 추가: Invoke 5채널(`remote-host:device-trust-set` · `android-builder:status` · `android-builder:install-toolchain` · `android-builder:remove-toolchain` · `android-builder:build-apk`, 전부 `LOCAL_ONLY`) + Event 1채널(`android-builder:progress`).
+ * - 총 138채널(invoke 104 · send 7 · event 27).
+ * - 보안 규칙 2 확장: `remote-host:device-trust-set`·`android-builder:*`는 메인 PC 사용자 클릭에서만 실행하며 원격 기기는 스스로 신뢰 등급을 승격하거나 빌드 도구를 설치·삭제할 수 없다.
+ *
+ * 3.11.0 주요 변경 (`DEC-558` · `Beta 2.0.0` Phase 1-B 가산만, 기존 118채널 100% 호환):
+ * - 추가: `LocalAiProviderKind` · `LocalAiSettings` (`GlobalAppSettings.localAi?`, 기본 OFF · 평문 API 키 미저장) · `LocalAiModelDto` · `LocalAiProbeResultDto` · `LocalAiProbeRequest` · `LocalAiProbeResponse`.
+ * - 추가: Invoke 1채널(`local-ai:probe`, 읽기 전용 · Ollama/LM Studio/커스텀 루프백·사설 IP 서버 탐지).
+ * - 총 119채널(invoke 87 · send 7 · event 25).
  *
  * 3.10.0 주요 변경 (`DEC-541` · `Q-357: 1안` · `v1.11.0` 가산만, 기존 112채널 100% 호환):
  * - 추가: `DriveBackupMode` · `DriveBackupSettings` (`GlobalAppSettings.driveBackup?`, 기본 OFF · 비밀 파일 자동 제외) · `DriveBackupCandidate` · `DriveBackupFileEntry` · `DriveBackupRecord` · `RemoteApprovalSettings.chatBridgeAwayOnly?` (`DEC-542` 자리비움 중에만 디스코드 대화 허용).
@@ -181,19 +215,21 @@
  * 6. 렌더러에는 계정 정보(이메일·계정 ID·조직명)를 보내지 않는다. `quota:probe` 결과에도 PII는 0건이다.
  */
 
-import type { CliId, ModelSelection, SessionRole, SubscriptionCliId } from './cli-adapter';
+import type { AnyCliId, CliId, ModelSelection, SessionRole, SubscriptionCliId } from './cli-adapter';
 import type { HubEvent, SessionState } from './hub-events';
 import type { PreviewKind, PreviewSource } from './preview-viewer';
 import {
   IPC_V2_CHAT,
+  type ChatPathAttachment,
   type ChatPermissionMode,
+  type CustomPermissionProfile,
   type IpcV2ChatEventMap,
   type IpcV2ChatInvokeMap,
   type IpcV2ChatSendMap,
   type ProtocolSlashCommand,
 } from './protocol-engine';
 
-export const IPC_CONTRACT_VERSION = '3.10.0' as const;
+export const IPC_CONTRACT_VERSION = '3.26.0' as const;
 
 export const IPC = {
   // 보조 터미널 세션 (PTY 안전망 전용 — 대화 시작은 chat:open)
@@ -237,6 +273,11 @@ export const IPC = {
   setupDiagnose: 'setup:diagnose',
   setupInstallCli: 'setup:install-cli',
   setupLoginCli: 'setup:login-cli',
+  setupApiKeySet: 'setup:api-key-set',
+  setupApiKeyClear: 'setup:api-key-clear',
+  setupHelperSend: 'setup:helper-send',
+  setupHelperAbort: 'setup:helper-abort',
+  setupHelperChunk: 'setup:helper-chunk',
   setupProgress: 'setup:progress',
   // 5단계 프로젝트 생성 마법사 & DEC-41 프로젝트 우클릭 관리 팝업
   projectList: 'project:list',
@@ -254,6 +295,12 @@ export const IPC = {
   projectRestructureState: 'project:restructure-state',
   projectSetPermissionMode: 'project:set-permission-mode',
   projectDelete: 'project:delete',
+  projectExportPickDest: 'project:export-pick-dest',
+  projectExport: 'project:export',
+  projectImportPickFile: 'project:import-pick-file',
+  projectImportInspect: 'project:import-inspect',
+  projectImport: 'project:import',
+  projectTransferProgress: 'project:transfer-progress',
   // DEC-43 · DEC-44 3사 요금제·실시간 한도 자동감지 및 5탭 앱 전역 설정창
   quotaProbe: 'quota:probe',
   quotaState: 'quota:state',
@@ -311,8 +358,15 @@ export const IPC = {
   // 3.5.0 (DEC-319 · DEC-335 · DEC-409 · DEC-481): 수동 문맥 압축 · 동적 `/` 명령어 · Computer Use 1회 허가/제어 배너 상태
   chatCompact: 'chat:compact',
   chatCommands: 'chat:commands',
+  chatQueuedSync: 'chat:queued-sync',
+  chatQueuedList: 'chat:queued-list',
+  chatQueuedMutate: 'chat:queued-mutate',
+  chatQueuedUpdated: 'chat:queued-updated',
+  chatQueuedCommand: 'chat:queued-command',
   computerUseGrant: 'computer-use:grant',
   computerUseState: 'computer-use:state',
+  computerUseSkydiveConfirm: 'computer-use:skydive-confirm',
+  computerUseOverlay: 'computer-use:overlay',
   // 3.9.0 (DEC-536 · DEC-537): 개발자 모드(안전 코어 불변 · 실시간 진단 · 원클릭 안전 복구 · 사용자 1클릭 예외 적용)
   devModeDiagnostics: 'dev-mode:diagnostics',
   devModeResetDefaults: 'dev-mode:reset-defaults',
@@ -324,6 +378,62 @@ export const IPC = {
   driveBackupRestore: 'drive-backup:restore',
   driveBackupSetGoogleToken: 'drive-backup:set-google-token',
   driveBackupClearGoogleToken: 'drive-backup:clear-google-token',
+  // 3.11.0 (DEC-558): 로컬 AI(Ollama · LM Studio · OpenAI 호환 서버) 자동 감지(읽기 전용)
+  remoteHostStatus: 'remote-host:status',
+  remoteHostInstallCloudflared: 'remote-host:install-cloudflared',
+  remoteHostAutoSetupQuickGist: 'remote-host:auto-setup-quick-gist',
+  remoteHostConfigUpdate: 'remote-host:config-update',
+  remoteHostPairBegin: 'remote-host:pair-begin',
+  remoteHostDevicesList: 'remote-host:devices-list',
+  remoteHostDeviceRevoke: 'remote-host:device-revoke',
+  pluginsList: 'plugins:list',
+  pluginsScanPc: 'plugins:scan-pc',
+  pluginsImportPc: 'plugins:import-pc',
+  pluginsInstall: 'plugins:install',
+  pluginsToggle: 'plugins:toggle',
+  pluginsMoveScope: 'plugins:move-scope',
+  pluginsRemove: 'plugins:remove',
+  remoteHostChanged: 'remote-host:changed',
+  remoteClientSessionLoad: 'remote-client:session-load',
+  remoteClientSessionSave: 'remote-client:session-save',
+  remoteClientSessionClear: 'remote-client:session-clear',
+  remoteHostCommanderLease: 'remote-host:commander-lease',
+  remoteHostEmulatorMirror: 'remote-host:emulator-mirror',
+  remoteHostEmulatorFrame: 'remote-host:emulator-frame',
+  localAiProbe: 'local-ai:probe',
+  // 3.13.0 (DEC-562 · DEC-563): 원격 기기 신뢰 등급 + 인앱 선택적 Android 빌드 도구 엔진
+  remoteHostDeviceTrustSet: 'remote-host:device-trust-set',
+  androidBuilderStatus: 'android-builder:status',
+  androidBuilderInstallToolchain: 'android-builder:install-toolchain',
+  androidBuilderRemoveToolchain: 'android-builder:remove-toolchain',
+  androidBuilderBuildApk: 'android-builder:build-apk',
+  androidEmulatorStatus: 'android-emulator:status',
+  androidEmulatorInstall: 'android-emulator:install',
+  androidEmulatorStart: 'android-emulator:start',
+  androidEmulatorStop: 'android-emulator:stop',
+  androidEmulatorInstallApk: 'android-emulator:install-apk',
+  androidEmulatorScrcpyStatus: 'android-emulator:scrcpy-status',
+  androidEmulatorScrcpyInstall: 'android-emulator:scrcpy-install',
+  androidEmulatorScrcpyStart: 'android-emulator:scrcpy-start',
+  androidEmulatorScrcpyStop: 'android-emulator:scrcpy-stop',
+  androidEmulatorScrcpyInput: 'android-emulator:scrcpy-input',
+  androidEmulatorApkInspect: 'android-emulator:apk-inspect',
+  androidEmulatorScrcpyFrame: 'android-emulator:scrcpy-frame',
+  androidBuilderProgress: 'android-builder:progress',
+  // 3.19.0 (DEC-610): 물리 USB 바로 연결
+  remoteHostUsbPair: 'remote-host:usb-pair',
+  // 3.25.0 (TASK-689-R1): 호스트 ↔ 클라이언트 PC 피어 제어 + 보조 PC Windows 설치판 업데이트
+  peerAgentList: 'peer-agent:list',
+  peerAgentDispatch: 'peer-agent:dispatch',
+  peerAgentLocalStatus: 'peer-agent:local-status',
+  peerAgentLocalConfig: 'peer-agent:local-config',
+  peerAgentLocalExec: 'peer-agent:local-exec',
+  peerAgentChanged: 'peer-agent:changed',
+  remoteClientInstallWindowsUpdate: 'remote-client:install-windows-update',
+  // 3.26.0 (TASK-715): 설치 중단 + Head 직접 푸시 + 승인 만료 안내
+  setupCancelInstall: 'setup:cancel-install',
+  pushHeadNotify: 'push:head-notify',
+  chatApprovalExpired: 'chat:approval-expired',
 } as const;
 
 export type IpcChannel = (typeof IPC)[keyof typeof IPC];
@@ -360,6 +470,7 @@ export interface ModelSwitchStatePayload {
 export type DynamicModelTier = 'light' | 'standard' | 'high' | 'flagship';
 
 export interface ClassifiedDynamicModel {
+  readonly displayName?: string;
   readonly id: string;
   readonly tier: DynamicModelTier;
   readonly highCost: boolean;
@@ -402,6 +513,54 @@ export interface SetupToolStatus {
   readonly detail: string | null;
 }
 
+export type SetupApiKeyProvider = 'claude' | 'codex' | 'grok' | 'deepseek' | 'gemini';
+
+export interface SetupApiKeyResult {
+  readonly ok: boolean;
+  readonly provider: SetupApiKeyProvider;
+  readonly detected: boolean;
+  readonly message: string;
+}
+
+export interface SetupHelperHistoryTurn {
+  readonly role: 'user' | 'assistant';
+  readonly text: string;
+}
+
+type SetupHelperActionLabel = { readonly label: string; readonly description?: string };
+
+export type SetupHelperAction = SetupHelperActionLabel & (
+  | { readonly kind: 'install-cli'; readonly tool: SetupToolId }
+  | { readonly kind: 'login-cli'; readonly tool: 'claude' | 'codex' | 'agy' | 'copilot' }
+  | { readonly kind: 'api-key'; readonly provider: SetupApiKeyProvider }
+  | { readonly kind: 'open-settings-tab'; readonly tab: string }
+  | { readonly kind: 'open-project-wizard'; readonly mode?: 'create' | 'import' }
+);
+
+export interface SetupHelperRequest {
+  readonly requestId?: string;
+  readonly message: string;
+  readonly cli?: AnyCliId | 'auto' | 'builtin';
+  readonly history?: readonly SetupHelperHistoryTurn[];
+}
+
+export interface SetupHelperResult {
+  readonly ok: boolean;
+  readonly requestId: string;
+  readonly mode: 'builtin' | 'ai';
+  readonly usedCli: AnyCliId | null;
+  readonly reply: string;
+  readonly actions: readonly SetupHelperAction[];
+  readonly fallbackReason?: string | null;
+  readonly error?: string | null;
+}
+
+export interface SetupHelperChunk {
+  readonly requestId: string;
+  readonly delta: string;
+  readonly done: boolean;
+}
+
 export interface SetupDiagnoseResult {
   readonly tools: readonly SetupToolStatus[];
   /** 무료 계정 기준 최소 실행 가능(git + agy·codex·copilot 중 1개 이상 설치). */
@@ -415,7 +574,7 @@ export interface SetupDiagnoseResult {
   /** 2.15.0 (TASK-156): 6번째 AI Grok Build 준비 상태. 로그인 정보는 앱이 읽지 않으므로 설치 여부·버전만 싣는다. 구버전 응답에는 없다. */
   readonly grok?: { readonly installed: boolean; readonly version: string | null };
   /** 2.19.0 (DEC-261): Claude·Codex·Grok의 Windows 환경변수 API 키 감지 여부(boolean만 — 키 원문·길이·앞글자 절대 금지). */
-  readonly apiKeysDetected?: Readonly<Partial<Record<ApiTokenCliId, boolean>>>;
+  readonly apiKeysDetected?: Readonly<Partial<Record<ApiTokenCliId | 'gemini', boolean>>>;
 }
 
 export interface SetupProgressPayload {
@@ -492,6 +651,10 @@ export interface ProjectSummary {
   readonly lastOpenedAt: string;
   /** DEC-51: 이 프로젝트에서 사용자가 마지막으로 선택한 권한 모드(미지정 시 전역 defaultPermissionMode 적용). */
   readonly permissionMode?: ChatPermissionMode;
+  /** 3.26.0 (DEC-677): 사용자지정 권한 항목. `permissionMode`가 'custom'일 때만 판정에 쓴다. */
+  readonly customPermissionProfile?: CustomPermissionProfile | null;
+  /** 3.26.0 (DEC-677): 고비용 모델 지시서 자동 전달. 생략하면 'full-access'만 허용한다. */
+  readonly allowHighCostAutoDispatch?: boolean;
   /** 저장된 대화 ID가 있어 재개 가능한 역할 키 목록(예: ['role-0']). */
   readonly savedSessionKeys?: readonly string[];
   /** 3.1.0 (DEC-423 · Q-273:1): `_ai_hub/00_plan/ROSTER.md` 미생성 상태로 임시 Set-UP 세션 진행이 필요하면 true. */
@@ -500,9 +663,42 @@ export interface ProjectSummary {
 
 export type SessionResumeMode = 'auto' | 'fresh';
 
+export type ProjectRecord = ProjectSummary & {
+  readonly roleKeys?: readonly string[];
+  readonly kickoffEligible?: boolean;
+};
+
+export interface ProjectTransferManifest {
+  readonly format: 'aistro-project-bundle';
+  readonly schemaVersion: 1;
+  readonly appVersion: string;
+  readonly exportedAt: string;
+  readonly sourceProjectId: string;
+  readonly projectName: string;
+  readonly sourceDirPath: string;
+  readonly hasGit: boolean;
+  readonly roleCount: number;
+  readonly rolesSummary: readonly ProjectRoleSpec[];
+  readonly chatMessageCount: number;
+  readonly attachmentCount: number;
+  readonly stateSha256: string;
+}
+
+export interface ProjectTransferProgress {
+  readonly op: 'export' | 'import';
+  readonly phase: 'preparing' | 'archiving' | 'verifying' | 'extracting' | 'restoring' | 'done' | 'error';
+  readonly percent: number;
+  readonly detail: string;
+}
+
+interface ProjectTransferFileSelection {
+  readonly canceled: boolean;
+  readonly filePath: string | null;
+}
+
 // --- DEC-41 프로젝트 규칙 · 2중 삭제 계약 ---
 
-export type ProjectRuleFileName = 'START.md' | 'GEMINI.md' | 'CLAUDE.md' | 'GPT.md' | 'DEEPSEEK.md' | 'GROK.md';
+export type ProjectRuleFileName = 'START.md' | 'GEMINI.md' | 'CLAUDE.md' | 'GPT.md' | 'DEEPSEEK.md' | 'GROK.md' | 'AGENTS.md' | 'COPILOT.md';
 export type ProjectDeleteMode = 'unlist' | 'trash';
 
 // --- DEC-45 프로젝트 생성 후 동적 부서 추가 · Head 신설 제안 계약 ---
@@ -984,6 +1180,7 @@ export interface SetupSessionInterviewAxesPayload {
   readonly stackAndConstraints: boolean;
 }
 export interface SetupSessionPlanSummaryPayload {
+  readonly referenceFiles?: readonly string[];
   readonly topic: string;
   readonly goal: string;
   readonly audience: string;
@@ -991,7 +1188,26 @@ export interface SetupSessionPlanSummaryPayload {
   readonly stackAndConstraints: string;
   readonly outOfScope: string;
 }
+export type SetupInterviewDepthDto = 'quick' | 'deep';
+export interface SetupDecisionOptionPayload {
+  readonly id: string;
+  readonly label: string;
+  readonly value: string;
+  readonly recommended?: boolean;
+}
+export interface SetupDecisionNodePayload {
+  readonly id: string;
+  readonly branch: 'goal' | 'core-flow' | 'user-scenario' | 'data-state' | 'edge-failure' | 'scope-cut' | 'ux-polish';
+  readonly question: string;
+  readonly options: readonly SetupDecisionOptionPayload[];
+  readonly recommendedOptionId: string;
+}
 export interface SetupSessionInterviewPayload {
+  readonly depth?: SetupInterviewDepthDto;
+  readonly maxRounds?: number;
+  readonly currentNode?: SetupDecisionNodePayload | null;
+  readonly resolvedDecisionIds?: readonly string[];
+  readonly canFinishEarly?: boolean;
   readonly round: number;
   readonly clarityPct: number;
   readonly axes: SetupSessionInterviewAxesPayload;
@@ -1036,10 +1252,19 @@ export interface SetupModelCandidatePayload {
   readonly score: number;
   readonly recommended: boolean;
 }
+export interface SetupAttachmentInputDto {
+  readonly name: string;
+  readonly sourcePath?: string;
+  readonly bytesBase64?: string;
+  readonly mimeType?: string;
+}
+
 export type SetupSessionActionRequest =
-  | { readonly type: 'start'; readonly topic?: string }
-  | { readonly type: 'answer'; readonly text: string }
-  | { readonly type: 'revise-plan'; readonly feedback: string }
+  | { readonly type: 'start'; readonly topic?: string; readonly attachments?: readonly SetupAttachmentInputDto[] }
+  | { readonly type: 'answer'; readonly text: string; readonly attachments?: readonly SetupAttachmentInputDto[] }
+  | { readonly type: 'revise-plan'; readonly feedback: string; readonly attachments?: readonly SetupAttachmentInputDto[] }
+  | { readonly type: 'set-depth'; readonly depth: SetupInterviewDepthDto }
+  | { readonly type: 'finish-early' }
   | { readonly type: 'confirm-plan' }
   | { readonly type: 'set-org-mode'; readonly mode: SetupSessionOrgMode }
   | { readonly type: 'set-efficiency-stage'; readonly stage: SetupSessionEfficiencyStage }
@@ -1055,6 +1280,7 @@ export type ApiTokenModesConfig = Readonly<Partial<Record<ApiTokenCliId, ApiToke
 
 /** 2.20.0 (DEC-264 · Q-147:2) · 3.5.0 (DEC-312 2단계 · DEC-409): 5-AI Windows Computer Use 활성화 여부(생략 = 전부 false 꺼짐). */
 export interface ComputerUseSettings {
+  readonly skydivePolicy?: ComputerUseSkydivePolicy;
   readonly claude?: boolean;
   readonly codex?: boolean;
   readonly grok?: boolean;
@@ -1086,9 +1312,30 @@ export interface ComputerUseGrantState {
 
 /** 3.5.0 (DEC-335 · DEC-409): 상단 `"AI가 화면을 제어 중입니다"` 배너·1-AI 락·1회 허가 실시간 브로드캐스트. */
 export interface ComputerUseStatePayload {
+  readonly skydive?: ComputerUseSkydiveStatePayload;
   readonly active: boolean;
   readonly holder: ComputerUseHolder | null;
   readonly grant: ComputerUseGrantState | null;
+}
+
+export type ComputerUseSkydivePolicy = 'diff-only' | 'auto-hybrid' | 'always-live';
+
+export interface ComputerUseSkydiveStatePayload {
+  readonly policy: ComputerUseSkydivePolicy;
+  readonly mode: 'active-fast-diff' | 'awaiting-initial-confirm' | 'active-live' | 'stopped';
+  readonly liveConfirmed: boolean;
+  readonly humanOverridden: boolean;
+  readonly pendingReason?: string | null;
+}
+
+export interface ComputerUseOverlayEventPayload {
+  readonly id: string;
+  readonly action: 'click' | 'scroll' | 'type' | 'key';
+  readonly x?: number;
+  readonly y?: number;
+  readonly label: string;
+  readonly ttlMs: number;
+  readonly at: number;
 }
 
 /** 2.19.0 (Q-27:2 · DEC-95): 안전 종료 프로토콜 진행 상태 페이로드. */
@@ -1274,6 +1521,57 @@ export interface DriveBackupRecord {
   readonly files: readonly DriveBackupFileEntry[];
 }
 
+/** 3.11.0 (DEC-558): 로컬 AI 공급자 종류. */
+export type LocalAiProviderKind = 'ollama' | 'lmstudio' | 'openai-compatible';
+
+/** 3.11.0 (DEC-558): 로컬 AI 전역 설정(평문 API 키는 절대 저장하지 않는다). */
+export interface LocalAiSettings {
+  readonly enabled: boolean;
+  readonly provider: LocalAiProviderKind;
+  readonly baseUrl: string;
+  readonly model: string;
+  readonly headAllowed: boolean;
+  readonly bodyHelperEnabled: boolean;
+}
+
+/** 3.11.0 (DEC-558): 로컬 AI 서버에서 감지된 모델 메타데이터. */
+export interface LocalAiModelDto {
+  readonly id: string;
+  readonly size?: number;
+}
+
+/** 3.11.0 (DEC-558): 로컬 AI 엔드포인트 1건의 자동 감지 결과. */
+export interface LocalAiProbeResultDto {
+  readonly kind: LocalAiProviderKind;
+  readonly baseUrl: string;
+  readonly reachable: boolean;
+  readonly models: readonly LocalAiModelDto[];
+  readonly error?: string;
+}
+
+/** 3.11.0 (DEC-558): `local-ai:probe` 요청. */
+export interface LocalAiProbeRequest {
+  readonly customBaseUrl?: string;
+  readonly timeoutMs?: number;
+}
+
+/** 3.11.0 (DEC-558): `local-ai:probe` 응답. */
+export interface LocalAiProbeResponse {
+  readonly endpoints: readonly LocalAiProbeResultDto[];
+}
+
+/** 3.21.0: 실험실 디자인·전문 용어 실시간 도우미 9개 분야 팩 ID. */
+export type DesignLexiconPackId =
+  | 'ui-core'
+  | 'report-dataviz'
+  | 'game-ui'
+  | 'camera-lighting'
+  | 'diagrams-flow'
+  | 'writing-docs'
+  | 'audio-haptics'
+  | 'auth-pricing'
+  | 'threed-materials';
+
 export interface GlobalAppSettings {
   readonly theme: 'nocturne' | 'paper';
   readonly defaultStartView: StartViewMode;
@@ -1291,6 +1589,10 @@ export interface GlobalAppSettings {
   readonly safetyClassifierEnabled?: boolean;
   /** 3.3.0 (Q-290:2 · DEC-457): Claude Code 실험 Code Mode(`CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`) 활성화 토글(생략 = false 기본 OFF). */
   readonly claudeCodeMode?: boolean;
+  /** 3.21.0: 실험실 디자인·전문 용어 실시간 도우미 마스터 토글(생략 = false 기본 OFF). */
+  readonly experimentalDesignLexicon?: boolean;
+  /** 3.21.0: 실험실 디자인·전문 용어 도우미 활성 분야 팩 목록(생략 = 기본 3팩 ['ui-core', 'report-dataviz', 'game-ui']). */
+  readonly experimentalDesignLexiconPacks?: readonly DesignLexiconPackId[];
   /** DEC-50 · DEC-51: Head/Body 권한대행 및 자동 원대복귀 정책. */
   readonly headFailover?: HeadFailoverSettings;
   /** DEC-52: 비크리티컬 지시서 자동 배정 + Head 권장 모델 자동 적용 여부(기본 true). */
@@ -1309,12 +1611,16 @@ export interface GlobalAppSettings {
   readonly developerMode?: DeveloperModeSettings;
   /** 3.10.0 (DEC-541 · Q-357: 1안): 2단 하이브리드 대용량 파일 드라이브 백업 설정(생략 = 꺼짐 · 토큰은 safeStorage 별도 암호화 보관). */
   readonly driveBackup?: DriveBackupSettings;
+  /** 3.11.0 (DEC-558): 로컬 AI(Ollama · LM Studio · OpenAI 호환 서버) 설정(생략 = 꺼짐 · 평문 API 키 미저장). */
+  readonly localAi?: LocalAiSettings;
   /** 3.10.0 (DEC-544 · Q-358: 1안): 구글 딥마인드 5단계 딥리서치 자료조사 모드(생략 = false 기본 OFF · 꺼짐 상태에서도 채팅 문구 요청 시 1회 적용). */
   readonly deepResearchMode?: boolean;
   /** 3.10.0 (DEC-550): UI 표시 언어('ko' | 'en' · 생략 = 'ko' · 'en' 선택 시 한국 전용 시즌 자동 숨김). */
   readonly language?: 'ko' | 'en';
   /** 3.10.0 (DEC-553): 채팅 작성창 목록 자동 서식 채우기(`1.` → `2.`, `-` → `-` · 생략 = true 기본 ON · 설정에서 비활성화 가능). */
   readonly autoListFormat?: boolean;
+  /** TASK-538 (DEC-594): 상단 바 [📱 Android 화면] 버튼 항상 표시(생략/false = Android 신호가 감지될 때만 자동 표시). */
+  readonly showAndroidDockButton?: boolean;
   /** DEC-43 기본 경계: 피곤(15~30%), 고열(1~15%), 방전(0%). */
   readonly quotaTiredMaxPct: number;
   readonly quotaOverheatedMaxPct: number;
@@ -1333,8 +1639,425 @@ export interface GlobalAppSettings {
   readonly terminalFontSize: number;
 }
 
+/** 3.13.0 (DEC-563): 원격 기기 신뢰 등급. `readonly` 관제 전용 · `standard` 표준(치명 OTP) · `trusted` 신뢰 기기(OTP 면제). */
+export type DeviceTrustTier = 'readonly' | 'standard' | 'trusted';
+
+/** 인앱 Android 빌드 도구 진행 단계(3.13.0 · DEC-562). */
+export type AndroidBuildPhase =
+  | 'idle'
+  | 'downloading-jdk'
+  | 'extracting-jdk'
+  | 'downloading-sdk'
+  | 'installing-sdk-packages'
+  | 'installing-capacitor'
+  | 'building-web'
+  | 'syncing-capacitor'
+  | 'building-apk'
+  | 'done'
+  | 'failed'
+  | 'removing';
+
+/** 3.13.0 (DEC-562): 인앱 선택적 Android 빌드 도구 상태. 기본 설치기 용량은 0바이트 늘지 않는다. */
+export interface AndroidToolchainStatus {
+  readonly jdkInstalled: boolean;
+  readonly jdkVersion: string | null;
+  readonly jdkPath: string | null;
+  readonly sdkInstalled: boolean;
+  readonly sdkPath: string | null;
+  readonly capacitorReady: boolean;
+  readonly readyToBuild: boolean;
+  readonly estimatedDownloadMb: number;
+  readonly lastApkPath: string | null;
+  readonly lastBuiltAt: string | null;
+  readonly lastError: string | null;
+}
+
+/** 3.13.0 (DEC-562): `android-builder:progress` 이벤트 payload. */
+export interface AndroidBuildProgressPayload {
+  readonly phase: AndroidBuildPhase;
+  readonly percent: number;
+  readonly message: string;
+}
+
 /** 렌더러 → 메인, 응답이 있는 호출(ipcRenderer.invoke). */
+export interface RemoteHostDeviceSummary {
+  readonly deviceId: string;
+  readonly deviceName: string;
+  readonly platform: string;
+  readonly pairedAt: number;
+  readonly trustTier: DeviceTrustTier;
+}
+
+export interface RemoteHostConfigUpdate {
+  enabled?: boolean;
+  tunnelMode?: 'lan' | 'quick' | 'named';
+  namedTunnelDomain?: string;
+  namedTunnelToken?: string;
+  githubToken?: string;
+  gistId?: string;
+}
+
+export interface RemoteHostPrerequisitesPayload {
+  readonly tailscaleDetected?: boolean;
+  readonly tailscaleUrl?: string | null;
+  readonly ghCliLoggedIn?: boolean;
+  readonly totpEnrolled: boolean;
+  readonly encryptionAvailable: boolean;
+  readonly cloudflaredInstalled: boolean;
+  readonly cloudflaredVersion: string | null;
+  readonly hasGithubToken: boolean;
+  readonly namedTunnelDomainSet: boolean;
+  readonly hasNamedTunnelToken: boolean;
+  readonly readyForMode: {
+    readonly lan: boolean;
+    readonly quick: boolean;
+    readonly named: boolean;
+  };
+  readonly missingByMode: {
+    readonly lan: readonly string[];
+    readonly quick: readonly string[];
+    readonly named: readonly string[];
+  };
+}
+
+export interface RemoteHostStatusPayload {
+  readonly tailscaleUrl?: string | null;
+  readonly enabled: boolean;
+  readonly running: boolean;
+  readonly tunnelMode: 'lan' | 'quick' | 'named';
+  readonly lanUrl: string | null;
+  readonly namedTunnelDomain: string | null;
+  readonly quickTunnelUrl: string | null;
+  readonly gistId: string | null;
+  readonly gistLastSyncAt: string | null;
+  readonly connectedDevices: number;
+  readonly devices: readonly RemoteHostDeviceSummary[];
+  readonly lastError: string | null;
+  readonly hasNamedTunnelToken: boolean;
+  readonly hasGithubToken: boolean;
+  readonly encryptionAvailable: boolean;
+  readonly prerequisites?: RemoteHostPrerequisitesPayload;
+}
+
+export type PluginScope = 'global' | 'project';
+
+export interface ManagedPluginDto {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string;
+  readonly version: string;
+  readonly scope: PluginScope;
+  readonly origin: 'downloaded' | 'imported';
+  readonly sourceKind: 'github' | 'local' | 'pc-import';
+  readonly targetClis: readonly ('all' | 'agy' | 'claude' | 'codex' | 'copilot' | 'grok' | 'deepseek')[];
+  readonly enabled: boolean;
+  readonly installedAt: string;
+  readonly updatedAt: string;
+  readonly entryKind: 'plugin' | 'skill' | 'bundle';
+  readonly fileCount: number;
+  readonly totalBytes: number;
+  readonly manifestSha256: string;
+}
+
+export interface DiscoveredPcPluginDto {
+  readonly candidateId: string;
+  readonly name: string;
+  readonly description: string;
+  readonly sourceCli: 'agy' | 'claude' | 'codex' | 'copilot' | 'agents';
+  readonly entryKind: 'plugin' | 'skill' | 'bundle';
+  readonly alreadyImported: boolean;
+  readonly fileCount: number;
+  readonly totalBytes: number;
+}
+
+export type AndroidConnectedDeviceKind = 'emulator' | 'usb-device';
+
+export interface AndroidConnectedDeviceDto {
+  readonly serial: string;
+  readonly state: string;
+  readonly kind: AndroidConnectedDeviceKind;
+  readonly model?: string;
+  readonly product?: string;
+  readonly device?: string;
+}
+
+export interface AndroidEmulatorStatusDto {
+  readonly sdkPath: string | null;
+  readonly adbPath: string | null;
+  readonly emulatorPath: string | null;
+  readonly avdManagerPath: string | null;
+  readonly emulatorInstalled: boolean;
+  readonly avds: readonly string[];
+  readonly devices: readonly AndroidConnectedDeviceDto[];
+  readonly usbDebuggingGuide: readonly string[];
+}
+
+export interface ScrcpyServerStatusDto {
+  readonly installed: boolean;
+  readonly version: string;
+  readonly serverPath: string | null;
+  readonly fileSizeBytes: number;
+}
+
+export type ScrcpyMirrorControlInputDto =
+  | {
+      readonly type: 'touch';
+      readonly action: 'down' | 'move' | 'up';
+      readonly x: number;
+      readonly y: number;
+      readonly width: number;
+      readonly height: number;
+    }
+  | {
+      readonly type: 'scroll';
+      readonly x: number;
+      readonly y: number;
+      readonly width: number;
+      readonly height: number;
+      readonly hScroll: number;
+      readonly vScroll: number;
+    }
+  | {
+      readonly type: 'keycode';
+      readonly action: 'down' | 'up';
+      readonly keycode: number;
+      readonly metaState?: number;
+    }
+  | {
+      readonly type: 'text';
+      readonly text: string;
+    }
+  | {
+      readonly type: 'rotate';
+    };
+
+export interface RemoteClientSavedSessionDto {
+  readonly hostId: string;
+  readonly hostName: string;
+  readonly deviceId: string;
+  readonly deviceSecret: string;
+  readonly accessToken: string;
+  readonly refreshToken: string;
+  readonly lanUrl?: string;
+  readonly tailscaleUrl?: string;
+  readonly namedTunnelUrl?: string;
+  readonly gistId?: string;
+  readonly gistEncKeyBase64?: string;
+  readonly trustTier?: DeviceTrustTier;
+  readonly savedAt: number;
+}
+
+export type RemoteEmulatorInputDto = ScrcpyMirrorControlInputDto;
+
+export interface RemoteEmulatorFrameDto {
+  readonly serial: string;
+  readonly format: 'h264' | 'jpeg' | 'png';
+  readonly isConfig?: boolean;
+  readonly isKeyFrame?: boolean;
+  readonly width: number;
+  readonly height: number;
+  readonly dataBase64: string;
+  readonly at: number;
+}
+
+export interface ScrcpyMirrorFrameEventDto {
+  readonly serial: string;
+  readonly kind: 'config' | 'keyframe' | 'delta' | 'png-fallback';
+  readonly ptsUs: number;
+  readonly width: number;
+  readonly height: number;
+  readonly dataBase64: string;
+}
+
+export interface ApkInspectResultDto {
+  readonly apkPath: string;
+  readonly fileName: string;
+  readonly fileSizeBytes: number;
+  readonly sha256: string;
+  readonly entryCount: number;
+  readonly hasManifest: boolean;
+  readonly hasDex: boolean;
+  readonly hasCapacitorWeb: boolean;
+  readonly packageName: string | null;
+  readonly versionName: string | null;
+  readonly versionCode: string | null;
+  readonly appLabel: string | null;
+  readonly minSdkVersion: string | null;
+  readonly targetSdkVersion: string | null;
+  readonly aapt2Used: boolean;
+}
+
+export const REMOTE_QUEUED_MAX_TEXT = 100_000;
+export const REMOTE_QUEUED_MAX_ITEMS = 100;
+
+export interface RemoteQueuedChatItem {
+  readonly id: string;
+  readonly text: string;
+  readonly createdAt: string;
+  readonly attachmentCount?: number;
+}
+
+interface RemoteQueuedChatSnapshot {
+  readonly projectId: string;
+  readonly roleKey: string;
+  readonly items: readonly RemoteQueuedChatItem[];
+}
+
+interface RemoteQueuedChatCommand {
+  readonly projectId: string;
+  readonly roleKey: string;
+  readonly action: 'add' | 'edit' | 'remove' | 'send-now' | 'force-send';
+  readonly itemId?: string;
+  readonly text?: string;
+  /** 3.22.0: `add` · `force-send`에 붙이는 호스트 저장 첨부(`chat:stage-image` 경로). */
+  readonly attachments?: readonly ChatPathAttachment[];
+}
+
+/** 3.25.0: 호스트가 클라이언트 PC에 요청할 수 있는 동작. */
+export type PeerAgentActionKind =
+  | 'peer:status'
+  | 'peer:adb-devices'
+  | 'peer:list-staging'
+  | 'peer:adb-install-apk'
+  | 'peer:adb-launch-app'
+  | 'peer:transfer-file'
+  | 'peer:exec-shell';
+
+/** 3.25.0: 클라이언트 PC가 스스로 정하는 원격 허용 단계(기본 `off`). */
+export type PeerAgentAllowLevel = 'off' | 'detect-only' | 'device-patch' | 'full-with-approval' | 'full-auto';
+
+export interface PeerAdbDeviceDto {
+  readonly serial: string;
+  readonly state: string;
+  readonly model?: string;
+  readonly device?: string;
+  readonly transportId?: string;
+}
+
+export interface PeerAgentSummaryDto {
+  readonly deviceId: string;
+  readonly hostname: string;
+  readonly platform: string;
+  readonly appVersion: string;
+  readonly allowLevel: PeerAgentAllowLevel;
+  readonly adbAvailable: boolean;
+  readonly adbDevices: readonly PeerAdbDeviceDto[];
+  readonly lastSeenAt: number;
+}
+
 export interface IpcInvokeMap extends IpcV2ChatInvokeMap {
+  'peer-agent:list': { request: Record<string, never>; response: { readonly peers: readonly PeerAgentSummaryDto[] } };
+  'peer-agent:dispatch': {
+    request: {
+      readonly deviceId: string;
+      readonly projectId: string;
+      readonly action: PeerAgentActionKind;
+      readonly payload?: Readonly<Record<string, unknown>>;
+      /** `peer:adb-install-apk`에서 지정하면 호스트 최신 APK 티켓을 payload에 넣는다. */
+      readonly apkTarget?: 'mobile' | 'tablet';
+      readonly approved?: boolean;
+      readonly timeoutMs?: number;
+    };
+    response: {
+      readonly ok: boolean;
+      readonly decision?: 'allow' | 'require-approval' | 'deny';
+      readonly riskTier?: 'R0' | 'R1' | 'R2' | 'R3';
+      readonly result?: unknown;
+      readonly error?: string;
+    };
+  };
+  'peer-agent:local-status': {
+    request: Record<string, never>;
+    response: {
+      readonly hostname: string;
+      readonly platform: string;
+      readonly appVersion: string;
+      readonly allowLevel: PeerAgentAllowLevel;
+      readonly adbAvailable: boolean;
+      readonly adbDevices: readonly PeerAdbDeviceDto[];
+    };
+  };
+  'peer-agent:local-config': {
+    request: { readonly allowLevel: PeerAgentAllowLevel };
+    response: { readonly ok: boolean; readonly allowLevel: PeerAgentAllowLevel; readonly error?: string };
+  };
+  'peer-agent:local-exec': {
+    request: {
+      readonly requestId: string;
+      readonly action: PeerAgentActionKind;
+      readonly payload?: Readonly<Record<string, unknown>>;
+      readonly approved?: boolean;
+    };
+    response: { readonly ok: boolean; readonly data?: unknown; readonly error?: string };
+  };
+  'remote-client:install-windows-update': {
+    request: { readonly url: string; readonly sha256: string; readonly filename: string; readonly version: string };
+    response: { readonly ok: boolean; readonly filePath?: string; readonly launched?: boolean; readonly error?: string };
+  };
+  'chat:queued-sync': {
+    request: RemoteQueuedChatSnapshot;
+    response: { readonly ok: true; readonly count: number };
+  };
+  'chat:queued-list': {
+    request: { readonly projectId: string; readonly roleKey?: string };
+    response: { readonly projectId: string; readonly byRole: Readonly<Record<string, readonly RemoteQueuedChatItem[]>> };
+  };
+  'chat:queued-mutate': {
+    request: RemoteQueuedChatCommand;
+    response: { readonly ok: boolean; readonly error?: string };
+  };
+  'remote-host:status': { request: {}; response: RemoteHostStatusPayload };
+  'remote-host:install-cloudflared': {
+    request: {};
+    response: { readonly ok: boolean; readonly installed: boolean; readonly version: string | null; readonly binaryPath: string | null; readonly reason?: string };
+  };
+  'remote-client:session-load': { request: Record<string, never>; response: { readonly available: boolean; readonly session: RemoteClientSavedSessionDto | null } };
+  'remote-client:session-save': { request: { readonly session: RemoteClientSavedSessionDto }; response: { readonly ok: boolean; readonly reason?: string } };
+  'remote-client:session-clear': { request: Record<string, never>; response: { readonly ok: boolean } };
+  'remote-host:commander-lease': {
+    request: { readonly action: 'get' | 'acquire' | 'release' | 'host-reclaim'; readonly ttlMs?: number };
+    response: { readonly ok: boolean; readonly mode: 'shared' | 'exclusive'; readonly holderDeviceId: string | null; readonly holderLabel: string | null; readonly expiresAt: number | null; readonly reason?: string };
+  };
+  'remote-host:emulator-mirror': {
+    request: { readonly action: 'status' | 'start' | 'stop' | 'input'; readonly serial?: string; readonly maxFps?: number; readonly input?: RemoteEmulatorInputDto };
+    response: { readonly ok: boolean; readonly running: boolean; readonly serial: string | null; readonly mode: 'scrcpy' | 'screencap' | 'idle'; readonly reason?: string };
+  };
+  'remote-host:auto-setup-quick-gist': {
+    request: { readonly installCloudflared?: boolean };
+    response: { readonly ok: boolean; readonly cloudflaredInstalled: boolean; readonly hasGithubToken: boolean; readonly gistId: string | null; readonly tailscaleUrl: string | null; readonly status: RemoteHostStatusPayload; readonly reason?: string };
+  };
+  'remote-host:config-update': { request: RemoteHostConfigUpdate; response: { ok: boolean; status: RemoteHostStatusPayload; error?: string } };
+  'remote-host:pair-begin': { request: {}; response: { ok: boolean; pairSessionId?: string; pairingCode?: string; expiresAt?: string; qrPayloadJson?: string; error?: string } };
+  'remote-host:devices-list': { request: {}; response: { devices: readonly RemoteHostDeviceSummary[] } };
+  'remote-host:device-revoke': { request: { deviceId: string }; response: { ok: boolean; error?: string } };
+  'remote-host:device-trust-set': { request: { deviceId: string; trustTier: DeviceTrustTier }; response: { ok: boolean; error?: string } };
+  'remote-host:usb-pair': {
+    request: { readonly serial?: string; readonly packageId?: 'studio.aistro.mobile' | 'com.aistro.tablet' };
+    response: { readonly ok: boolean; readonly serial?: string; readonly packageId?: string; readonly port?: number; readonly error?: string };
+  };
+  'android-builder:status': { request: {}; response: AndroidToolchainStatus };
+  'android-builder:install-toolchain': { request: {}; response: { ok: boolean; status: AndroidToolchainStatus; error?: string } };
+  'android-builder:remove-toolchain': { request: {}; response: { ok: boolean; status: AndroidToolchainStatus; error?: string } };
+  'android-builder:build-apk': { request: {}; response: { ok: boolean; apkPath?: string; sha256?: string; sizeBytes?: number; error?: string } };
+  'android-emulator:scrcpy-status': { request: Record<string, never>; response: { readonly status: ScrcpyServerStatusDto } };
+  'android-emulator:scrcpy-install': { request: Record<string, never>; response: { readonly ok: boolean; readonly status: ScrcpyServerStatusDto; readonly error?: string } };
+  'android-emulator:scrcpy-start': { request: { readonly serial: string; readonly maxSize?: number; readonly maxFps?: number; readonly bitRate?: number }; response: { readonly ok: boolean; readonly mode?: 'scrcpy' | 'screencap-fallback'; readonly width?: number; readonly height?: number; readonly error?: string } };
+  'android-emulator:scrcpy-stop': { request: { readonly serial?: string }; response: { readonly ok: boolean } };
+  'android-emulator:scrcpy-input': { request: { readonly serial: string; readonly input: ScrcpyMirrorControlInputDto }; response: { readonly ok: boolean; readonly error?: string } };
+  'android-emulator:apk-inspect': { request: { readonly apkPath: string }; response: { readonly ok: boolean; readonly info?: ApkInspectResultDto; readonly error?: string } };
+  'android-emulator:status': { request: Record<string, never>; response: { readonly status: AndroidEmulatorStatusDto } };
+  'android-emulator:install': { request: { readonly avdName?: string }; response: { readonly ok: boolean; readonly status: AndroidEmulatorStatusDto; readonly avdName?: string; readonly error?: string } };
+  'android-emulator:start': { request: { readonly avdName?: string }; response: { readonly ok: boolean; readonly pid?: number; readonly avdName?: string; readonly error?: string } };
+  'android-emulator:stop': { request: { readonly serial: string }; response: { readonly ok: boolean; readonly error?: string } };
+  'android-emulator:install-apk': { request: { readonly serial: string; readonly apkPath: string; readonly launchPackage?: string }; response: { readonly ok: boolean; readonly output?: string; readonly launched?: boolean; readonly error?: string } };
+  'plugins:list': { request: { scope?: PluginScope; projectId?: string }; response: { plugins: readonly ManagedPluginDto[] } };
+  'plugins:scan-pc': { request: {}; response: { candidates: readonly DiscoveredPcPluginDto[] } };
+  'plugins:import-pc': { request: { candidateIds: readonly string[]; scope: PluginScope; projectId?: string }; response: { ok: boolean; imported: readonly ManagedPluginDto[]; skipped: number; error?: string } };
+  'plugins:install': { request: { source: string; scope: PluginScope; projectId?: string; name?: string }; response: { ok: boolean; plugin?: ManagedPluginDto; error?: string } };
+  'plugins:toggle': { request: { pluginId: string; scope: PluginScope; projectId?: string; enabled: boolean }; response: { ok: boolean; plugin?: ManagedPluginDto; error?: string } };
+  'plugins:move-scope': { request: { pluginId: string; fromScope: PluginScope; toScope: PluginScope; projectId: string }; response: { ok: boolean; plugin?: ManagedPluginDto; error?: string } };
+  'plugins:remove': { request: { pluginId: string; scope: PluginScope; projectId?: string }; response: { ok: boolean; error?: string } };
+
   'session:create': {
     readonly request: {
       readonly cli: CliId;
@@ -1398,13 +2121,30 @@ export interface IpcInvokeMap extends IpcV2ChatInvokeMap {
     readonly request: { readonly projectId: string };
     readonly response: WorkTreeResponse;
   };
+  'setup:api-key-set': { readonly request: { readonly provider: SetupApiKeyProvider; readonly value: string }; readonly response: SetupApiKeyResult };
+  'setup:api-key-clear': { readonly request: { readonly provider: SetupApiKeyProvider }; readonly response: SetupApiKeyResult };
+  'setup:helper-send': { readonly request: SetupHelperRequest; readonly response: SetupHelperResult };
+  'setup:helper-abort': { readonly request: Record<string, never>; readonly response: { readonly aborted: boolean } };
   'setup:diagnose': { readonly request: Record<string, never>; readonly response: SetupDiagnoseResult };
   'setup:install-cli': {
     readonly request: { readonly tool: SetupToolId };
-    readonly response: { readonly ok: boolean; readonly version: string | null; readonly message: string };
+    readonly response: {
+      readonly ok: boolean;
+      readonly version: string | null;
+      readonly message: string;
+      /** 3.26.0: 실패 원인 코드 · 먼저 설치할 도구 · 공식 수동 설치 주소. */
+      readonly reason?: string;
+      readonly prerequisite?: SetupToolId;
+      readonly manualUrl?: string;
+    };
+  };
+  /** 3.26.0 (TASK-715): 진행 중인 설치 중단(로컬 전용). `tool`을 주면 그 도구를 설치 중일 때만 중단한다. */
+  'setup:cancel-install': {
+    readonly request: { readonly tool?: SetupToolId };
+    readonly response: { readonly ok: boolean; readonly cancelled: boolean };
   };
   'setup:login-cli': {
-    readonly request: { readonly tool: 'claude' | 'codex' | 'agy' | 'copilot' };
+    readonly request: { readonly tool: 'claude' | 'codex' | 'agy' | 'copilot' | 'grok' };
     readonly response: { readonly started: boolean; readonly message: string };
   };
   'project:list': { readonly request: Record<string, never>; readonly response: { readonly projects: readonly ProjectSummary[] } };
@@ -1428,7 +2168,7 @@ export interface IpcInvokeMap extends IpcV2ChatInvokeMap {
     readonly request: { readonly dirPath: string };
     readonly response: { readonly ok: boolean; readonly project: ProjectSummary | null; readonly error: string | null };
   };
-  /** DEC-41: 프로젝트 공통 규칙 및 루트 지침 4종 읽기. */
+  /** DEC-41: 프로젝트 공통 규칙 및 루트 지침 8종 읽기. */
   'project:rules-read': {
     readonly request: { readonly projectId: string };
     readonly response: {
@@ -1495,7 +2235,13 @@ export interface IpcInvokeMap extends IpcV2ChatInvokeMap {
   };
   /** 3.6.0 (DEC-495 · Q-320:1): 프로젝트 단위 권한 모드 영속 저장 + 해당 프로젝트 실행 중 전 세션(Head+Body) 일괄 적용(사용자 클릭 전용). */
   'project:set-permission-mode': {
-    readonly request: { readonly projectId: string; readonly mode: ChatPermissionMode };
+    readonly request: {
+      readonly projectId: string;
+      readonly mode: ChatPermissionMode;
+      /** 3.26.0 (DEC-677): 생략하면 저장된 값을 유지하고, null이면 지운다. */
+      readonly customPermissionProfile?: CustomPermissionProfile | null;
+      readonly allowHighCostAutoDispatch?: boolean;
+    };
     readonly response: {
       readonly ok: boolean;
       readonly project: ProjectSummary | null;
@@ -1505,6 +2251,23 @@ export interface IpcInvokeMap extends IpcV2ChatInvokeMap {
     };
   };
   /** DEC-41: 2중 삭제(목록 제거 또는 Windows 휴지통 이동). confirmName이 프로젝트명과 정확히 일치해야 실행. */
+  'project:export-pick-dest': { readonly request: { readonly projectId: string }; readonly response: ProjectTransferFileSelection };
+  'project:import-pick-file': { readonly request: Record<string, never>; readonly response: ProjectTransferFileSelection };
+  'project:export': {
+    readonly request: { readonly projectId: string; readonly destPath: string; readonly unlistAfterExport: boolean };
+    readonly response: { readonly ok: boolean; readonly filePath?: string; readonly sizeBytes?: number; readonly unlisted?: boolean;
+      readonly manifest?: ProjectTransferManifest; readonly error?: string };
+  };
+  'project:import-inspect': {
+    readonly request: { readonly archivePath: string };
+    readonly response: { readonly ok: boolean; readonly manifest?: ProjectTransferManifest; readonly archiveSizeBytes?: number;
+      readonly entryCount?: number; readonly suggestedName?: string; readonly nameConflict?: boolean; readonly error?: string };
+  };
+  'project:import': {
+    readonly request: { readonly archivePath: string; readonly destParentDir: string; readonly folderName?: string; readonly projectName?: string };
+    readonly response: { readonly ok: boolean; readonly project?: ProjectRecord; readonly restoredChatFiles?: number;
+      readonly restoredAttachments?: number; readonly error?: string };
+  };
   'project:delete': {
     readonly request: { readonly projectId: string; readonly mode: ProjectDeleteMode; readonly confirmName: string };
     readonly response: { readonly ok: boolean; readonly error: string | null };
@@ -1623,6 +2386,8 @@ export interface IpcInvokeMap extends IpcV2ChatInvokeMap {
       readonly state: SetupSessionStatePayload | null;
       readonly greeting?: string;
       readonly project?: ProjectSummary | null;
+      /** 3.26.0: 사용자 파일이 이미 있어 덮어쓰지 않은 루트 지침 파일 이름. */
+      readonly skippedRootFiles?: readonly string[];
     };
   };
   /** 3.3.0 (DEC-424 · DEC-457): 외부 MCP 도구함 현재 상태 및 OS 환경변수 감지 boolean 조회. */
@@ -1705,6 +2470,18 @@ export interface IpcInvokeMap extends IpcV2ChatInvokeMap {
     readonly response: {
       readonly commands: readonly ProtocolSlashCommand[];
       readonly compactSupported: boolean;
+    };
+  };
+  /** 3.16.0: Skydive 라이브 확인, 차분 모드 전환, 사용자 개입 후 재개. */
+  'computer-use:skydive-confirm': {
+    readonly request: {
+      readonly decision: 'confirm-live' | 'fallback-diff' | 'resume-after-override';
+      readonly source?: 'user-click' | 'remote-totp';
+    };
+    readonly response: {
+      readonly ok: boolean;
+      readonly state: ComputerUseStatePayload;
+      readonly reason?: string;
     };
   };
   /** 3.5.0 (DEC-409 ③): Computer Use 작업 단위 1회 허가 승인/회수(사용자 클릭 전용). */
@@ -1816,6 +2593,11 @@ export interface IpcInvokeMap extends IpcV2ChatInvokeMap {
     readonly request: Record<string, never>;
     readonly response: { readonly ok: boolean };
   };
+  /** 3.11.0 (DEC-558): 로컬 AI 서버(Ollama · LM Studio · 커스텀 루프백/사설 IP) 가용 상태·모델 목록 탐지(읽기 전용). */
+  'local-ai:probe': {
+    readonly request: LocalAiProbeRequest;
+    readonly response: LocalAiProbeResponse;
+  };
 }
 
 /** 렌더러 → 메인, 응답 없는 전송(ipcRenderer.send). */
@@ -1829,8 +2611,37 @@ export interface IpcSendMap extends IpcV2ChatSendMap {
   'chain:estop': { readonly active: boolean };
 }
 
+export interface HeadPushNotifyPayload {
+  readonly id: string;
+  readonly category: 'confirm' | 'milestone' | 'taskDone' | 'error' | 'headDirect' | 'updates';
+  readonly title: string;
+  readonly body: string;
+  readonly projectId?: string;
+  readonly at: string;
+}
+
+export interface ChatApprovalExpiredPayload {
+  readonly sessionId: string;
+  readonly approvalId: string;
+  readonly projectId?: string;
+  readonly at: string;
+}
+
 /** 메인 → 렌더러 푸시(webContents.send). */
 export interface IpcEventMap extends IpcV2ChatEventMap {
+  /** 3.26.0 (DEC-678): Head가 `PUSH-NOTIFY` 마커 또는 선택 카드로 보내는 알림. 비밀값은 메인이 가린 뒤 보낸다. */
+  'push:head-notify': HeadPushNotifyPayload;
+  /** 3.26.0: 응답 전에 만료돼 닫힌 승인 카드. */
+  'chat:approval-expired': ChatApprovalExpiredPayload;
+  /** 3.25.0: 호스트에 연결된 클라이언트 PC 목록 변경 푸시(앱 화면 전용). */
+  'peer-agent:changed': { readonly peers: readonly PeerAgentSummaryDto[] };
+  'project:transfer-progress': ProjectTransferProgress;
+  'chat:queued-updated': RemoteQueuedChatSnapshot;
+  'chat:queued-command': RemoteQueuedChatCommand;
+  'remote-host:changed': RemoteHostStatusPayload;
+  'remote-host:emulator-frame': RemoteEmulatorFrameDto;
+  /** 3.13.0 (DEC-562): 인앱 Android 빌드 도구 설치·빌드 진행률. */
+  'android-builder:progress': AndroidBuildProgressPayload;
   'session:output': { readonly sessionId: string; readonly chunk: Uint8Array; readonly seq: number };
   'session:state': { readonly sessionId: string; readonly state: SessionState };
   'model:switch-state': ModelSwitchStatePayload;
@@ -1839,6 +2650,7 @@ export interface IpcEventMap extends IpcV2ChatEventMap {
   'gate:opened': GateOpenedPayload;
   'chain:estop-state': { readonly active: boolean };
   'setup:progress': SetupProgressPayload;
+  'setup:helper-chunk': SetupHelperChunk;
   'quota:state': { readonly snapshots: Readonly<Record<SubscriptionCliId, CliQuotaPayload>>; readonly updatedAt: string; /** 2.10.0 (TASK-138) */ readonly deepseek?: DeepSeekQuotaPayload; /** 2.15.0 (TASK-156) */ readonly grok?: GrokQuotaPayload };
   /** DEC-45: `_ai_hub/00_plan/ROLE_PROPOSALS.json` 변경 시 보류 중인 부서 신설 제안 목록 푸시. */
   'project:role-proposals': { readonly projectId: string; readonly proposals: readonly RoleProposalPayload[] };
@@ -1863,10 +2675,12 @@ export interface IpcEventMap extends IpcV2ChatEventMap {
   'app:update-changed': AppUpdateStatePayload;
   /** 3.1.0 (DEC-423 · DEC-443): 임시 Set-UP 4단계 상태 변경 실시간 푸시. */
   'setup-session:changed': SetupSessionStatePayload;
+  'android-emulator:scrcpy-frame': ScrcpyMirrorFrameEventDto;
   /** 3.3.0 (DEC-459): Body 초경량 막힘 핑(`<!-- BLOCKED: ... -->`) Head 인박스·사이드바 실시간 푸시. */
   'chat:blocker-ping-changed': BlockerPingStatePayload;
   /** 3.5.0 (DEC-335 · DEC-409): Computer Use 활성 1-AI 락·1회 허가·상단 제어 배너 실시간 푸시. */
   'computer-use:state': ComputerUseStatePayload;
+  'computer-use:overlay': ComputerUseOverlayEventPayload;
 }
 
 export type IpcInvokeChannel = keyof IpcInvokeMap;

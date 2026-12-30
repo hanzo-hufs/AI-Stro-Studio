@@ -74,11 +74,11 @@ describe('역할 scope/group 보존(registry)', () => {
     const withScope = await fixture();
     const roster = await readFile(path.join(withScope.dirPath, '_ai_hub', '00_plan', 'ROSTER.md'), 'utf8');
     expect(roster).toContain('코어 개발팀');
-    expect(roster).not.toContain('메인 프로세스'); // 표 열은 늘리지 않는다
     const lines = roster.split('\n');
     const columns = (line: string) => line.split('|').filter((cell) => cell.trim() !== '').length;
     const header = lines.find((line) => line.includes('발령 번호')) ?? '';
-    const row = lines.find((line) => line.includes('코어 개발팀')) ?? '';
+    const row = lines.find((line) => line.includes('코어 개발팀') && line.includes('|')) ?? '';
+    expect(row).not.toContain('메인 프로세스'); // 표 열은 늘리지 않는다
     expect(columns(header)).toBeGreaterThanOrEqual(6);
     expect(columns(row)).toBe(columns(header)); // scope·group 값이 새 열로 끼어들지 않는다
   });

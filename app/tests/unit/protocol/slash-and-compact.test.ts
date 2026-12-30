@@ -547,7 +547,7 @@ describe('driver-factory: Computer Use 5-AI', () => {
       sessionId: 's1', role: 'Body', cwd: 'C:\\repo', selection: null, permissionMode: 'ask', resume: null,
     });
     expect(spec.args).toEqual([
-      'app-server', '-c', 'features.computer_use=false',
+      'app-server', '-c', 'features.computer_use=false', '-c', 'features.plugins=false',
       '-c', 'mcp_servers."ai_stro_desktop".command="C:\\\\node.exe"',
       '-c', 'mcp_servers."ai_stro_desktop".args=["mcp.js"]',
     ]);

@@ -9,6 +9,7 @@ import type { PreviewSource } from '../../../../contracts/preview-viewer';
 import { buildLibrary, shortenFolder } from '../../logic/library';
 import type { DispatchRole } from '../../logic/dispatch';
 import type { AiKey } from '../../logic/wizard';
+import { collectPreviewFormatOptions, filterPreviewsByFormat, resolveActivePreviewFormat, type PreviewFormatFilterValue } from '../../logic/preview-filter';
 import { previewKindLabel, sourceKind } from '../../preview/registry';
 
 interface Props {
@@ -21,17 +22,29 @@ interface Props {
   readonly now?: number;
   readonly utcOffsetMinutes?: number;
   readonly initialDept?: string | null;
+  readonly initialFormat?: PreviewFormatFilterValue;
 }
 
-export function LibraryList({ entries, newPreviewPaths, roles, taskAi, onOpen, now, utcOffsetMinutes, initialDept = null }: Props) {
+/** 화면 밖 카드는 배치·그리기를 건너뛴다. JSX `style=` 없이 DOM으로 넣고(DEC-33), 초점 테두리가 잘리지 않게 여유를 둔다. */
+function skipOffscreen(el: HTMLLIElement | null): void {
+  el?.style.setProperty('content-visibility', 'auto');
+  el?.style.setProperty('contain-intrinsic-size', 'auto 48px');
+  el?.style.setProperty('overflow-clip-margin', '4px');
+}
+
+export function LibraryList({ entries, newPreviewPaths, roles, taskAi, onOpen, now, utcOffsetMinutes, initialDept = null, initialFormat = 'all' }: Props) {
   const [dept, setDept] = useState<string | null>(initialDept);
+  const [format, setFormat] = useState<PreviewFormatFilterValue>(initialFormat);
+  const formatOptions = useMemo(() => collectPreviewFormatOptions(entries), [entries]);
+  const activeFormat = resolveActivePreviewFormat(entries, format);
+  const filteredEntries = useMemo(() => filterPreviewsByFormat(entries, activeFormat), [entries, activeFormat]);
   const view = useMemo(
-    () => buildLibrary(entries, { now: now ?? Date.now(), utcOffsetMinutes: utcOffsetMinutes ?? -new Date().getTimezoneOffset(), roles, taskAi, newPaths: newPreviewPaths }, dept),
-    [entries, now, utcOffsetMinutes, roles, taskAi, newPreviewPaths, dept],
+    () => buildLibrary(filteredEntries, { now: now ?? Date.now(), utcOffsetMinutes: utcOffsetMinutes ?? -new Date().getTimezoneOffset(), roles, taskAi, newPaths: newPreviewPaths }, dept),
+    [filteredEntries, now, utcOffsetMinutes, roles, taskAi, newPreviewPaths, dept],
   );
   const activeDept = dept !== null && view.departments.some((d) => d.key === dept) ? dept : '';
 
-  if (view.total === 0) {
+  if (entries.length === 0) {
     return (
       <div className="library-list" aria-label="산출물 목록">
         <div className="slot muted">아직 산출물이 없습니다. 작업이 끝나 산출물이 생기면 여기에 날짜·부서별로 모입니다.</div>
@@ -53,7 +66,19 @@ export function LibraryList({ entries, newPreviewPaths, roles, taskAi, onOpen, n
             </option>
           ))}
         </select>
+        <label htmlFor="library-format-filter" className="small secondary">
+          서식
+        </label>
+        <select id="library-format-filter" className="select" aria-label="파일 서식 필터" value={activeFormat} onChange={(e) => setFormat(e.target.value as PreviewFormatFilterValue)}>
+          <option value="all">전체 ({entries.length})</option>
+          {formatOptions.map((o) => (
+            <option key={o.kind} value={o.kind}>
+              {o.label} ({o.count})
+            </option>
+          ))}
+        </select>
       </div>
+      {view.total === 0 && <div className="slot muted">선택한 조건에 맞는 산출물이 없습니다.</div>}
       <div className="library-scroll">
         {view.days.map((day) => (
           <section key={day.key} className="library-day-group" aria-label={day.label}>
@@ -65,7 +90,7 @@ export function LibraryList({ entries, newPreviewPaths, roles, taskAi, onOpen, n
                 </h4>
                 <ul className="library-items">
                   {group.items.map((item) => (
-                    <li key={item.id}>
+                    <li key={item.id} ref={skipOffscreen}>
                       <button type="button" className="library-item" title={item.fullPath} onClick={() => onOpen(item.source)}>
                         <span className="library-item-main">
                           <strong className="library-name">{item.fileName}</strong>

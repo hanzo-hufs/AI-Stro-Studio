@@ -341,7 +341,8 @@ describe('REQ-3: FullAccessConfirmModal 2단계 동의 · 상단 경고 배지(�
         onDowngradeToProactive: noop,
       }),
     );
-    expect(awayOffHtml).toContain('value="full-access"');
+    expect(awayOffHtml).toContain('permission-mode-dropdown');
+    expect(awayOffHtml).toContain('aria-label="권한 모드: 전체 권한 (위험)"');
     expect(awayOffHtml).toContain('전체 권한 (위험)');
     expect(awayOffHtml).toContain('v17-fa-badge--danger');
     expect(awayOffHtml).toContain('⚠ 전체 권한');
@@ -414,7 +415,7 @@ describe('REQ-3: FullAccessConfirmModal 2단계 동의 · 상단 경고 배지(�
         onOpenMedia: noop,
       }),
     );
-    const topbarEnd = stageHtml.indexOf('<div class="stream">');
+    const topbarEnd = stageHtml.indexOf('<div class="stream"');
     const stageTopbarHtml = topbarEnd > 0 ? stageHtml.slice(0, topbarEnd) : stageHtml;
     expect(stageTopbarHtml).not.toContain('<select');
     expect(stageHtml).not.toContain('id="perm-role-0"');

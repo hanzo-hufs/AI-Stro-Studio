@@ -155,7 +155,7 @@ describe('TASK-303 P0-6 — v5 1~5단계 슬라이더', () => {
       makeState({ step: 2, phase: 'org-design' }, {}, { roles: ROLES, noticeAcknowledged: true }),
     );
     expect((html.match(/btn-accent/g) ?? []).length).toBe(1);
-    expect(html).toContain('잠금 자동 셋업 시작');
+    expect(html).toContain('자동 셋업 시작');
   });
 });
 

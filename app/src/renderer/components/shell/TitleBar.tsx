@@ -75,6 +75,8 @@ interface Props {
   readonly projects?: readonly ProjectSummary[];
   readonly activeId?: string | null;
   readonly onSelectProject?: (id: string) => void;
+  /** WCAG 3.2.6 일관된 도움말 진입점(선택 콜백). */
+  readonly onOpenHelp?: () => void;
 }
 
 export function TitleBar({
@@ -84,6 +86,7 @@ export function TitleBar({
   projects,
   activeId = null,
   onSelectProject,
+  onOpenHelp,
 }: Props) {
   const name = sanitizeDisplayText(projectName, 48);
   const bg = summarizeOtherProjectsBg(bgStatusMap, projects, activeId);
@@ -114,6 +117,17 @@ export function TitleBar({
           >
             <span className="title-bar-bg-dot" aria-hidden="true" />
             <span>{badgeLabel}</span>
+          </button>
+        )}
+        {onOpenHelp && (
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost title-bar-help-btn"
+            aria-label={lang === 'en' ? 'Help' : '도움말 열기'}
+            title={lang === 'en' ? 'Help & User Guide' : '도움말 · 사용 가이드 열기'}
+            onClick={onOpenHelp}
+          >
+            ?
           </button>
         )}
       </div>

@@ -1,19 +1,23 @@
 import { hasCompleteMarker, HUB_TIMING, type AiId, type HubEvent, type OverallStatus } from '../../../contracts/hub-events';
-import { firstHeaderToken, headerFields, proseLines, section, tableCells, taskIdPattern, taskIds, unmark } from './markdown';
+import { changedFileRow, firstHeaderToken, headerFields, looksLikePath, proseLines, section, taskIdPattern, taskIds, unmark } from './markdown';
 
 export interface ParsedReport {
   readonly event: Extract<HubEvent, { type: 'report.state' }>;
   readonly section5: readonly string[];
   readonly owner?: string;
+  /** 이 작업의 완료 마커가 마지막 줄에 정확히 하나 있는지. 상태 헤더 누락으로 MALFORMED여도 산출물 감지에 쓴다. */
+  readonly hasExactCompleteMarker?: boolean;
+  readonly section3Paths?: readonly string[];
 }
 
 function pathsFrom(lines: readonly string[]): string[] {
   const paths = new Set<string>();
   let list = false;
   for (const line of lines) {
-    const cells = tableCells(line);
-    if (/^(생성|수정)(?:\s|$)/.test(cells[0] ?? '') && cells[1]) paths.add(cells[1]);
-    else if (/^[-*]\s+\*\*(?:생성된 파일|수정된 파일):\*\*/.test(line)) list = true;
+    const row = changedFileRow(line);
+    if (row) {
+      if (row.action !== '삭제' && looksLikePath(row.path)) paths.add(row.path);
+    } else if (/^[-*]\s+\*\*(?:생성된 파일|수정된 파일):\*\*/.test(line)) list = true;
     else if (list) {
       const item = /^\s{2,}[-*]\s+`([^`]+)`/.exec(line);
       if (item?.[1]) paths.add(item[1]);
@@ -37,7 +41,7 @@ function countQuestions(lines: readonly string[]): number {
 }
 
 function readHeartbeat(line: string, taskId: string) {
-  const match = /^<!-- IN-PROGRESS: (TASK-\d{3}(?:-R\d+)?) \/ 소유자:([^/]+?) \/ 시작 (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) \/ 갱신 (\d{2}:\d{2}) \/ 진척 REQ (\d+)\/(\d+) -->$/.exec(line);
+  const match = /^<!-- IN-PROGRESS: (TASK-\d{3,}(?:-(?:R|H)\d+)?) \/ 소유자:([^/]+?) \/ 시작 (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) \/ 갱신 (\d{2}:\d{2}) \/ 진척 REQ (\d+)\/(\d+) -->$/.exec(line);
   if (!match || match[1] !== taskId) return null;
   const start = Date.parse(match[3] + 'T' + match[4] + ':00+09:00');
   let update = Date.parse(match[3] + 'T' + match[5] + ':00+09:00');
@@ -64,13 +68,14 @@ export function parseReport(text: string, ai: AiId, taskId: string, now = Date.n
     return { event: { ...event, state: 'MALFORMED' }, section5 };
   }
   if (markers.length || exactTail) {
-    if (markers.length !== 1 || !exactTail || pending.length
-        || (fields.has('작업 ID') && id !== taskId)
-        || !['완료', '부분완료', '차단됨'].includes(overall)) {
-      return { event: { ...event, state: 'MALFORMED' }, section5 };
+    const hasExactCompleteMarker = markers.length === 1 && exactTail && !pending.length;
+    const section3Paths = pathsFrom(section(visible, 3));
+    if (!hasExactCompleteMarker || !['완료', '부분완료', '차단됨'].includes(overall)) {
+      return { event: { ...event, state: 'MALFORMED' }, section5, hasExactCompleteMarker, section3Paths };
     }
     return { event: { ...event, state: 'COMPLETE', overall: overall as OverallStatus,
-      section6Questions: countQuestions(section(visible, 6)), declaredPaths: pathsFrom(section(visible, 3)) }, section5 };
+      section6Questions: countQuestions(section(visible, 6)), declaredPaths: section3Paths },
+      section5, hasExactCompleteMarker, section3Paths };
   }
   if (pending.length) {
     const progress = pending.length === 1 ? readHeartbeat(visible[0] ?? '', taskId) : null;

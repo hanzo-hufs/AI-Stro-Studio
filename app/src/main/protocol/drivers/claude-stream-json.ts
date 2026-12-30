@@ -13,7 +13,10 @@
  * - 스트림 처리기에서 예외를 밖으로 내보내지 않는다.
  */
 
-import { randomUUID } from 'node:crypto';
+import { publishAvailableModels, type ProviderModelListener } from '../../models/provider-probes';
+import { createHash, randomUUID } from 'node:crypto';
+import { publishDeepSeekTelemetry, type DeepSeekTelemetryEvent } from '../../deepseek/deadlock-telemetry';
+import { statSync } from 'node:fs';
 import { readFile as readFileFromDisk } from 'node:fs/promises';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
@@ -39,6 +42,7 @@ import {
   type SessionExitReason,
   type ToolKind,
   type ToolStatus,
+  type TurnErrorCode,
   type TurnOrigin,
   type TurnStopReason,
   type TurnUsage,
@@ -49,6 +53,7 @@ import { attachmentReferenceText, isPathInputPart, pathAttachmentMeta } from '..
 import { ProtocolDriverError, classifyTurnError, type DriverLogEntry, type DriverLogger } from '../core/errors';
 import { ChatEventBus, type ChatEventInput } from '../core/event-bus';
 import { approvalGateRules } from '../core/gate-patterns';
+import { headDelegationDenial } from './head-delegation-guard';
 import { createNdjsonJsonReader, encodeNdjsonLine, type NdjsonFramer } from '../core/ndjson-framer';
 import { ProcessRunner, createLaunchEnv, type ProcessExit, type ProcessTreeKiller, type SpawnLike } from '../core/process-runner';
 import { limitApprovalDetail, limitDiff, limitToolInput, limitToolOutput, redactEmails, stringifyForDisplay, truncateChars } from '../core/truncate';
@@ -77,19 +82,45 @@ export interface ClaudeDriverTimeouts {
   readonly killWaitMs: number;
   /** `/compact` 문맥 요약 응답을 기다리는 시간(ms). 생략 시 `DEFAULT_COMPACT_TIMEOUT_MS`. */
   readonly compactMs?: number;
-  /** DeepSeek 턴 무활동 데드락 감시 시간(ms). 생략 시 DeepSeek은 `DEFAULT_DEEPSEEK_INACTIVITY_MS`, 일반 Claude는 비활성. */
+  /** 턴 무활동 중단 시간(ms). 양수를 명시한 경우에만 활성화한다. */
   readonly inactivityMs?: number;
+  /** DeepSeek 도구 실행 중 무활동 중단 시간(ms). 생략 시 `inactivityMs`를 사용한다. */
+  readonly toolInactivityMs?: number;
+  /** DeepSeek 자동 중단 제어 응답 유예 시간(ms). 생략 시 `DEFAULT_BREAKER_KILL_GRACE_MS`(8초). */
+  readonly breakerKillGraceMs?: number;
+  /** DeepSeek 단일 턴 최대 실행 시간(ms). 양수를 명시한 경우에만 활성화한다. */
+  readonly maxTurnMs?: number;
+  /** DeepSeek 동일 도구 연속 호출 상한. 양수를 명시한 경우에만 활성화한다. */
+  readonly maxConsecutiveDuplicateTools?: number;
+  /** DeepSeek 비수정 도구 연속 호출 상한. 양수를 명시한 경우에만 활성화한다. */
+  readonly maxConsecutiveReadOnlyTools?: number;
 }
 
 /** 75%+ 대형 문맥 요약은 API/CLI에서 20~90초가 걸린다. 제어 타임아웃(10초)과 분리한다. */
 export const DEFAULT_COMPACT_TIMEOUT_MS = 120_000;
-/** DeepSeek 세션 턴 무활동 워치독 기본값(10분). */
-export const DEFAULT_DEEPSEEK_INACTIVITY_MS = 10 * 60_000;
-const DEEPSEEK_INACTIVITY_MESSAGE = 'DeepSeek이 10분 동안 활동하지 않아 턴을 취소했습니다.';
+/** 명시적 설정에 사용할 수 있는 기존 DeepSeek 턴 무활동 기준(3분). */
+export const DEFAULT_DEEPSEEK_INACTIVITY_MS = 3 * 60_000;
+/** 명시적 설정에 사용할 수 있는 기존 DeepSeek 도구 무활동 기준(8분). */
+export const DEFAULT_DEEPSEEK_TOOL_INACTIVITY_MS = 8 * 60_000;
+/** 브레이커가 `interrupt` 제어 응답을 기다리는 기본 유예(부하 걸린 Windows 대비). */
+export const DEFAULT_BREAKER_KILL_GRACE_MS = 8_000;
+/** 명시적 설정에 사용할 수 있는 기존 DeepSeek 턴 시간 기준(15분). */
+export const DEFAULT_DEEPSEEK_MAX_TURN_MS = 15 * 60_000;
+/** 명시적 설정에 사용할 수 있는 기존 DeepSeek 동일 도구 상한. */
+export const DEFAULT_DEEPSEEK_MAX_DUPLICATE_TOOLS = 4;
+/** 명시적 설정에 사용할 수 있는 기존 DeepSeek 비수정 도구 상한. */
+export const DEFAULT_DEEPSEEK_MAX_READ_ONLY_TOOLS = 24;
+const DEEPSEEK_INACTIVITY_MESSAGE = 'DeepSeek이 3분 동안 활동하지 않아 턴을 취소했습니다.';
+const DEEPSEEK_TOOL_INACTIVITY_MESSAGE = 'DeepSeek 도구 실행이 8분 동안 응답하지 않아 턴을 취소했습니다.';
+const DEEPSEEK_STALL_BREAKER_MESSAGE = 'DeepSeek 반복 조사·데드락이 감지되어 턴을 안전하게 중단했습니다. 새 턴으로 재시도하거나 작업을 분할해 주세요.';
 
-const DEFAULT_TIMEOUTS: ClaudeDriverTimeouts = { handshakeMs: 60_000, controlMs: 10_000, closeGraceMs: 3_000, killWaitMs: 2_000 };
+const DEFAULT_TIMEOUTS: ClaudeDriverTimeouts = { handshakeMs: 120_000, controlMs: 10_000, closeGraceMs: 3_000, killWaitMs: 2_000 };
 
 export interface ClaudeStreamJsonDriverDeps {
+  readonly onAvailableModels?: ProviderModelListener;
+  readonly sessionRole?: 'Head' | 'Body';
+  readonly hasBodyRoles?: boolean;
+  readonly appendSystemPrompt?: string;
   /** `claude.exe` 절대 경로(C-01과 같은 PATH 탐색 결과). */
   readonly command: string;
   /** `claude --version` 출력 또는 버전 문자열. 알 수 없으면 null. 호출자가 캐시해도 된다. */
@@ -105,6 +136,7 @@ export interface ClaudeStreamJsonDriverDeps {
   /** UUID v4 생성기. 새 대화 ID와 턴 ID에 쓴다. */
   readonly newId?: () => string;
   readonly timeouts?: Partial<ClaudeDriverTimeouts>;
+  readonly telemetry?: (event: DeepSeekTelemetryEvent) => void;
   readonly log?: DriverLogger;
   readonly onRateLimit?: (update: LiveQuotaUpdate) => void;
   /** 이미지 첨부를 읽는다. 기본은 디스크에서 읽기. */
@@ -115,6 +147,8 @@ export interface ClaudeStreamJsonDriverDeps {
    * 던지면 시작하지 않고(프로세스 0) 그 문장이 그대로 시작 오류가 된다.
    */
   readonly prepareLaunch?: (request: DriverStartRequest) => Promise<PreparedLaunch>;
+  readonly isolateClientSettings?: boolean;
+  readonly pluginDirs?: readonly string[];
   /**
    * TASK-185(DEC-264 · Q-147) · TASK-285(DEC-424 · DEC-457): Computer Use와 부서 MCP 설정.
    * - 생략: 기존 인자 그대로(`--chrome`/`--no-chrome` 모두 붙이지 않는다).
@@ -163,6 +197,62 @@ function num(value: unknown): number | null {
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * 스트림 `input_json_delta`에서 중복 연결된 JSON(`{"a":1}{"a": 1}`)을 안전하게 파싱한다(DEC-569).
+ * 1) 일반 `JSON.parse` 먼저 시도, 2) 실패 시 문자열·이스케이프를 인식하는 중괄호 균형 스캔으로 첫 완전 JSON 객체만 추출해 재시도한다.
+ */
+export function parseToolInputJson(raw: string): Json | null {
+  const trimmed = raw.trim();
+  if (trimmed === '') return null;
+  try {
+    return rec(JSON.parse(trimmed));
+  } catch {
+    // 이중 연결 JSON 등 복구 스캔으로 진행
+  }
+  const start = trimmed.indexOf('{');
+  if (start === -1) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let end = -1;
+  for (let i = start; i < trimmed.length; i += 1) {
+    const ch = trimmed[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+    } else if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        end = i;
+        break;
+      }
+    }
+  }
+  if (end === -1) return null;
+  try {
+    return rec(JSON.parse(trimmed.slice(start, end + 1)));
+  } catch {
+    return null;
+  }
+}
+
+/** 동일 도구 반복 판정용 안정 직렬화(객체 키 정렬). */
+function canonicalToolInput(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? String(value);
+  if (Array.isArray(value)) return `[${value.map((item) => canonicalToolInput(item)).join(',')}]`;
+  const entries = Object.entries(value as Json).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalToolInput(v)}`).join(',')}}`;
 }
 
 const TITLE_MAX_CHARS = 200;
@@ -274,6 +364,8 @@ const WIRE_PERMISSION_MODE: Readonly<Record<ChatPermissionMode, string>> = {
   // DEC-478 보정: Claude CLI는 `--allow-dangerously-skip-permissions` 없이 `bypassPermissions` 전환을 거절한다.
   // 'default'를 유지해 모든 도구 호출이 `can_use_tool`을 거치게 하고, 앱의 `full-access-guard`(E-STOP · 사용자 클릭 경계 · audit 기록)에서 즉시 자동 허용한다.
   'full-access': 'default',
+  // DEC-677: 사용자지정 권한은 CLI를 '매번 확인'으로 두고, 허용 여부는 메인의 승인 분류가 정한다.
+  custom: 'default',
 };
 
 function normalizeSlashCommands(raw: unknown): ProtocolSlashCommand[] {
@@ -297,6 +389,7 @@ function normalizeSlashCommands(raw: unknown): ProtocolSlashCommand[] {
 function approvalOriginAllowed(origin: ApprovalOrigin, mode: ChatPermissionMode, decision: ApprovalDecision): boolean {
   if (origin === 'user-click') return true;
   if (origin === 'full-access' && mode === 'full-access' && decision === 'allow-once') return true;
+  if (origin === 'custom-permission' && mode === 'custom' && decision === 'allow-once') return true;
   if (origin === 'proactive-policy' && (mode === 'proactive' || mode === 'full-access') && decision === 'allow-once') return true;
   if (origin === 'head-delegate' && (mode === 'proactive' || mode === 'full-access') && (decision === 'allow-once' || decision === 'deny')) return true;
   return false;
@@ -556,6 +649,8 @@ interface TurnState {
   readonly origin: TurnOrigin;
   interruptRequested: boolean;
   readonly startedTools: Set<string>;
+  /** 시작됐고 아직 `tool_result`가 오지 않은 도구 ID. */
+  readonly activeToolIds: Set<string>;
   /** 열려 있는 tool_use 블록. 키는 `<체인>:<index>`. */
   readonly toolBlocks: Map<string, ToolBlock>;
   /** 체인별 현재 API 메시지 ID. */
@@ -570,6 +665,11 @@ interface TurnState {
   contextUsed: number | null;
   thinkingMessageId: string | null;
   lastThinkingEstimate: number | null;
+  lastToolSignature: string | null;
+  consecutiveDuplicateTools: number;
+  consecutiveReadOnlyTools: number;
+  activeTurnElapsedMs: number;
+  activeTurnStartedAt: number | null;
 }
 
 interface OpenApproval {
@@ -604,6 +704,7 @@ function newTurn(id: string, origin: TurnOrigin): TurnState {
     origin,
     interruptRequested: false,
     startedTools: new Set(),
+    activeToolIds: new Set(),
     toolBlocks: new Map(),
     messageIds: new Map(),
     streamedText: new Set(),
@@ -613,6 +714,11 @@ function newTurn(id: string, origin: TurnOrigin): TurnState {
     contextUsed: null,
     thinkingMessageId: null,
     lastThinkingEstimate: null,
+    lastToolSignature: null,
+    consecutiveDuplicateTools: 0,
+    consecutiveReadOnlyTools: 0,
+    activeTurnElapsedMs: 0,
+    activeTurnStartedAt: null,
   };
 }
 
@@ -650,6 +756,7 @@ export class ClaudeStreamJsonDriver implements ProtocolSessionDriver {
   private readonly pendingControls = new Map<string, PendingControl>();
   private turn: TurnState | null = null;
   private inactivityTimer: ReturnType<typeof setTimeout> | null = null;
+  private maxTurnTimer: ReturnType<typeof setTimeout> | null = null;
   private sending = false;
   private readonly approvals = new Map<string, OpenApproval>();
   /** 이미 받은 승인 요청 ID. 같은 요청이 다시 와도 카드를 또 만들지 않는다. */
@@ -658,6 +765,7 @@ export class ClaudeStreamJsonDriver implements ProtocolSessionDriver {
   private readonly declinedTools = new Set<string>();
 
   private closeReason: SessionExitReason | null = null;
+  private breakerInterrupt: 'pending' | 'acknowledged' | null = null;
   private lastContextUsed: number | null = null;
   private compacting: {
     resolve: (result: { readonly ok: boolean; readonly error?: string }) => void;
@@ -720,11 +828,23 @@ export class ClaudeStreamJsonDriver implements ProtocolSessionDriver {
     }
     const forbidden = findForbiddenArg(variable);
     if (forbidden !== null) throw new ProtocolDriverError('INVALID_INPUT', `금지된 인자라 실행하지 않습니다: ${forbidden}`);
-    const appended = this.prepared?.appendSystemPrompt;
+    const prompts = [this.prepared?.appendSystemPrompt, this.deps.appendSystemPrompt];
     // TASK-139: 앱이 만든 고정 정체성 문장만(검사 뒤에 붙인다). 형식이 어긋나면 붙이지 않고 시작을 막는다(인자 주입 방지).
-    if (appended !== undefined) {
+    for (const appended of prompts) {
+      if (appended === undefined) continue;
       if (appended === '' || appended.startsWith('-') || /[\r\n\0]/.test(appended)) throw new ProtocolDriverError('INVALID_INPUT', '시스템 지시 덧붙임 형식이 올바르지 않습니다.');
-      variable.push('--append-system-prompt', appended);
+    }
+    const appended = prompts.filter((prompt) => prompt !== undefined).join(' ');
+    if (appended !== '') variable.push('--append-system-prompt', appended);
+    if (this.deps.isolateClientSettings !== false) {
+      variable.push('--strict-mcp-config', '--setting-sources', 'project,local');
+    }
+    let pluginCount = 0;
+    for (const value of new Set(this.deps.pluginDirs)) {
+      const pluginDir = this.checkedPluginDirPath(value);
+      if (!statSync(pluginDir, { throwIfNoEntry: false })?.isDirectory()) continue;
+      variable.push('--plugin-dir', pluginDir);
+      if (++pluginCount === 32) break;
     }
     // TASK-185: Computer Use 인자는 앱이 만든 값만 검사 뒤에 붙인다(`--mcp-config`의 경로는 `checkedMcpConfigPath`가 이미 확인).
     // 주의: `--mcp-config`는 CLI에서 값을 여러 개 받는 옵션이라 반드시 인자 목록의 마지막에 둔다(뒤에 다른 인자를 추가하면 그 값으로 먹힌다).
@@ -779,6 +899,13 @@ export class ClaudeStreamJsonDriver implements ProtocolSessionDriver {
   private checkedMcpConfigPath(value: string): string {
     if (typeof value !== 'string' || value.trim() === '' || /[\u0000-\u001f\u007f]/.test(value) || value.startsWith('-') || !this.isAbsolutePath(value)) {
       throw new Error('설정 파일 경로 형식이 올바르지 않습니다.');
+    }
+    return value;
+  }
+
+  private checkedPluginDirPath(value: string): string {
+    if (typeof value !== 'string' || value.startsWith('-') || /[\u0000-\u001f\u007f-\u009f]/.test(value) || !this.isAbsolutePath(value)) {
+      throw new ProtocolDriverError('INVALID_INPUT', '플러그인 디렉터리 경로 형식이 올바르지 않습니다.');
     }
     return value;
   }
@@ -948,6 +1075,7 @@ export class ClaudeStreamJsonDriver implements ProtocolSessionDriver {
     let initCommands: unknown;
     try {
       const init = await this.control({ subtype: 'initialize', hooks: null }, this.timeouts.handshakeMs);
+      publishAvailableModels(this.deps.onAvailableModels, init);
       // 필요한 값만 읽는다. `account`·이메일은 읽지 않는다. DEC-481: slash/commands만 정규화한다.
       const version = str(init['claude_code_version']);
       reported = version === null ? null : parseVersion(version);
@@ -1050,7 +1178,7 @@ export class ClaudeStreamJsonDriver implements ProtocolSessionDriver {
     const usable = parts.filter((part) => part.type !== 'text' || part.text.trim() !== '');
     if (usable.length === 0) return { accepted: false, reason: 'empty-input' };
     if (this.approvals.size > 0) return { accepted: false, reason: 'awaiting-approval' };
-    if (this.turn !== null || this.sending) return { accepted: false, reason: 'busy' };
+    if (this.turn !== null || this.sending || this.breakerInterrupt === 'pending') return { accepted: false, reason: 'busy' };
 
     this.sending = true;
     try {
@@ -1080,8 +1208,10 @@ export class ClaudeStreamJsonDriver implements ProtocolSessionDriver {
       if (!this.writeLine({ type: 'user', message: { role: 'user', content }, parent_tool_use_id: null })) {
         return { accepted: false, reason: 'exited' };
       }
+      this.breakerInterrupt = null;
       this.turn = newTurn(turnId, origin);
       this.touchTurnActivity();
+      this.resumeMaxTurnTimer();
       this.emit({ type: 'user.message', turnId, text: texts.join('\n'), origin, attachments, ...(pathAttachments.length > 0 ? { pathAttachments } : {}) });
       this.emit({ type: 'turn.started', turnId, origin });
       return { accepted: true, turnId };
@@ -1112,17 +1242,23 @@ export class ClaudeStreamJsonDriver implements ProtocolSessionDriver {
   // ── 중단 · 승인 ─────────────────────────────────────────────────────
 
   async interrupt(): Promise<void> {
+    await this.requestInterrupt(this.timeouts.controlMs);
+  }
+
+  private async requestInterrupt(timeoutMs: number): Promise<boolean> {
     const turn = this.turn;
-    if (this.phase !== 'ready' || turn === null) return;
+    if (this.phase !== 'ready' || turn === null) return false;
     turn.interruptRequested = true;
     // 열린 승인은 거부로 답해 닫는다. 답하지 않으면 CLI가 그 도구에서 멈춰 있다.
     for (const [approvalId, approval] of [...this.approvals]) {
       this.answerApproval(approvalId, approval, 'cancel');
     }
     try {
-      await this.control({ subtype: 'interrupt' }, this.timeouts.controlMs);
+      await this.control({ subtype: 'interrupt' }, timeoutMs);
+      return true;
     } catch (error) {
       this.log('warn', 'interrupt 요청에 응답이 없음', { reason: error instanceof ControlError ? error.kind : 'unknown' });
+      return false;
     }
   }
 
@@ -1152,7 +1288,10 @@ export class ClaudeStreamJsonDriver implements ProtocolSessionDriver {
     this.approvals.delete(approvalId);
     if (decision !== 'allow-once' && approval.toolUseId !== null) this.declinedTools.add(approval.toolUseId);
     this.emit({ type: 'approval.resolved', turnId: approval.turnId, approvalId, outcome: decision });
-    if (this.approvals.size === 0) this.touchTurnActivity();
+    if (this.approvals.size === 0) {
+      this.touchTurnActivity();
+      this.resumeMaxTurnTimer();
+    }
     return true;
   }
 
@@ -1222,7 +1361,7 @@ export class ClaudeStreamJsonDriver implements ProtocolSessionDriver {
 
   async compactContext(instructions?: string): Promise<{ readonly ok: boolean; readonly error?: string }> {
     if (this.phase !== 'ready' || this.closeReason !== null) return { ok: false, error: 'not-started' };
-    if (this.turn !== null || this.sending || this.approvals.size > 0 || this.compacting !== null) {
+    if (this.turn !== null || this.sending || this.approvals.size > 0 || this.compacting !== null || this.breakerInterrupt === 'pending') {
       return { ok: false, error: this.approvals.size > 0 ? 'awaiting-approval' : 'busy' };
     }
     const extra = typeof instructions === 'string' && instructions.trim() !== '' ? ` ${instructions.trim()}` : '';
@@ -1231,14 +1370,14 @@ export class ClaudeStreamJsonDriver implements ProtocolSessionDriver {
     if (!this.writeLine({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] }, parent_tool_use_id: null })) {
       return { ok: false, error: 'exited' };
     }
+    this.breakerInterrupt = null;
     this.turn = newTurn(turnId, 'user');
     return await new Promise((resolve) => {
       const timer = setTimeout(() => {
-        if (this.compacting?.turnId === turnId) {
-          this.compacting = null;
-          if (this.turn?.id === turnId) this.turn = null;
-          resolve({ ok: false, error: 'timeout' });
-        }
+        if (!this.settleCompact(turnId, false, null, 'timeout') || this.turn?.id !== turnId) return;
+        // CLI는 아직 압축 중이다. 중단을 보내고(턴이 있어야 보낼 수 있다) 확인 전의 새 입력·뒤늦은 출력은 막는다. 응답이 없으면 세션을 닫는다.
+        this.interruptForBreaker();
+        this.turn = null;
       }, this.timeouts.compactMs ?? DEFAULT_COMPACT_TIMEOUT_MS);
       this.compacting = { resolve, emitted: false, preTokens: this.lastContextUsed, timer, turnId };
     });
@@ -1270,6 +1409,7 @@ export class ClaudeStreamJsonDriver implements ProtocolSessionDriver {
     // 먼저 온 사유를 지킨다.
     if (this.closeReason === null && this.phase !== 'exited') this.closeReason = reason;
     this.clearInactivityTimer();
+    this.clearMaxTurnTimer();
     await this.runner?.close();
     await this.releasePrepared();
   }
@@ -1285,6 +1425,7 @@ export class ClaudeStreamJsonDriver implements ProtocolSessionDriver {
     const previous = this.phase;
     this.phase = 'exited';
     this.clearInactivityTimer();
+    this.clearMaxTurnTimer();
     void this.releasePrepared();
     this.reader?.end();
     this.expireApprovals();
@@ -1293,6 +1434,12 @@ export class ClaudeStreamJsonDriver implements ProtocolSessionDriver {
     const stderr = this.stderrSummary();
     if (previous === 'starting') {
       this.emitHandshakeError(`${CLI_NAME}가 시작 도중 끝났습니다(${how}).${stderr === '' ? '' : ` ${stderr}`}`);
+    }
+    // 대기 중인 문맥 압축은 시간 초과를 기다리지 않고 바로 끝낸다(압축은 턴 이벤트를 내지 않는다).
+    const compactTurnId = this.compacting?.turnId;
+    if (compactTurnId !== undefined) {
+      this.settleCompact(compactTurnId, false, null, 'exited');
+      if (this.turn?.id === compactTurnId) this.turn = null;
     }
     const turn = this.turn;
     if (turn !== null) {
@@ -1389,13 +1536,15 @@ export class ClaudeStreamJsonDriver implements ProtocolSessionDriver {
     this.seenApprovals.add(requestId);
 
     const turn = this.runner?.stdinWritable ? this.receiveTurn() : null;
-    if (turn === null) {
-      // 종료된 세션에는 새 승인 카드를 만들 수 없다.
+    if (turn === null || turn.interruptRequested) {
+      const cancelled = turn?.interruptRequested || this.breakerInterrupt !== null;
       this.writeLine({
         type: 'control_response',
-        response: { subtype: 'success', request_id: requestId, response: { behavior: 'deny', message: NO_TURN_DENY_MESSAGE } },
+        response: {
+          subtype: 'success', request_id: requestId,
+          response: { behavior: 'deny', message: cancelled ? CLAUDE_CANCEL_MESSAGE : NO_TURN_DENY_MESSAGE },
+        },
       });
-      this.log('warn', '종료된 세션의 승인 요청을 거부함', {});
       return;
     }
 
@@ -1403,15 +1552,39 @@ export class ClaudeStreamJsonDriver implements ProtocolSessionDriver {
     const toolUseId = str(request['tool_use_id']);
     const input = rec(request['input']) ?? {};
     const description = describeTool(toolName ?? '', input);
+    const denial = headDelegationDenial(this.deps, toolName, input, description.kind, description.command);
+    let denialMessage: string | undefined;
+    if (denial === 'shell') {
+      denialMessage = 'AI-Stro Head 세션에서는 셸(Bash/PowerShell)로 타 AI CLI를 직접 실행해 작업을 위임할 수 없습니다. 반드시 _ai_hub/<body_ai>/tasks/TASK-XXX.md 공식 지시서를 발행해 AI-Stro가 Body 세션에 자동 배정하도록 하세요.';
+    } else if (denial === 'subagent') {
+      denialMessage = 'AI-Stro Head 세션에서는 읽기 전용 포그라운드 탐색만 허용됩니다. 실무는 _ai_hub/<body_ai>/tasks/TASK-XXX.md 공식 지시서를 발행해 AI-Stro Body 세션에 분배하세요.';
+    } else if (this.deps.sessionRole === 'Body' && (toolName === 'Agent' || toolName === 'Task') && input['run_in_background'] === true) {
+      denialMessage = 'AI-Stro Body 세션에서는 백그라운드 하위 에이전트(run_in_background: true)를 실행할 수 없습니다. 필요한 하위 리뷰어는 반드시 run_in_background: false(포그라운드)로 실행하세요.';
+    }
+    if (denialMessage !== undefined) {
+      this.writeLine({
+        type: 'control_response',
+        response: { subtype: 'success', request_id: requestId, response: { behavior: 'deny', message: denialMessage } },
+      });
+      return;
+    }
     // 계약: 같은 도구의 `tool.started`가 승인 요청보다 먼저 온다. 못 받았으면 요청 내용으로 먼저 낸다.
     if (toolUseId !== null) {
       const streamed = [...turn.toolBlocks.values()].find(block => block.toolUseId === toolUseId);
       const parent = str(message['parent_tool_use_id']) ?? str(request['parent_tool_use_id']) ?? streamed?.parent ?? null;
       this.startTool(turn, toolUseId, toolName ?? '', input, parent);
+      if (this.turn?.id !== turn.id) {
+        this.writeLine({
+          type: 'control_response',
+          response: { subtype: 'success', request_id: requestId, response: { behavior: 'deny', message: CLAUDE_CANCEL_MESSAGE } },
+        });
+        return;
+      }
     }
 
     this.approvals.set(requestId, { turnId: turn.id, toolUseId, input });
     this.clearInactivityTimer();
+    this.pauseMaxTurnTimer();
     this.emit({
       type: 'approval.requested',
       turnId: turn.id,
@@ -1440,7 +1613,10 @@ export class ClaudeStreamJsonDriver implements ProtocolSessionDriver {
     if (requestId === null || !approval) return;
     this.approvals.delete(requestId);
     this.emit({ type: 'approval.resolved', turnId: approval.turnId, approvalId: requestId, outcome: 'expired' });
-    if (this.approvals.size === 0) this.touchTurnActivity();
+    if (this.approvals.size === 0) {
+      this.touchTurnActivity();
+      this.resumeMaxTurnTimer();
+    }
   }
 
   // ── stdout 메시지 ───────────────────────────────────────────────────
@@ -1506,21 +1682,44 @@ export class ClaudeStreamJsonDriver implements ProtocolSessionDriver {
     if (size !== null) this.reportedContextSize = size;
   }
 
+  private isDeepSeekSession(): boolean {
+    return this.deps.prepareLaunch !== undefined || (this.model !== null && /deepseek/i.test(this.model));
+  }
+
   private defaultContextSize(): number {
-    if (this.deps.prepareLaunch !== undefined) return DEEPSEEK_DEFAULT_CONTEXT_SIZE;
-    if (this.model !== null && /deepseek/i.test(this.model)) return DEEPSEEK_DEFAULT_CONTEXT_SIZE;
-    return CLAUDE_DEFAULT_CONTEXT_SIZE;
+    return this.isDeepSeekSession() ? DEEPSEEK_DEFAULT_CONTEXT_SIZE : CLAUDE_DEFAULT_CONTEXT_SIZE;
   }
 
   private toTurnUsage(usage: RawUsage, contextUsed: number | null): TurnUsage {
     return toTurnUsage(usage, contextUsed, this.reportedContextSize ?? this.defaultContextSize());
   }
 
+  private hasActiveTools(): boolean {
+    return (this.turn?.activeToolIds.size ?? 0) > 0;
+  }
+
   private effectiveInactivityMs(): number | undefined {
-    if (this.timeouts.inactivityMs !== undefined) return this.timeouts.inactivityMs > 0 ? this.timeouts.inactivityMs : undefined;
-    if (this.deps.prepareLaunch !== undefined) return DEFAULT_DEEPSEEK_INACTIVITY_MS;
-    if (this.model !== null && /deepseek/i.test(this.model)) return DEFAULT_DEEPSEEK_INACTIVITY_MS;
-    return undefined;
+    const toolMs = this.hasActiveTools() && this.isDeepSeekSession() ? this.timeouts.toolInactivityMs : undefined;
+    return this.optInLimit(toolMs ?? this.timeouts.inactivityMs);
+  }
+
+  private effectiveMaxTurnMs(): number | undefined {
+    if (!this.isDeepSeekSession()) return undefined;
+    return this.optInLimit(this.timeouts.maxTurnMs);
+  }
+
+  private effectiveMaxDuplicateTools(): number | undefined {
+    if (!this.isDeepSeekSession()) return undefined;
+    return this.optInLimit(this.timeouts.maxConsecutiveDuplicateTools);
+  }
+
+  private effectiveMaxReadOnlyTools(): number | undefined {
+    if (!this.isDeepSeekSession()) return undefined;
+    return this.optInLimit(this.timeouts.maxConsecutiveReadOnlyTools);
+  }
+
+  private optInLimit(value: number | undefined): number | undefined {
+    return value !== undefined && Number.isFinite(value) && value > 0 ? value : undefined;
   }
 
   private clearInactivityTimer(): void {
@@ -1530,6 +1729,43 @@ export class ClaudeStreamJsonDriver implements ProtocolSessionDriver {
     }
   }
 
+  private clearMaxTurnTimer(): void {
+    if (this.maxTurnTimer !== null) {
+      clearTimeout(this.maxTurnTimer);
+      this.maxTurnTimer = null;
+    }
+  }
+
+  private pauseMaxTurnTimer(): void {
+    this.clearMaxTurnTimer();
+    const turn = this.turn;
+    if (turn !== null && turn.activeTurnStartedAt !== null) {
+      turn.activeTurnElapsedMs += Math.max(0, Date.now() - turn.activeTurnStartedAt);
+      turn.activeTurnStartedAt = null;
+    }
+  }
+
+  private resumeMaxTurnTimer(): void {
+    this.clearMaxTurnTimer();
+    const limitMs = this.effectiveMaxTurnMs();
+    const turn = this.turn;
+    if (limitMs === undefined || turn === null || this.compacting !== null || this.phase !== 'ready' || this.closeReason !== null) return;
+    if (this.approvals.size > 0) return;
+    const remaining = limitMs - turn.activeTurnElapsedMs;
+    const turnId = turn.id;
+    if (remaining <= 0) {
+      this.triggerStallBreaker(turnId, 'max-turn-ms');
+      return;
+    }
+    turn.activeTurnStartedAt = Date.now();
+    this.maxTurnTimer = setTimeout(() => {
+      this.maxTurnTimer = null;
+      if (this.turn?.id === turnId && this.approvals.size === 0) {
+        this.triggerStallBreaker(turnId, 'max-turn-ms');
+      }
+    }, remaining);
+  }
+
   private touchTurnActivity(): void {
     this.clearInactivityTimer();
     const limitMs = this.effectiveInactivityMs();
@@ -1537,31 +1773,101 @@ export class ClaudeStreamJsonDriver implements ProtocolSessionDriver {
     if (limitMs === undefined || turn === null || this.compacting !== null || this.phase !== 'ready' || this.closeReason !== null) return;
     if (this.approvals.size > 0) return;
     const turnId = turn.id;
+    const duringTool = turn.activeToolIds.size > 0 && this.isDeepSeekSession()
+      && (this.timeouts.toolInactivityMs !== undefined || this.timeouts.inactivityMs === undefined);
     this.inactivityTimer = setTimeout(() => {
       this.inactivityTimer = null;
-      this.handleInactivityTimeout(turnId);
+      this.handleInactivityTimeout(turnId, duringTool);
     }, limitMs);
   }
 
-  private handleInactivityTimeout(turnId: string): void {
+  private handleInactivityTimeout(turnId: string, duringTool = false): void {
     if (this.turn?.id !== turnId || this.approvals.size > 0 || this.phase !== 'ready' || this.closeReason !== null) return;
-    void this.interrupt();
+    this.clearMaxTurnTimer();
+    if (this.isDeepSeekSession()) this.interruptForBreaker();
+    else void this.interrupt();
     this.turn = null;
     this.declinedTools.clear();
     this.seenApprovals.clear();
-    const found = classifyTurnError(DEEPSEEK_INACTIVITY_MESSAGE);
+    const inactivityMessage = duringTool ? DEEPSEEK_TOOL_INACTIVITY_MESSAGE : DEEPSEEK_INACTIVITY_MESSAGE;
+    const found = classifyTurnError(inactivityMessage);
     this.emit({
       type: 'turn.error',
       turnId,
       code: found.code,
-      message: DEEPSEEK_INACTIVITY_MESSAGE,
+      message: inactivityMessage,
       retryable: true,
       gateRule: found.gateRule,
     });
   }
 
+  private triggerStallBreaker(turnId: string, reason: 'duplicate-tool' | 'read-only-loop' | 'max-turn-ms'): void {
+    if (this.turn?.id !== turnId || this.phase !== 'ready' || this.closeReason !== null) return;
+    this.clearInactivityTimer();
+    this.clearMaxTurnTimer();
+    this.log('warn', 'DeepSeek 루프/데드락 브레이커 발동', { reason });
+    this.interruptForBreaker();
+    this.turn = null;
+    this.declinedTools.clear();
+    this.seenApprovals.clear();
+    this.emit({
+      type: 'turn.error',
+      turnId,
+      // 계약 파일(`app/contracts/protocol-engine.ts`)은 본 작업 범위 외라 유니온 확장 전까지 단언 유지(DEC-569).
+      code: 'stall-breaker' as TurnErrorCode,
+      message: DEEPSEEK_STALL_BREAKER_MESSAGE,
+      retryable: true,
+      gateRule: null,
+    });
+  }
+
+  private interruptForBreaker(): void {
+    this.breakerInterrupt = 'pending';
+    void this.requestInterrupt(this.timeouts.breakerKillGraceMs ?? DEFAULT_BREAKER_KILL_GRACE_MS).then(acknowledged => {
+      if (this.closeReason !== null || this.phase !== 'ready') return;
+      if (acknowledged) this.breakerInterrupt = 'acknowledged';
+      else void this.close('crash');
+    });
+  }
+
+  private checkToolStallBreaker(turn: TurnState, toolId: string, name: string, input: unknown, kind: ToolKind): void {
+    if (!this.isDeepSeekSession() || this.compacting !== null) return;
+    const signature = `${name}:${canonicalToolInput(input)}`;
+    if (signature === turn.lastToolSignature) {
+      turn.consecutiveDuplicateTools += 1;
+    } else {
+      turn.lastToolSignature = signature;
+      turn.consecutiveDuplicateTools = 1;
+    }
+    if (kind === 'edit') {
+      turn.consecutiveReadOnlyTools = 0;
+    } else {
+      turn.consecutiveReadOnlyTools += 1;
+    }
+    if (this.deps.telemetry) {
+      this.diagnosticTools.set(toolId, name);
+      this.recordDiagnostic({
+        type: 'tool.call', turnId: turn.id, toolName: name,
+        inputHash: createHash('sha256').update(signature).digest('hex'),
+        consecutiveDuplicateTools: turn.consecutiveDuplicateTools,
+        consecutiveReadOnlyTools: turn.consecutiveReadOnlyTools,
+        pendingTools: [...this.diagnosticTools.values()],
+      });
+    }
+    const maxDup = this.effectiveMaxDuplicateTools();
+    if (maxDup !== undefined && turn.consecutiveDuplicateTools >= maxDup) {
+      this.triggerStallBreaker(turn.id, 'duplicate-tool');
+      return;
+    }
+    const maxReadOnly = this.effectiveMaxReadOnlyTools();
+    if (maxReadOnly !== undefined && turn.consecutiveReadOnlyTools >= maxReadOnly) {
+      this.triggerStallBreaker(turn.id, 'read-only-loop');
+    }
+  }
+
   private receiveTurn(): TurnState | null {
     if (this.closeReason !== null || (this.phase !== 'ready' && this.phase !== 'starting') || !this.runner?.running) return null;
+    if (this.breakerInterrupt !== null) return null;
     if (this.turn === null) {
       if (this.compacting !== null) {
         this.turn = newTurn(this.compacting.turnId, 'user');
@@ -1571,6 +1877,7 @@ export class ClaudeStreamJsonDriver implements ProtocolSessionDriver {
       const origin = 'chain';
       this.turn = newTurn(this.newId(), origin);
       this.touchTurnActivity();
+      this.resumeMaxTurnTimer();
       this.emit({ type: 'turn.started', turnId: this.turn.id, origin });
     }
     return this.turn;
@@ -1649,12 +1956,7 @@ export class ClaudeStreamJsonDriver implements ProtocolSessionDriver {
         // 완성 메시지가 먼저 오는 것이 실측 순서다. 오지 않았으면 모은 조각으로 시작을 알린다.
         if (!turn.startedTools.has(block.toolUseId)) {
           const joined = block.pieces.join('');
-          let input: unknown = joined;
-          try {
-            input = joined === '' ? {} : (JSON.parse(joined) as unknown);
-          } catch {
-            // 조각이 덜 왔다. 받은 원문을 그대로 보여 준다.
-          }
+          const input: unknown = joined === '' ? {} : (parseToolInputJson(joined) ?? joined);
           this.startTool(turn, block.toolUseId, block.name, input, block.parent);
         }
         turn.toolBlocks.delete(blockKey);
@@ -1690,6 +1992,8 @@ export class ClaudeStreamJsonDriver implements ProtocolSessionDriver {
   private startTool(turn: TurnState, toolUseId: string, name: string, input: unknown, parent: string | null): void {
     if (turn.startedTools.has(toolUseId)) return;
     turn.startedTools.add(toolUseId);
+    turn.activeToolIds.add(toolUseId);
+    this.touchTurnActivity();
     const description = describeTool(name, input);
     this.emit({
       type: 'tool.started',
@@ -1709,6 +2013,7 @@ export class ClaudeStreamJsonDriver implements ProtocolSessionDriver {
       block.pieces = [];
       for (const piece of pieces) this.emit({ type: 'tool.delta', turnId: turn.id, toolCallId: toolUseId, stream: 'input', delta: piece });
     }
+    this.checkToolStallBreaker(turn, toolUseId, name, input, description.kind);
   }
 
   private handleAssistant(message: Json): void {
@@ -1753,6 +2058,7 @@ export class ClaudeStreamJsonDriver implements ProtocolSessionDriver {
       // 앞선 턴에서 시작한 백그라운드 도구의 결과도 현재 턴의 타임라인에 남긴다.
       if (!turn.startedTools.has(toolCallId)) this.startTool(turn, toolCallId, '도구', {}, parent);
       // 'declined'는 드라이버가 거부·취소로 답한 기록으로만 정한다. 공급자 문구·표시는 해석하지 않는다(C-07 `ToolStatus`).
+      turn.activeToolIds.delete(toolCallId);
       const status: ToolStatus = this.declinedTools.has(toolCallId) ? 'declined' : block['is_error'] === true ? 'failed' : 'completed';
       this.emit({
         type: 'tool.completed',
@@ -1765,6 +2071,7 @@ export class ClaudeStreamJsonDriver implements ProtocolSessionDriver {
         changes: status === 'completed' && results.length === 1 ? fileChanges(message['tool_use_result']) : [],
       });
     }
+    this.touchTurnActivity();
   }
 
   private handleResult(message: Json): void {
@@ -1775,6 +2082,7 @@ export class ClaudeStreamJsonDriver implements ProtocolSessionDriver {
     }
     this.expireApprovals();
     this.clearInactivityTimer();
+    this.clearMaxTurnTimer();
     this.turn = null;
     this.declinedTools.clear();
     this.seenApprovals.clear();
@@ -1845,6 +2153,7 @@ export class ClaudeStreamJsonDriver implements ProtocolSessionDriver {
       return;
     }
     if (subtype === 'init') {
+      publishAvailableModels(this.deps.onAvailableModels, message);
       this.emitSlashCommands(message['slash_commands'] ?? message['commands'] ?? message['slashCommands']);
       return;
     }
@@ -1898,7 +2207,46 @@ export class ClaudeStreamJsonDriver implements ProtocolSessionDriver {
   // ── 이벤트 · 로그 ───────────────────────────────────────────────────
 
   private emit(input: ChatEventInput): void {
+    if (this.deps.telemetry && this.isDeepSeekSession()) {
+      switch (input.type) {
+        case 'turn.started':
+          this.diagnosticTurn = { id: input.turnId, start: Date.now() };
+          this.recordDiagnostic({ type: 'turn.start', turnId: input.turnId });
+          break;
+        case 'turn.completed':
+        case 'turn.error':
+          if (this.diagnosticTurn && this.diagnosticTurn.id === input.turnId) {
+            this.recordDiagnostic({
+              type: 'turn.end', turnId: input.turnId,
+              reason: input.type === 'turn.error' ? input.code : input.stopReason ?? undefined,
+              elapsedMs: Date.now() - this.diagnosticTurn.start, pendingTools: [...this.diagnosticTools.values()],
+            });
+            this.diagnosticTurn = undefined;
+            this.diagnosticTools.clear();
+          }
+          break;
+        case 'tool.completed': {
+          const toolName = this.diagnosticTools.get(input.toolCallId);
+          this.diagnosticTools.delete(input.toolCallId);
+          this.recordDiagnostic({
+            type: 'tool.done', turnId: input.turnId, toolName, reason: input.status,
+            pendingTools: [...this.diagnosticTools.values()],
+          });
+          break;
+        }
+        case 'session.exited':
+          this.recordDiagnostic({ type: 'session.exit', reason: input.reason, exitCode: input.exitCode });
+          break;
+      }
+    }
     this.bus?.emit(input);
+  }
+
+  private diagnosticTurn?: { id: string; start: number };
+  private readonly diagnosticTools = new Map<string, string>();
+
+  private recordDiagnostic(event: DeepSeekTelemetryEvent): void {
+    publishDeepSeekTelemetry(this.deps.telemetry, event);
   }
 
   private dispatch(event: NormalizedChatEvent): void {

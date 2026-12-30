@@ -2,12 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { lstat, mkdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { HIGH_COST_RULES, SUPPORTED_EFFORTS, type CliId, type ModelSelection, type SessionRole } from '../../../contracts/cli-adapter';
+import { prepareImportedHandover } from '../projects/project-transfer';
+import { HIGH_COST_RULES, SUPPORTED_EFFORTS, type AnyCliId, type CliId, type ModelSelection, type SessionRole } from '../../../contracts/cli-adapter';
 import type { SessionState } from '../../../contracts/hub-events';
-import type { ComputerUseHolder, DeveloperModeSettings, IpcEventChannel, IpcEventMap, IpcInvokeMap, ProjectRoleSpec } from '../../../contracts/ipc-channels';
+import type { ComputerUseHolder, DeveloperModeSettings, HeadPushNotifyPayload, IpcEventChannel, IpcEventMap, IpcInvokeMap, ProjectRoleSpec } from '../../../contracts/ipc-channels';
 import {
   CHAT_LIMITS, CHAT_STORE_LIMITS, KICKOFF_RULE, isProviderSessionId, nextSessionState,
-  type ApprovalDecision, type ApprovalOrigin, type ApprovalRequestedEvent, type ChatPathAttachment, type ChatPermissionMode, type ChatSessionKey, type ChatTranscriptItem, type ModelChangeApproval,
+  type ApprovalDecision, type ApprovalOrigin, type ApprovalRequestedEvent, type ChatPathAttachment, type ChatPermissionMode, type ChatSessionKey, type ChatTranscriptItem, type DriverStartRequest, type ModelChangeApproval,
   type NormalizedChatEvent, type ProtocolSessionDriver, type ProtocolSlashCommand, type SendTurnResult, type SessionExitReason,
   type SessionSurface, type TurnOrigin, type UserInputPart,
 } from '../../../contracts/protocol-engine';
@@ -17,16 +18,21 @@ import { claudeProjectDirName } from '../adapters/claude';
 import { isHighCostSelection, isHighCostUpgrade } from '../adapters/common';
 import { TranscriptAggregator, type ChatStore } from '../chat-store';
 import { triageApproval, type ApprovalPolicy, type ApprovalTriage } from '../failover/approval-triage';
+import type { CustomPermissionProfile } from '../failover/custom-permission';
 import { resolveEffectivePermissionMode } from '../failover/full-access-guard';
 import type { SafetyClassifier, SafetyClassifyResult } from '../failover/safety-classifier';
 import { isWebContentSource, scanWebContent } from '../failover/web-lookup-guard';
 import { normalizeSelection } from '../ipc/model-ids';
 import { DEFAULT_PERMISSION_MODE } from '../ipc/schemas';
 import { agyBrainDir } from '../protocol';
+import type { DeepSeekPrepareLaunchOptions } from '../protocol/deepseek-launch';
+import { buildBodyRoleFramingPrompt, buildHeadRoleFramingPrompt, HeadTurnWriteTracker, stripRoleFraming } from '../protocol/drivers/head-delegation-guard';
 import type { PtySessionManager, SessionInfo } from '../pty/session-manager';
 import { consumeRemoteApprovalToken } from '../remote-approval/token';
+import { extractUserChoiceBlock, visibleMarkerBodies } from '../remote-approval/unified-confirm';
+import { redactSecrets } from '../shutdown/mask';
 import { ApprovalReviewQueue, approvalReviewPrompt, createApprovalDelegationSwitch, type ReviewFallback } from './approval-review';
-import type { DriverSessionContext } from './driver-factory';
+import type { DriverSessionContext, PreambleSessionDriver, TurnPreamble } from './driver-factory';
 import { createRestartCheckDelivery } from '../restart/delivery';
 import type { RestartCheckReport } from '../restart/report';
 
@@ -88,6 +94,7 @@ export interface RoleRuntime {
 }
 
 export interface ChatServiceDeps {
+  readonly importedHandoverUserDataDir?: string;
   readonly store: Pick<ChatStore, 'readPage' | 'getSession' | 'upsertSession' | 'appendItem' | 'resetSessionForNewChat' | 'markKickoffSent' | 'flush' | 'clearProviderRef'> &
     Partial<Pick<ChatStore, 'undoLastTurn' | 'undoToTurn'>>;
   /** DEC-51: 프로젝트에 권한 모드가 없을 때 쓰는 전역 기본 권한 모드. */
@@ -119,6 +126,8 @@ export interface ChatServiceDeps {
     releaseForSession(sessionId: string): void;
   };
   readonly approvalPolicy?: ApprovalPolicy;
+  /** DEC-677: 'custom' 모드 프로젝트의 현재 허용 항목. 없으면 모든 요청을 사용자 카드로 보낸다. */
+  readonly customPermissionProfile?: (projectId: string) => CustomPermissionProfile | undefined;
   readonly approvalDelegationUserDataDir?: string;
   readonly isHeadQuotaExhausted?: (cli: CliId) => boolean;
   /** TASK-275(DEC-456 · DEC-463): 2단계 6-AI 경량 AI 안전 분류기(선택 — 미주입 시 기존 Head 위임 경로 불변). */
@@ -127,7 +136,7 @@ export interface ChatServiceDeps {
   readonly push: <C extends IpcEventChannel>(channel: C, payload: IpcEventMap[C]) => void;
   readonly getProject: (projectId: string) => Promise<ChatProject | null>;
   readonly getDeveloperMode?: () => DeveloperModeSettings | undefined;
-  readonly createDriver: (cli: CliId, sessionContext?: DriverSessionContext) => ProtocolSessionDriver;
+  readonly createDriver: (cli: CliId, sessionContext?: DriverSessionContext) => PreambleSessionDriver;
   readonly terminal: Pick<PtySessionManager, 'create' | 'get' | 'kill'>;
   readonly homeDir: string;
   readonly audit?: (record: AuditRecord) => void;
@@ -161,6 +170,15 @@ interface TurnCheckpoint {
   readonly backups: Map<string, Buffer | null>;
 }
 
+/** 대화 하나가 되돌리기용으로 메모리에 두는 원본 파일의 합계 상한. */
+const MAX_CHECKPOINT_BYTES = 32 * 1024 * 1024;
+
+function checkpointBytes(checkpoints: readonly TurnCheckpoint[]): number {
+  let total = 0;
+  for (const { backups } of checkpoints) for (const original of backups.values()) total += original?.byteLength ?? 0;
+  return total;
+}
+
 /** DEC-56: 인플레이스 대행 중 보존하는 원래 드라이버 정보. 대행 providerSessionId는 저장소에 쓰지 않고 여기에만 격리한다. */
 interface SlotFailover {
   readonly originalProfile: Profile;
@@ -186,6 +204,9 @@ interface Slot {
   terminalKillFailed: boolean;
   brainDir: string | null;
   kickoffSent: boolean;
+  needsHeadRoleFraming: boolean;
+  /** 압축으로 역할 안내가 사라졌다. 직접 수정 경고와 달리 다음 턴의 출처를 가리지 않고 한 번 다시 붙인다. */
+  roleFramingLost: boolean;
   projectDir: string | null;
   /** 이 슬롯에서 마지막으로 준비된 독립 작업 ID. 같은 ID를 살아 있는 세션에 다시 배정하면 CLI를 다시 열지 않는다. */
   lastIndependentTaskId: string | null;
@@ -212,6 +233,13 @@ interface LiveChat {
   resumed: boolean;
   changing: boolean;
   sending: boolean;
+  hasSentTurn: boolean;
+  hasBodyRoles: boolean;
+  inputPrefix: string | null;
+  endedWhileSending: { readonly turnId: string | null; readonly type: 'turn.completed' | 'turn.error' } | null;
+  importedHandover: { readonly turnId: string; readonly complete: () => Promise<void> } | null;
+  handoverWrite: Promise<void> | null;
+  readonly headWrites: Map<string, HeadTurnWriteTracker>;
   replacingDriver: boolean;
   /** TASK-108: 웹 조회 결과가 들어온 턴(오염 턴) 추적. 메모리에만 두고 세션 수명을 따른다. */
   readonly web: WebTurnState;
@@ -244,6 +272,36 @@ interface WebTurnState {
 
 /** 한 세션에서 동시에 추적하는(시작했지만 아직 끝나지 않은) 웹 호출 상한. 넘으면 안전 쪽으로 그 턴을 오염으로 본다(상태가 한없이 커지지 않게). */
 const MAX_TRACKED_WEB_CALLS = 50;
+
+const HEAD_PUSH_CATEGORIES: ReadonlySet<string> = new Set(['confirm', 'milestone', 'taskDone', 'error', 'headDirect', 'updates']);
+/** 한 턴에서 보내는 Head 알림 상한. */
+const MAX_HEAD_PUSHES_PER_TURN = 2;
+
+type HeadPush = Pick<HeadPushNotifyPayload, 'category' | 'title' | 'body'>;
+
+function pushText(value: unknown, max: number): string {
+  if (typeof value !== 'string') return '';
+  const chars = Array.from(redactSecrets(value).replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g, ' ').trim());
+  return chars.length <= max ? chars.join('') : chars.slice(0, max - 1).join('') + '…';
+}
+
+/** DEC-678: Head 턴 본문의 `PUSH-NOTIFY` 마커와 선택 카드를 알림으로 바꾼다. 선택 카드가 있으면 결정 요청 알림을 빠뜨리지 않는다. */
+export function headPushNotifications(text: string): readonly HeadPush[] {
+  const found: HeadPush[] = [];
+  for (const json of visibleMarkerBodies(text, 'PUSH-NOTIFY')) {
+    let raw: { category?: unknown; title?: unknown; body?: unknown } | null;
+    try { raw = JSON.parse(json); } catch { continue; }
+    const category = raw?.category;
+    if (typeof category !== 'string' || !HEAD_PUSH_CATEGORIES.has(category)) continue;
+    const push = { category: category as HeadPush['category'], title: pushText(raw?.title, 80), body: pushText(raw?.body, 300) };
+    if (push.title === '' || push.body === '') continue;
+    if (!found.some(item => item.category === push.category && item.title === push.title && item.body === push.body)) found.push(push);
+  }
+  const choice = extractUserChoiceBlock(text);
+  if (choice === null || found.some(item => item.category === 'confirm')) return found.slice(0, MAX_HEAD_PUSHES_PER_TURN);
+  return [...found.slice(0, MAX_HEAD_PUSHES_PER_TURN - 1),
+    { category: 'confirm', title: '결정이 필요합니다', body: pushText(choice.title, 300) }];
+}
 
 const EMPTY_HISTORY = { items: [], hasMore: false } as const;
 const IMMEDIATE_EVENTS = new Set<NormalizedChatEvent['type']>([
@@ -314,28 +372,53 @@ export function coalesceChatEvents(events: readonly NormalizedChatEvent[]): Norm
   }
   return out;
 }
-const KICKOFF_PARTS = [{ type: 'text', text: 'START.md를 읽고 Head 킥오프를 진행해.' }] as const;
+const KICKOFF_PARTS = [{ type: 'text', text: 'START.md를 읽고 Head 킥오프를 진행해. '
+  + '_ai_hub/00_plan/PLAN.md와 _ai_hub/00_plan/ROSTER.md가 있으면 그 두 문서를 가장 먼저 읽어. '
+  + '이미 PLAN.md가 확정되어 있으면 초기 인터뷰를 반복하지 말고 3줄 요약 후 바로 첫 작업을 제안해.' }] as const;
+/** 지시서 착수 입력(`TASK-001 진행해` 등). 이 턴에는 Body 정체성 안내를 다시 붙인다. */
+const TASK_START_PATTERN = /^\s*TASK-\d{3,}(?:-(?:R|H)\d+)?\s*(?:진행|시작|수행)해/;
+/** AI별 허브 폴더. Gemini CLI(`agy`)만 이름이 다르다. */
+const hubDirOf = (cli: CliId): string => cli === 'agy' ? 'gemini' : cli;
+/** 이어 연 대행 Head에게 역할 안내와 함께 한 번 주는 취임 요약. */
+function actingResumeNote(original: CliId, acting: CliId): string {
+  return `원래 Head는 ${CLI_NAME[original]}이고 지금은 ${CLI_NAME[acting]}가 대화를 이어받아 대행한다. _ai_hub/00_plan/STATUS.md와 DECISION_LOG.md의 최신 내용을 이전 대화와 대조한 뒤 이어서 진행한다.`;
+}
+
+/** Body 첫 턴과 지시서 착수 턴의 정체성 안내. 인계 브리핑은 자체 역할 안내가 있고, 슬래시 명령은 맨 앞에 있어야 동작하므로 건드리지 않는다. */
+function bodyPreamble(slot: Slot, dept: string | null): TurnPreamble {
+  return (parts, origin) => {
+    const chat = slot.chat;
+    const texts = parts.flatMap(part => part.type === 'text' ? [part.text] : []);
+    if (chat === null || origin === 'handover' || texts.some(text => text.trimStart().startsWith('/'))) return null;
+    if (chat.hasSentTurn && !texts.some(text => TASK_START_PATTERN.test(text))) return null;
+    const framing = buildBodyRoleFramingPrompt({ dept, hubDir: hubDirOf(slot.failover?.originalProfile.cli ?? slot.profile.cli) });
+    // 화면과 기록에는 사용자 원문만 남긴다(`user.message`에서 이 앞부분을 뗀다).
+    chat.inputPrefix = chat.inputPrefix === null ? framing : `${framing}\n${chat.inputPrefix}`;
+    return framing;
+  };
+}
 const DESKTOP_ACTION_PATTERN = /(desktop_screenshot|desktop_list_windows|desktop_click|desktop_type|desktop_key|desktop_scroll)/i;
 const DESKTOP_SERVER_PATTERN = /ai_stro_desktop/i;
+/** 일반 셸·파일·검색 도구의 명령/검색어 제목에 `desktop_click` 문자열이 들어 있어도 화면 제어로 오탐하지 않는다. */
+const GENERIC_MCP_WRAPPER_TOOL = /^(?:mcp|call_mcp_tool|use_mcp_tool|tool|unknown)$/i;
+
+function matchComputerUseIdentifier(text: string | null | undefined): string | null {
+  if (typeof text !== 'string' || text === '') return null;
+  const match = DESKTOP_ACTION_PATTERN.exec(text);
+  if (match !== null) return match[1]!.toLowerCase();
+  if (DESKTOP_SERVER_PATTERN.test(text)) return 'ai_stro_desktop';
+  return null;
+}
 
 function detectComputerUseTool(event: NormalizedChatEvent): string | null {
-  const candidates =
-    event.type === 'tool.started'
-      ? [event.name, event.title]
-      : event.type === 'approval.requested'
-        ? [event.toolName, event.title]
-        : null;
-  if (candidates === null) return null;
-  for (const candidate of candidates) {
-    if (typeof candidate !== 'string' || candidate === '') continue;
-    const match = DESKTOP_ACTION_PATTERN.exec(candidate);
-    if (match !== null) return match[1]!.toLowerCase();
+  if (event.type !== 'tool.started' && event.type !== 'approval.requested') return null;
+  const primary = event.type === 'tool.started' ? event.name : event.toolName;
+  const fromPrimary = matchComputerUseIdentifier(primary);
+  if (fromPrimary !== null) return fromPrimary;
+  if (typeof primary === 'string' && primary.trim() !== '' && !GENERIC_MCP_WRAPPER_TOOL.test(primary.trim())) {
+    return null;
   }
-  for (const candidate of candidates) {
-    if (typeof candidate !== 'string' || candidate === '') continue;
-    if (DESKTOP_SERVER_PATTERN.test(candidate)) return 'ai_stro_desktop';
-  }
-  return null;
+  return matchComputerUseIdentifier(event.title);
 }
 const slotId = (key: ChatSessionKey) => JSON.stringify([key.projectId, key.roleKey]);
 const CLI_NAME: Readonly<Record<CliId, string>> = { claude: 'Claude', codex: 'Codex', agy: 'Gemini', copilot: 'Copilot', deepseek: 'DeepSeek', grok: 'Grok' };
@@ -417,6 +500,7 @@ export class ChatService {
   private readonly sessions = new Map<string, LiveChat>();
   private readonly terminals = new Map<string, Slot>();
   private readonly projectOperations = new Map<string, Promise<void>>();
+  private readonly slotOpens = new Map<string, Map<string, Promise<void>>>();
   private readonly closingProjects = new Map<string, Promise<void>>();
   private disposed = false;
   private readonly delegationSwitch?: ReturnType<typeof createApprovalDelegationSwitch>;
@@ -431,7 +515,7 @@ export class ChatService {
     },
     onSent: count => this.audit({ kind: 'restart', action: 'restart-check-sent', itemCount: count }),
   });
-  private readonly assistantTurnText = new WeakMap<LiveChat, { readonly turnId: string; chunks: string[] }>();
+  private readonly assistantTurnText = new WeakMap<LiveChat, { readonly turnId: string; messageId: string; chunks: string[] }>();
   private readonly approvalReviews = new ApprovalReviewQueue<LiveChat>({
     canSend: head => this.sessions.get(head.id) === head && head.slot.profile.role === 'Head'
       && head.state === 'IDLE_PROMPT' && !head.changing && !head.sending && !this.approvalsStopped()
@@ -487,12 +571,26 @@ export class ChatService {
       return this.openResponse(this.slots.get(slotId(key))?.chat, await page(key));
     }
 
-    return this.inProject(req.projectId, async () => {
-      let stored: Response<'chat:history'> = EMPTY_HISTORY;
+    const { work } = await this.inProject(req.projectId, async () => {
       try {
         const project = await this.requireProject(req.projectId);
         const key = storageKey(project, req);
         if (key === null) throw new Error('역할 슬롯을 찾을 수 없습니다.');
+        return { work: this.openSlot(project, key, req, () => page(key)) };
+      } catch (error) {
+        return { work: Promise.resolve({ ...this.openResponse(null, EMPTY_HISTORY), error: message(error) }) };
+      }
+    }, false);
+    return work;
+  }
+
+  private openSlot(project: ChatProject, key: ChatSessionKey, req: Request<'chat:open'>,
+    page: () => Promise<Response<'chat:history'>>): Promise<Response<'chat:open'>> {
+    const opens = this.slotOpens.get(key.projectId) ?? new Map<string, Promise<void>>();
+    this.slotOpens.set(key.projectId, opens);
+    const work = (opens.get(key.roleKey) ?? Promise.resolve()).then(async () => {
+      let stored: Response<'chat:history'> = EMPTY_HISTORY;
+      try {
         const configured = project.roleKeys === undefined ? undefined : project.roles?.[roleIndex(req.roleKey)];
         if (configured && (configured.cli !== req.cli || configured.rank !== req.role)) {
           throw new Error('역할 설정이 변경되었습니다. 프로젝트를 새로 고침하세요.');
@@ -503,7 +601,7 @@ export class ChatService {
         const slot = this.slot(key, req, req.roleKey);
         // TASK-100: 대행 중인 슬롯은 새 대화(fresh)로 원래 AI를 시작하거나 기록을 지우지 못한다(실행 중이어도 마찬가지).
         if (slot.failover !== null && req.resumeMode === 'fresh') return { ...this.openResponse(null, EMPTY_HISTORY), error: ACTING_NEW_CHAT_BLOCK };
-        stored = await page(key);
+        stored = await page();
         // 인플레이스 대행 중이면 슬롯의 실제 cli가 조직도와 달라도 같은 세션을 그대로 돌려준다(DEC-56).
         if (req.resumeMode === 'auto' && slot.chat !== null && slot.chat.state !== 'EXITED' && (slot.profile.cli === req.cli || slot.failover !== null)) {
           return this.openResponse(slot.chat, stored);
@@ -519,7 +617,7 @@ export class ChatService {
           if (resumeActing !== null) {
             if (req.resumeMode === 'fresh') throw new Error(ACTING_NEW_CHAT_BLOCK);
             const started = await resumeActing();
-            return this.openResponse(started, await page(key));
+            return this.openResponse(started, await page());
           }
         }
         const profile = this.profile(req);
@@ -536,7 +634,7 @@ export class ChatService {
         const chat = await this.startWithResumeFallback(slot, project, resume);
         if (chat.resumed && stored.items.length === 0 && chat.driver.capabilities.historySource !== 'none') {
           await this.restoreProviderHistory(chat);
-          stored = await page(key);
+          stored = await page();
         }
         await this.kickoff(chat, project, saved?.kickoffSent === true);
         return this.openResponse(chat, stored);
@@ -544,6 +642,13 @@ export class ChatService {
         return { ...this.openResponse(null, stored), error: message(error) };
       }
     });
+    const tail = work.then(() => undefined, () => undefined);
+    opens.set(key.roleKey, tail);
+    void tail.then(() => {
+      if (opens.get(key.roleKey) === tail) opens.delete(key.roleKey);
+      if (opens.size === 0) this.slotOpens.delete(key.projectId);
+    });
+    return work;
   }
 
   async send(sessionId: string, parts: readonly UserInputPart[]): Promise<SendTurnResult> {
@@ -1400,6 +1505,29 @@ export class ChatService {
     });
   }
 
+  /**
+   * TASK-515: API 토큰 모드·한도 소진 상태가 바뀐 뒤 지정 CLI의 유휴 세션만 안전 종료한다.
+   * 진행 중(busy)·승인 대기 세션은 절대 중단하지 않으며, 실제로 닫힌 세션 수를 반환한다.
+   */
+  async resetIdleSessionsForCli(cli: AnyCliId): Promise<number> {
+    if (this.disposed) return 0;
+    const candidates = [...this.sessions.values()].filter(
+      (chat) => chat.slot.profile.cli === cli && chat.state === 'IDLE_PROMPT' && !failoverSwapBlocked(chat),
+    );
+    let closed = 0;
+    for (const chat of candidates) {
+      const didClose = await this.inProject(chat.slot.key.projectId, async () => {
+        if (chat.slot.chat !== chat || chat.slot.profile.cli !== cli || chat.state !== 'IDLE_PROMPT' || failoverSwapBlocked(chat)) {
+          return false;
+        }
+        await this.stopChat(chat.slot, 'user-closed');
+        return true;
+      }).catch(() => false);
+      if (didClose) closed += 1;
+    }
+    return closed;
+  }
+
   closeProject(projectId: string): Promise<void> {
     const closing = this.closingProjects.get(projectId);
     if (closing !== undefined) return closing;
@@ -1461,18 +1589,22 @@ export class ChatService {
     this.delegationSwitch?.close();
     this.approvalReviews.invalidate('session-changed');
     this.deps.safetyClassifier?.invalidateAll();
-    const projects = new Set([...this.projectOperations.keys(), ...[...this.slots.values()].map((slot) => slot.key.projectId)]);
+    const projects = new Set([...this.projectOperations.keys(), ...this.slotOpens.keys(), ...[...this.slots.values()].map((slot) => slot.key.projectId)]);
     await Promise.allSettled([...projects].map((projectId) => this.closeProject(projectId)));
     await this.deps.store.flush();
   }
 
-  private inProject<T>(projectId: string, run: () => Promise<T>): Promise<T> {
+  private inProject<T>(projectId: string, run: () => Promise<T>, waitForOpens = true): Promise<T> {
     if (this.disposed || this.closingProjects.has(projectId)) return Promise.reject(new Error('프로젝트 세션을 종료하고 있습니다.'));
-    return this.enqueue(projectId, run);
+    return this.enqueue(projectId, run, waitForOpens);
   }
 
-  private enqueue<T>(projectId: string, run: () => Promise<T>): Promise<T> {
-    const work = (this.projectOperations.get(projectId) ?? Promise.resolve()).then(run);
+  private enqueue<T>(projectId: string, run: () => Promise<T>, waitForOpens = true): Promise<T> {
+    const work = (this.projectOperations.get(projectId) ?? Promise.resolve()).then(async () => {
+      // 시작 요청은 슬롯 큐에 등록만 한다. 프로젝트 변경은 앞서 등록된 시작이 끝날 때까지 기다린다.
+      if (waitForOpens) await Promise.all(this.slotOpens.get(projectId)?.values() ?? []);
+      return run();
+    });
     const tail = work.then(() => undefined, () => undefined);
     this.projectOperations.set(projectId, tail);
     void tail.then(() => { if (this.projectOperations.get(projectId) === tail) this.projectOperations.delete(projectId); });
@@ -1498,6 +1630,7 @@ export class ChatService {
       key: { projectId: key.projectId, roleKey: key.roleKey }, displayRoleKey, profile: this.profile(req), permissionMode: DEFAULT_PERMISSION_MODE,
       permissionResolved: false, failover: null, pendingHandover: null, pendingMentions: [],
       chat: null, terminalId: null, terminalKillFailed: false, brainDir: null, kickoffSent: false, projectDir: null,
+      needsHeadRoleFraming: false, roleFramingLost: false,
       lastIndependentTaskId: null, checkpoints: [],
     };
     this.slots.set(id, slot);
@@ -1585,6 +1718,7 @@ export class ChatService {
     const { effective } = resolveEffectivePermissionMode(chat.slot.permissionMode, away);
     if (effective === 'full-access') return 'full-access';
     if (effective === 'proactive') return 'proactive-policy';
+    if (effective === 'custom') return 'custom-permission';
     return null;
   }
 
@@ -1826,6 +1960,9 @@ export class ChatService {
 
   private async reset(slot: Slot): Promise<void> {
     await this.deps.store.resetSessionForNewChat(slot.key.projectId, slot.key.roleKey);
+    slot.kickoffSent = false;
+    slot.needsHeadRoleFraming = slot.profile.role === 'Head';
+    slot.roleFramingLost = false;
     slot.brainDir = null;
     slot.checkpoints.length = 0;
     slot.pendingHandover = null;
@@ -1850,11 +1987,15 @@ export class ChatService {
       slot.permissionResolved = true;
     }
     const { cli, role, selection } = slot.profile;
+    const hasBodyRoles = project.roles?.some((r) => r.rank === 'Body') ?? false;
     const driver = this.deps.createDriver(cli, {
       projectId: slot.key.projectId,
       roleKey: slot.displayRoleKey,
       workspaceRoot: project.dirPath,
+      role,
+      hasBodyRoles,
     });
+    if (role === 'Body') driver.setTurnPreamble?.(bodyPreamble(slot, project.roles?.[roleIndex(slot.displayRoleKey)]?.dept ?? null));
     const { projectId, roleKey } = slot.key;
     // 대행 중에는 저장소의 원래 AI 바인딩(cli · providerSessionId)을 덮어쓰지 않는다.
     await this.deps.store.upsertSession({ ...slot.key, cli: slot.failover?.originalProfile.cli ?? cli });
@@ -1872,15 +2013,23 @@ export class ChatService {
       lastSeq: reuse?.sequenceOffset ?? 0, unsubscribe: () => undefined, timer: null, writes: Promise.resolve(),
       state: 'STARTING', providerSessionId: resume, resumed: false, resumable: resume !== null,
       sending: false, changing: false, replacingDriver: false,
+      hasSentTurn: false, hasBodyRoles, inputPrefix: null, endedWhileSending: null,
+      importedHandover: null, handoverWrite: null, headWrites: new Map(),
       web: { calls: new Map(), tainted: new Set(), suspect: new Set(), carryNext: false },
       availableCommands: [], lastContextUsed: null, lastContextSize: null, autoCompactFailed: false, compacting: false,
     };
     slot.chat = chat;
     this.sessions.set(chat.id, chat);
     chat.unsubscribe = driver.onEvent((event) => this.handleEvent(chat, event));
+    slot.needsHeadRoleFraming = role === 'Head';
+    slot.roleFramingLost = false;
     this.emitSurface(slot, 'chat', chat.id, chat.state);
     try {
-      const result = await driver.start({ sessionId: chat.id, role, cwd: project.dirPath, selection, permissionMode: slot.permissionMode, resume });
+      const request: DriverStartRequest & DeepSeekPrepareLaunchOptions = {
+        sessionId: chat.id, role, cwd: project.dirPath, selection, permissionMode: slot.permissionMode, resume,
+        ...(cli === 'deepseek' ? { sessionRole: role } : {}),
+      };
+      const result = await driver.start(request);
       if (!this.sessions.has(chat.id)) throw new Error('채팅 세션이 시작 중 종료되었습니다.');
       chat.resumed = result.resumed;
       this.audit({ action: 'start', sessionId: chat.id, cli, role, resumed: chat.resumed });
@@ -1896,7 +2045,9 @@ export class ChatService {
       const { projectId, roleKey } = chat.slot.key;
       const restore = new TranscriptAggregator((item) => this.deps.store.appendItem(projectId, roleKey, item));
       for (const event of await chat.driver.loadHistory()) {
-        await restore.accept({ ...event, sessionId: `history:${chat.providerSessionId ?? chat.id}` });
+        let restored = { ...event, sessionId: `history:${chat.providerSessionId ?? chat.id}` };
+        if (restored.type === 'user.message') restored = { ...restored, text: stripRoleFraming(restored.text) };
+        await restore.accept(restored);
       }
     } catch {
       this.audit({ action: 'restore-failed', sessionId: chat.id });
@@ -1926,11 +2077,46 @@ export class ChatService {
     if (chat.changing || chat.compacting || chat.replacingDriver || chat.sending || chat.state !== 'IDLE_PROMPT') return { accepted: false, reason: 'busy' };
     chat.sending = true;
     let accepted = false;
+    let framing: string | null = null;
+    let restoreFraming: Pick<Slot, 'needsHeadRoleFraming' | 'roleFramingLost'> | null = null;
     try {
-      const result = await chat.driver.sendTurn(parts, origin);
+      const userData = this.deps.importedHandoverUserDataDir;
+      const slot = chat.slot;
+      const projectTurn = origin === 'user' || origin === 'chain' || origin === 'kickoff';
+      if (projectTurn && chat.handoverWrite !== null) await chat.handoverWrite;
+      const handover = projectTurn && chat.importedHandover === null && userData !== undefined && slot.projectDir !== null
+        ? await prepareImportedHandover(userData, slot.key.projectId, slot.displayRoleKey, slot.projectDir,
+          async () => (await this.deps.store.readPage(slot.key.projectId, slot.key.roleKey, null, 12)).items)
+        : null;
+      if (this.sessions.get(sessionId) !== chat || chat.changing) return { accepted: false, reason: 'exited' };
+      const hasInput = parts.some(part => part.type !== 'text' || part.text.trim() !== '');
+      if (hasInput && slot.needsHeadRoleFraming && (origin === 'user' || !chat.hasSentTurn || slot.roleFramingLost)) {
+        framing = buildHeadRoleFramingPrompt({ hasBodyRoles: chat.hasBodyRoles, acting: slot.failover !== null });
+        if (slot.failover !== null && chat.resumed && !chat.hasSentTurn) framing += `\n${actingResumeNote(slot.failover.originalProfile.cli, slot.profile.cli)}`;
+        restoreFraming = { needsHeadRoleFraming: true, roleFramingLost: slot.roleFramingLost };
+        slot.needsHeadRoleFraming = false;
+        slot.roleFramingLost = false;
+      }
+      const prefix = [framing, handover?.text].filter((text): text is string => text != null).join('\n').trimEnd();
+      chat.inputPrefix = prefix || null;
+      const input = prefix === '' ? parts : [{ type: 'text' as const, text: prefix }, ...parts];
+      const result = await chat.driver.sendTurn(input, origin);
       accepted = result.accepted;
+      if (result.accepted) {
+        chat.hasSentTurn = true;
+        if (handover !== null) {
+          if (chat.endedWhileSending !== null &&
+            (chat.endedWhileSending.turnId === result.turnId || chat.endedWhileSending.turnId === null)) {
+            if (chat.endedWhileSending.type === 'turn.completed') this.completeImportedHandover(chat, handover.complete);
+          } else if (this.sessions.get(sessionId) === chat) {
+            chat.importedHandover = { turnId: result.turnId, complete: handover.complete };
+          }
+        }
+      }
       return result;
     } finally {
+      if (!accepted && restoreFraming !== null && chat.slot.chat === chat) Object.assign(chat.slot, restoreFraming);
+      chat.endedWhileSending = null;
       chat.sending = false;
       if (accepted && chat.slot.profile.role === 'Head' && chat.state === 'IDLE_PROMPT') this.restartChecks.pump(chat.slot.key.projectId);
       // 신속히 종료된 Copilot 턴의 유휴 신호가 sendTurn 반환보다 먼저 도착할 수 있다.
@@ -1939,6 +2125,12 @@ export class ChatService {
       if (chat.slot.profile.role === 'Head' && chat.state === 'IDLE_PROMPT') this.approvalReviews.pump(chat);
       this.flushPendingMentions(chat);
     }
+  }
+
+  private completeImportedHandover(chat: LiveChat, complete: () => Promise<void>): void {
+    chat.importedHandover = null;
+    this.queueWrite(chat, complete);
+    chat.handoverWrite = chat.writes;
   }
 
   private handleEvent(chat: LiveChat, input: NormalizedChatEvent): void {
@@ -1952,6 +2144,10 @@ export class ChatService {
     const { slot } = chat;
     chat.lastSeq = event.seq;
     if (event.type === 'user.message') {
+      const prefix = chat.inputPrefix;
+      if (prefix !== null && (event.text === prefix || event.text.startsWith(prefix + '\n') || event.text.startsWith(prefix + ' '))) {
+        event = { ...event, text: event.text.slice(prefix.length + 1) };
+      }
       if (event.origin === 'user' && event.text.trim() !== '' && isTrustedUserIntentSource(event.text)) {
         chat.lastUserPrompt = event.text;
       }
@@ -1963,8 +2159,12 @@ export class ChatService {
     }
     if (event.type === 'text.delta') {
       const acc = this.assistantTurnText.get(chat);
-      if (acc === undefined || acc.turnId !== event.turnId) this.assistantTurnText.set(chat, { turnId: event.turnId, chunks: [event.delta] });
-      else acc.chunks.push(event.delta);
+      if (acc === undefined || acc.turnId !== event.turnId) this.assistantTurnText.set(chat, { turnId: event.turnId, messageId: event.messageId, chunks: [event.delta] });
+      else {
+        // 메시지가 바뀌면 줄을 나눈다. 앞 메시지에 이어 붙으면 줄 첫머리 마커를 놓친다.
+        acc.chunks.push(acc.messageId === event.messageId ? event.delta : '\n' + event.delta);
+        acc.messageId = event.messageId;
+      }
     }
     if (event.type === 'session.bound') {
       chat.providerSessionId = isProviderSessionId(event.providerSessionId) ? event.providerSessionId : null;
@@ -1984,6 +2184,10 @@ export class ChatService {
       if (event.usage.contextSize !== null) chat.lastContextSize = event.usage.contextSize;
     }
     if (event.type === 'turn.started') {
+      if (slot.profile.role === 'Head' && chat.hasBodyRoles) {
+        chat.headWrites.clear();
+        chat.headWrites.set(event.turnId, new HeadTurnWriteTracker([]));
+      }
       if (event.origin === 'user' && slot.projectDir !== null) {
         slot.checkpoints.push({ turnId: event.turnId, rootDir: slot.projectDir, backups: new Map() });
         if (slot.checkpoints.length > 10) slot.checkpoints.shift();
@@ -1993,10 +2197,20 @@ export class ChatService {
         this.queueWrite(chat, () => this.persistBinding(chat));
       }
     }
+    let warnHeadWrite = false;
+    const projectDir = slot.projectDir;
+    if (event.type === 'tool.completed' && event.status !== 'declined' && event.changes.length > 0 && projectDir !== null) {
+      const tracker = chat.headWrites.get(event.turnId) ??
+        (slot.profile.cli === 'copilot' ? chat.headWrites.values().next().value : undefined);
+      warnHeadWrite = tracker?.record(event.changes.map(change => ({
+        ...change, path: path.relative(projectDir, path.resolve(projectDir, change.path)),
+      }))) ?? false;
+      if (warnHeadWrite) slot.needsHeadRoleFraming = true;
+    }
     if (event.type === 'tool.started' && event.kind === 'edit' && event.paths.length > 0 && slot.projectDir !== null) {
       const { turnId } = event;
       const cp = slot.checkpoints.find((c) => c.turnId === turnId);
-      if (cp) this.capturePreEditBackups(cp, event.paths);
+      if (cp) this.capturePreEditBackups(slot.checkpoints, cp, event.paths);
     }
     const desktopTool = detectComputerUseTool(event);
     if (desktopTool !== null) {
@@ -2026,13 +2240,15 @@ export class ChatService {
       const awayActive = this.deps.isAwayActive?.() === true;
       const estopActive = this.approvalsStopped();
       const { effective } = resolveEffectivePermissionMode(slot.permissionMode, awayActive);
+      const customProfile = effective === 'custom' ? this.deps.customPermissionProfile?.(slot.key.projectId) : undefined;
       let triage = triageApproval({ permissionMode: effective, event, workspaceRoot: slot.projectDir,
         isHeadSession: slot.profile.role === 'Head', stopped: estopActive, estopActive, awayActive,
         cli: slot.profile.cli,
         devMode: this.deps.getDeveloperMode?.(), projectId: slot.key.projectId,
         webTainted,
         allowHeadClassifier: this.deps.safetyClassifier !== undefined && this.deps.isSafetyClassifierEnabled?.() !== false,
-        ...(this.deps.approvalPolicy ? { policy: this.deps.approvalPolicy } : {}) });
+        ...(this.deps.approvalPolicy ? { policy: this.deps.approvalPolicy } : {}),
+        ...(customProfile === undefined ? {} : { customProfile }) });
       if (triage.route === 'delegate') {
         const switchState = this.delegationSwitch?.current();
         if (switchState?.enabled === false) triage = { route: 'user', reasons: [...triage.reasons, switchState.reason] };
@@ -2066,7 +2282,15 @@ export class ChatService {
       chat.decidingApprovals.delete(event.approvalId);
       if (pendingTurn !== undefined && attempt?.decision === event.outcome) event = { ...event, decidedBy: attempt.origin };
       chat.approvals.delete(event.approvalId);
+      if (pendingTurn !== undefined && !hidden && event.outcome === 'expired') {
+        this.deps.push('chat:approval-expired', { sessionId: chat.id, approvalId: event.approvalId, projectId: slot.key.projectId, at: event.at });
+      }
     } else if (event.type === 'turn.completed' || event.type === 'turn.error') {
+      chat.headWrites.clear();
+      if (chat.importedHandover !== null && (event.turnId === chat.importedHandover.turnId || event.turnId === null)) {
+        if (event.type === 'turn.completed') this.completeImportedHandover(chat, chat.importedHandover.complete);
+        else chat.importedHandover = null;
+      } else if (chat.sending) chat.endedWhileSending = event;
       for (const [id, turn] of chat.approvals) if (turn === event.turnId || slot.profile.cli === 'copilot') {
         this.approvalReviews.discard(chat, id);
         chat.hiddenApprovals.delete(id);
@@ -2083,6 +2307,7 @@ export class ChatService {
       if (!hidden) this.applyEventState(chat, event);
     }
     if (event.type === 'session.exited') {
+      chat.importedHandover = null;
       this.approvalReviews.invalidate('head-exited', chat);
       this.approvalReviews.discard(chat);
       chat.hiddenApprovals.clear();
@@ -2104,13 +2329,19 @@ export class ChatService {
       this.assistantTurnText.delete(chat);
       if (acc?.turnId === event.turnId && acc.chunks.length > 0) {
         const text = acc.chunks.join('');
-        if (slot.profile.role === 'Head') this.deps.onHeadAssistantText?.(this.identify(slot), text, turnWebTainted);
+        if (slot.profile.role === 'Head') {
+          this.deps.onHeadAssistantText?.(this.identify(slot), text, turnWebTainted);
+          for (const push of headPushNotifications(text)) {
+            this.deps.push('push:head-notify', { id: randomUUID(), ...push, projectId: slot.key.projectId, at: event.at });
+          }
+        }
         if (slot.profile.role === 'Body') this.deps.onBodyAssistantText?.(this.identify(slot), text, turnWebTainted);
       }
       if (event.usage?.contextUsed != null) chat.lastContextUsed = event.usage.contextUsed;
       if (event.usage?.contextSize != null) chat.lastContextSize = event.usage.contextSize;
       this.maybeAutoCompact(chat, event);
     } else if (event.type === 'context.compacted') {
+      if (slot.profile.role === 'Head') { slot.needsHeadRoleFraming = true; slot.roleFramingLost = true; }
       if (event.postTokens !== null) chat.lastContextUsed = event.postTokens; else chat.lastContextUsed = null;
       chat.autoCompactFailed = false;
       this.appendNotice(chat.id, 'info', compactDivider(event.preTokens, event.postTokens));
@@ -2142,6 +2373,8 @@ export class ChatService {
     } else {
       this.flushPendingMentions(chat);
     }
+    if (warnHeadWrite) this.appendNotice(chat.id, 'warning',
+      'Head가 관리 경로 외 코드 파일을 직접 대량 수정했습니다. 무거운 구현은 Body 공식 지시서로 하청해 주세요.');
   }
 
   /**
@@ -2249,7 +2482,7 @@ export class ChatService {
     }
   }
 
-  private capturePreEditBackups(cp: TurnCheckpoint, rawPaths: readonly string[]): void {
+  private capturePreEditBackups(checkpoints: TurnCheckpoint[], cp: TurnCheckpoint, rawPaths: readonly string[]): void {
     const MAX_BACKUP_BYTES = 2 * 1024 * 1024;
     let canonicalRoot: string;
     try {
@@ -2257,6 +2490,7 @@ export class ChatService {
     } catch {
       return;
     }
+    let total = checkpointBytes(checkpoints);
     for (const raw of rawPaths.slice(0, 20)) {
       const candidate = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(canonicalRoot, raw);
       const rel = path.relative(canonicalRoot, candidate);
@@ -2265,7 +2499,17 @@ export class ChatService {
       try {
         const st = statSync(candidate, { throwIfNoEntry: false });
         if (st && st.isFile() && st.size <= MAX_BACKUP_BYTES) {
-          cp.backups.set(candidate, readFileSync(candidate));
+          while (total + st.size > MAX_CHECKPOINT_BYTES && checkpoints[0] !== undefined && checkpoints[0] !== cp) {
+            total -= checkpointBytes(checkpoints.splice(0, 1));
+          }
+          if (total + st.size > MAX_CHECKPOINT_BYTES) {
+            // 이번 턴만으로 상한을 채웠다. 이 파일은 되돌릴 수 없으므로 흔적을 남긴다.
+            this.audit({ action: 'undo-backup-skipped', reason: 'checkpoint-bytes' });
+            continue;
+          }
+          const original = readFileSync(candidate);
+          cp.backups.set(candidate, original);
+          total += original.byteLength;
         } else if (!st) {
           cp.backups.set(candidate, null);
         }

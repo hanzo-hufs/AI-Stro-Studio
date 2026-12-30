@@ -36,6 +36,8 @@ export interface PtySessionManagerOptions {
   readonly idleQuietMs?: number;
   /** kill() 뒤 종료를 기다리는 시간. 넘으면 taskkill /T /F. */
   readonly killGraceMs?: number;
+  /** 종료된 세션의 상태와 재생 버퍼를 남겨 두는 시간. 지나면 목록에서 지운다. 기본 60초. */
+  readonly exitedRetentionMs?: number;
 }
 
 export interface CreateSessionRequest {
@@ -90,6 +92,7 @@ interface Session {
   generation: number;
   stoppingGeneration: number | null;
   stopPromise: Promise<void> | null;
+  termination: { readonly attempts: number; readonly failed: boolean } | null;
   listeners: PtyDisposable[];
   exitWaiters: (() => void)[];
   seq: number;
@@ -145,6 +148,7 @@ export class PtySessionManager {
       resizeDebounceMs: options.resizeDebounceMs ?? 100,
       idleQuietMs: options.idleQuietMs ?? HUB_TIMING.idlePromptQuietMs,
       killGraceMs: options.killGraceMs ?? 3000,
+      exitedRetentionMs: options.exitedRetentionMs ?? 60_000,
     };
     this.events = options.events ?? {};
     let n = 0;
@@ -159,6 +163,10 @@ export class PtySessionManager {
 
   list(): SessionInfo[] {
     return [...this.sessions.values()].map((s) => this.info(s));
+  }
+
+  getTerminationStatus(id: string): Session['termination'] {
+    return this.sessions.get(id)?.termination ?? null;
   }
 
   replay(id: string, afterSeq: number): OutputChunk[] {
@@ -197,6 +205,7 @@ export class PtySessionManager {
       generation: 0,
       stoppingGeneration: null,
       stopPromise: null,
+      termination: null,
       listeners: [],
       exitWaiters: [],
       seq: 0,
@@ -340,6 +349,7 @@ export class PtySessionManager {
 
   // ── 내부 ──────────────────────────────────────────────────────────
   private switchBlockReason(s: Session, to: ModelSelection): string | null {
+    if (s.closing) return '종료 중인 세션은 모델을 전환할 수 없습니다.';
     if (s.sessionRef === null) return 'resume할 CLI 세션 참조가 없어 전환할 수 없습니다.';
     if (s.state !== 'IDLE_PROMPT') return `입력 대기(IDLE_PROMPT) 상태에서만 전환합니다. 현재: ${s.state}`;
     try {
@@ -380,8 +390,11 @@ export class PtySessionManager {
       s.selection = sw.to;
     } catch (err) {
       s.switching = false;
-      this.finalizeExit(s, null);
       const reason = err instanceof Error ? err.message : String(err);
+      if (!s.ptyExited && s.termination?.failed) {
+        return this.emitSwitch(sw, 'failed', highCost, `기존 프로세스를 종료하지 못했습니다: ${reason}`);
+      }
+      this.finalizeExit(s, null);
       return this.emitSwitch(sw, 'failed', highCost, `새 프로세스를 시작하지 못해 세션이 종료되었습니다: ${reason}`);
     }
     s.switching = false;
@@ -403,6 +416,7 @@ export class PtySessionManager {
     const gen = ++s.generation;
     s.pty = pty;
     s.ptyExited = false;
+    s.termination = null;
     s.listeners = [
       pty.onData((data) => {
         if (s.generation === gen) this.handleData(s, data);
@@ -412,6 +426,7 @@ export class PtySessionManager {
   }
 
   private handleData(s: Session, data: string): void {
+    if (s.closing) return;
     const chunk = this.encoder.encode(data);
     const seq = ++s.seq;
     s.ring.push(seq, chunk);
@@ -443,6 +458,7 @@ export class PtySessionManager {
   private handleExit(s: Session, gen: number, exitCode: number): void {
     if (gen !== s.generation) return;
     s.ptyExited = true;
+    if (s.termination?.failed) s.termination = { ...s.termination, failed: false };
     const pty = s.pty;
     // 자식이 스스로 끝나도 ConPTY 핸들을 명시적으로 해제한다(TASK-013 실측).
     if (!s.killRequested && pty !== null) {
@@ -470,6 +486,8 @@ export class PtySessionManager {
     s.resizeTimer = null;
     this.dropPendingSwitches(s.id);
     this.setState(s, 'EXITED');
+    // 마지막 출력을 다시 받아 갈 시간을 준 뒤 버퍼(최대 2 MiB)까지 함께 놓는다. EXITED 세션은 다시 살아나지 않는다.
+    setTimeout(() => this.sessions.delete(s.id), this.opts.exitedRetentionMs).unref();
     this.events.onExit?.({ sessionId: s.id, exitCode });
   }
 
@@ -481,6 +499,7 @@ export class PtySessionManager {
     if (s.stopPromise !== null && s.stoppingGeneration === gen) return s.stopPromise;
 
     s.killRequested = true;
+    const attempts = (s.termination?.attempts ?? 0) + 1;
     const run = (async () => {
       let waiter: (() => void) | null = null;
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -500,10 +519,20 @@ export class PtySessionManager {
         const ok = await Promise.race([exited, timeout]);
         if (timer !== undefined) clearTimeout(timer);
         if (!ok && s.generation === gen && !s.ptyExited) {
-          await this.opts.killTree(pty.pid).catch((err: unknown) => {
-            const detail = err instanceof Error ? err.message : String(err);
-            this.events.onWarning?.({ sessionId: s.id, code: 'KILL_TREE_FAILED', detail: `프로세스 트리 정리 실패(PID ${pty.pid}): ${detail}` });
-          });
+          try { await this.opts.killTree(pty.pid); }
+          catch (cause) {
+            const detail = cause instanceof Error ? cause.message : String(cause);
+            const message = `프로세스 트리 정리 실패(PID ${pty.pid}): ${detail}`;
+            try { this.events.onWarning?.({ sessionId: s.id, code: 'KILL_TREE_FAILED', detail: message }); }
+            catch { /* 경고 콜백 오류는 종료 결과를 바꾸지 않는다. */ }
+            if (s.generation !== gen || s.ptyExited) return;
+            s.termination = { attempts, failed: true };
+            s.closing = true;
+            this.clearIdleTimer(s);
+            this.dropPendingSwitches(s.id);
+            throw new Error(message, { cause });
+          }
+          s.termination = { attempts, failed: false };
           if (s.generation === gen) {
             s.ptyExited = true;
             for (const d of s.listeners) d.dispose();
@@ -511,6 +540,8 @@ export class PtySessionManager {
             const remaining = s.exitWaiters.splice(0);
             for (const w of remaining) w();
           }
+        } else if (s.termination !== null) {
+          s.termination = { attempts, failed: false };
         }
       } finally {
         if (timer !== undefined) clearTimeout(timer);

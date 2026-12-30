@@ -210,10 +210,10 @@ describe('REQ-4 재현', () => {
     const release = deferred<void>();
     vi.mocked(createRestructureService).mockImplementationOnce(deps => actual.createRestructureService({
       ...deps,
-      execute: async (job, before) => {
+      execute: async (job, before, signal) => {
         entered.resolve();
         await release.promise;
-        return deps.execute(job, before);
+        return deps.execute(job, before, signal);
       },
     }));
     const t = await harness();

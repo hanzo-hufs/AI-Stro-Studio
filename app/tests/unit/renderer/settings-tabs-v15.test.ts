@@ -12,6 +12,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { GlobalAppSettings } from '../../../contracts/ipc-channels';
 import { SettingsView } from '../../../src/renderer/components/views/SettingsView';
+import { GuideView } from '../../../src/renderer/components/views/GuideView';
 import { DEMO_DIAGNOSE, DEMO_QUOTA } from '../../../src/renderer/data/demo';
 import type { GlobalData } from '../../../src/renderer/data/useGlobal';
 import {
@@ -68,15 +69,20 @@ function renderSettings(initialTab: SettingsTabId, over: Partial<GlobalAppSettin
   );
 }
 
-describe('TASK-258 REQ-1 / TASK-298 / TASK-461 — logic/settings 전역 7개 카테고리 정의', () => {
-  it('전역 7개 카테고리의 id·label·hint가 정확하다(7번째 guide)', () => {
+describe('TASK-258 REQ-1 / TASK-298 / TASK-461 / TASK-503 / TASK-672 / TASK-676 / TASK-696 — logic/settings 전역 12개 카테고리 정의', () => {
+  it('전역 12개 카테고리의 id·label·hint가 정확하다(1번째 helper, 9번째 remote-pc, 11번째 labs, 12번째 guide)', () => {
     expect(SETTINGS_TABS).toEqual([
+      { id: 'helper', label: '설정 도우미', hint: 'CLI 설치 · 로그인 · API 키 · 초기 안내' },
       { id: 'quota', label: 'AI 요금제 · API', hint: '6-AI 구독 · 한도 감지 · API 토큰' },
       { id: 'dispatch', label: '배정 · 권한대행', hint: '자동 배정 · 모델 추천 · 딥리서치 · 권한대행' },
       { id: 'security', label: '보안 · 기본 권한', hint: '기본 편집 권한 · AI 안전 심사 · 조작 · 개발자 모드' },
       { id: 'away', label: '자리비움', hint: '화면보호기·잠금 자동 감지 · 유휴 대기' },
       { id: 'display', label: '화면 · 오피스 · 알림', hint: '테마 · 글꼴 · 2D 오피스 · 알림' },
-      { id: 'system', label: '시스템 · CLI · 업데이트', hint: 'Claude Code Mode · CLI 진단 · 폴더 · 업데이트' },
+      { id: 'system', label: '시스템 · CLI · 업데이트', hint: 'CLI 진단 · 기본 폴더 · 업데이트 · 로컬 AI' },
+      { id: 'remote-host', label: '원격 호스트 · 모바일', hint: 'Cloudflare 터널 · QR 페어링 · Android 화면' },
+      { id: 'remote-pc', label: '다른 PC 연결 (PC ↔ PC)', hint: '노트북·보조 PC에서 집 메인 PC 접속 · 연결 해제' },
+      { id: 'plugins', label: '플러그인 관리', hint: '전역 플러그인 다운로드 · PC 불러오기 · ON/OFF' },
+      { id: 'labs', label: '실험실', hint: '커스텀 테마 · 용어 도우미 · 드라이브 백업 · Claude Code Mode' },
       { id: 'guide', label: '사용 가이드', hint: '시작 가이드 · 제품 사용설명서' },
     ]);
   });
@@ -91,13 +97,13 @@ describe('TASK-258 REQ-1 / TASK-298 / TASK-461 — logic/settings 전역 7개 �
 });
 
 describe('TASK-258 REQ-2 — 좌측 세로 목차 2단 레이아웃', () => {
-  it('좌측 .settings-nav(role=tablist)에 전역 7개 탭 버튼(label + hint)이 렌더되고 기본 선택은 quota다', () => {
+  it('좌측 .settings-nav(role=tablist)에 전역 12개와 프로젝트 5개 탭 버튼이 렌더되고 기본 선택은 quota다', () => {
     const html = renderSettings('quota');
     expect(html).toContain('class="settings-layout"');
     expect(html).toContain('class="settings-nav"');
     expect(html).toContain('class="settings-main"');
     expect(html).toMatch(/<nav class="settings-nav" role="tablist" aria-label="설정 목차" aria-orientation="vertical">/);
-    expect(html.match(/role="tab"/g)).toHaveLength(7);
+    expect(html.match(/role="tab"/g)).toHaveLength(17);
     for (const t of SETTINGS_TABS) {
       expect(html).toContain(`<span class="settings-nav-label">${t.label}</span>`);
       expect(html).toContain(`<span class="settings-nav-hint">${t.hint}</span>`);
@@ -147,10 +153,10 @@ describe('TASK-258 REQ-2 — 7개 카테고리별 설정 카드 무손실 재배
     expect(html).not.toContain('computer-use-settings');
   });
 
-  it('security: 기본 편집 권한 모드 + 민감 게이트 + Computer Use(고위험)', () => {
+  it('security: 기본 편집 권한 모드 + 자동 안전 보호 규칙 + Computer Use(고위험)', () => {
     const html = renderSettings('security');
     expect(html).toContain('기본 편집 권한 모드');
-    expect(html).toContain('민감 게이트 G-01~G-19');
+    expect(html).toContain('자동 안전 보호 규칙');
     expect(html).toContain('computer-use-settings');
     expect(html).toContain('computer-use-risk-badge');
     expect(html).toContain('aria-label="Claude Computer Use 활성화"');
@@ -158,14 +164,8 @@ describe('TASK-258 REQ-2 — 7개 카테고리별 설정 카드 무손실 재배
     expect(html).not.toContain('Head · Body 권한대행 &amp; 자동 복귀');
   });
 
-  it('project-discord + away: 디스코드 원격 승인(#컨펌함·허용 계정·자동 거절·Google OTP)과 자리비움 모드 분리', () => {
-    const discordHtml = renderSettings('project-discord', {}, 'project');
-    expect(discordHtml).toContain('remote-approval-settings');
-    expect(discordHtml).toContain('통합 컨펌함 (#컨펌함에 질문·게이트·배정까지 받기)');
-    expect(discordHtml).toContain('허용 디스코드 사용자 ID');
-    expect(discordHtml).toContain('자동 거절 시간(분)');
-    expect(discordHtml).toContain('2차 인증 방식');
-    expect(discordHtml).toContain('Google OTP 등록');
+  it('원격 호스트에 OTP 등록을 표시하고 자리비움 설정을 분리한다', () => {
+    expect(renderSettings('remote-host')).toContain('Google OTP 등록');
     const awayHtml = renderSettings('away');
     expect(awayHtml).toContain('자리비움 모드');
     expect(awayHtml).toContain('화면보호기·잠금 시 자동 자리비움 전환');
@@ -210,13 +210,16 @@ describe('TASK-258 REQ-2 — 7개 카테고리별 설정 카드 무손실 재배
     }
   });
 
-  it('guide: 사용 가이드 탭에서 GuideView embedded를 연다', () => {
+  it('guide: 사용 가이드 탭에서 지연 로딩된 GuideView embedded를 연다', () => {
     const html = renderSettings('guide');
-    expect(html).toContain('class="page guide-page is-embedded"');
-    expect(html).toContain('data-guide-section="chapter-1"');
-    expect(html).toContain('📖 사용 가이드');
+    // lazy GuideView는 동기 SSR에서 Suspense 폴백을 렌더하고, 가이드 탭은 선택 상태로 남는다.
+    expect(html).toContain('사용 가이드를 불러오는 중입니다.');
     expect(html).toContain('aria-selected="true" aria-controls="');
     expect(html).toMatch(/aria-selected="true"[^>]*class="settings-nav-item active"><span class="settings-nav-label">사용 가이드<\/span>/);
+    const guideHtml = renderToStaticMarkup(createElement(GuideView, { embedded: true }));
+    expect(guideHtml).toContain('class="page guide-page is-embedded"');
+    expect(guideHtml).toContain('data-guide-section="chapter-1"');
+    expect(guideHtml).toContain('📖 사용 가이드');
   });
 });
 

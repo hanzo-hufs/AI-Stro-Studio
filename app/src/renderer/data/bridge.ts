@@ -2,12 +2,63 @@
  * preload가 노출한 C-02 IPC 브리지 접근. 단독·스모크 모드(preload에 ipc 없음)에서는 null → 데모 데이터로 동작.
  */
 
-import type { AiStroIpcBridge } from '../../../contracts/ipc-channels';
+export type { ProjectRecord, ProjectTransferManifest, ProjectTransferProgress } from '../../../contracts/ipc-channels';
+import type { AiStroIpcBridge, SetupApiKeyProvider, SetupHelperChunk, SetupHelperRequest } from '../../../contracts/ipc-channels';
 import type { CliId } from '../../../contracts/cli-adapter';
+import { createContext, createElement, useContext, useMemo, type ReactNode } from 'react';
 
 export function getIpc(): AiStroIpcBridge | null {
   const host = globalThis as { readonly aiStro?: { readonly ipc?: AiStroIpcBridge } };
   return host.aiStro?.ipc ?? null;
+}
+
+interface IpcScope {
+  readonly ipc: AiStroIpcBridge | null;
+  readonly isRemote: boolean;
+}
+
+/** TASK-679: 화면 일부가 원격 PC의 브리지를 쓰도록 바꾸는 범위. 범위 밖은 항상 로컬 브리지다. */
+const IpcScopeContext = createContext<IpcScope | null>(null);
+
+export function IpcProvider({ value, isRemote = false, children }: {
+  readonly value: AiStroIpcBridge | null;
+  readonly isRemote?: boolean;
+  readonly children?: ReactNode;
+}) {
+  const scope = useMemo(() => ({ ipc: value, isRemote }), [value, isRemote]);
+  return createElement(IpcScopeContext.Provider, { value: scope }, children);
+}
+
+/** React 렌더 밖에서 훅·함수 컴포넌트를 직접 부르는 하네스 테스트에는 컨텍스트가 없다 — 그때는 로컬로 본다. */
+function readIpcScope(): IpcScope | null {
+  try {
+    return useContext(IpcScopeContext);
+  } catch {
+    return null;
+  }
+}
+
+/** 화면 컴포넌트·훅이 쓰는 브리지. Provider 밖에서는 getIpc()와 같다. */
+export function useIpc(): AiStroIpcBridge | null {
+  const scope = readIpcScope();
+  return scope === null ? getIpc() : scope.ipc;
+}
+
+/** 지금 화면이 원격 PC를 조작하는지(로컬 전용 채널은 부르지 않는다). */
+export function useIsRemoteIpc(): boolean {
+  return readIpcScope()?.isRemote ?? false;
+}
+
+export function getSetupHelper() {
+  const ipc = getIpc();
+  if (!ipc) return null;
+  return {
+    setApiKey: (provider: SetupApiKeyProvider, value: string) => ipc.invoke('setup:api-key-set', { provider, value }),
+    clearApiKey: (provider: SetupApiKeyProvider) => ipc.invoke('setup:api-key-clear', { provider }),
+    send: (request: SetupHelperRequest) => ipc.invoke('setup:helper-send', request),
+    abort: () => ipc.invoke('setup:helper-abort', {}),
+    onChunk: (listener: (payload: SetupHelperChunk) => void) => ipc.on('setup:helper-chunk', listener),
+  };
 }
 
 export async function pickAttachments(mode: 'file' | 'folder') {

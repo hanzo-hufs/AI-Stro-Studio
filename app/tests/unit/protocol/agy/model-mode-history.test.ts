@@ -178,7 +178,7 @@ describe('agy-acp 모델 변경(G-19)', () => {
     await answerError(h.child, 'session/set_model', -32602, 'Unknown model');
     await expect(result).resolves.toMatchObject({ accepted: true });
     expect(ofType(h.events, 'session.notice').at(-1)).toMatchObject({ level: 'warning' });
-    expect(ofType(h.events, 'session.bound').at(-1)?.model).toBe('gemini-4-hydrogen-low');
+    expect(ofType(h.events, 'session.bound').at(-1)?.model).toBe('gemini-4-hydrogen');
   });
 
   it('모델 변경 응답을 기다리는 동안의 입력은 busy다(리뷰 LOW-3)', async () => {
@@ -220,7 +220,7 @@ describe('agy-acp 이어받기(session/load)와 loadHistory', () => {
   it('session/load로 붙고, 재생 기록은 실시간 이벤트로 내지 않는다', async () => {
     const h = createAgyHarness();
     const result = await startAgy(h, startRequest({ resume: SESSION_B }), { history: HISTORY });
-    expect(result).toEqual({ providerSessionId: SESSION_B, resumed: true, model: 'gemini-4-hydrogen-low', effort: null });
+    expect(result).toEqual({ providerSessionId: SESSION_B, resumed: true, model: 'gemini-4-hydrogen', effort: 'low' });
     expect(methodsSent(h.child)).toEqual(['initialize', 'session/load', 'session/set_mode']);
     expect(params(requests(h.child, 'session/load')[0])).toEqual({ sessionId: SESSION_B, cwd: 'C:\\work\\cwd', mcpServers: [] });
     expect(types(h.events)).toEqual(['session.bound', 'session.notice']);

@@ -117,7 +117,7 @@ describe('REQ-2·3 Studio · SettingsView 연결(소스 구조)', () => {
   it('Studio는 globalPlans를 resolveGlobalPlans(global.quota, global.settings)로 구하고 모달 바로가기를 설정 화면에 연결한다', () => {
     const text = src('components/shell/Studio.tsx');
     expect(text).toContain('const globalPlans = resolveGlobalPlans(global.quota, global.settings);');
-    expect(text).toContain("onOpenGlobalSettings={() => { setManage(null); openSettings('global', 'quota'); }}");
+    expect(text).toContain("onOpenGlobalSettings={() => { setManage(null); openSettings(project?.id ? 'project' : 'global'); }}");
     expect(text).not.toContain('applyOverrides(');
   });
 

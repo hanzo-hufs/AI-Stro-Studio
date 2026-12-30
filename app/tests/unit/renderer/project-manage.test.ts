@@ -40,8 +40,8 @@ describe('프로젝트 관리 팝업 — 4탭 · 규칙', () => {
     expect(PROJECT_MANAGE_TABS.map((t) => t.label)).toEqual(['개요 요약', '조직·부서', '프로젝트 규칙', '적용 요금제', '위험 구역']);
   });
 
-  it('개별 편집 대상은 START.md · GEMINI.md · CLAUDE.md · GPT.md · DEEPSEEK.md · GROK.md 6종', () => {
-    expect(RULE_FILES).toEqual(['START.md', 'GEMINI.md', 'CLAUDE.md', 'GPT.md', 'DEEPSEEK.md', 'GROK.md']);
+  it('지침 파일 8종을 개별 편집할 수 있다', () => {
+    expect(RULE_FILES).toEqual(['START.md', 'GEMINI.md', 'CLAUDE.md', 'GPT.md', 'DEEPSEEK.md', 'GROK.md', 'AGENTS.md', 'COPILOT.md']);
   });
 
   it('공통 규칙 1칸은 mode common, 개별 파일은 mode single 요청이 된다', () => {

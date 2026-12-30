@@ -6,7 +6,6 @@ import { createAwayMonitor } from '../../../src/main/away/away-monitor';
 import { createChainEngine } from '../../../src/main/chain-engine/engine';
 import { createDispatchQueue, dispatchQueueStorage } from '../../../src/main/ipc/dispatch-queue';
 import { createSafetyClassifier } from '../../../src/main/failover/safety-classifier';
-import { createDiscordGateway, type WsEvent, type WsLike } from '../../../src/main/remote-approval/discord/gateway';
 import { createRestartCheckDelivery } from '../../../src/main/restart/delivery';
 import type { RestartCheckReport } from '../../../src/main/restart/report';
 import { createShutdownController } from '../../../src/main/shutdown/controller';
@@ -85,74 +84,6 @@ describe('TASK-390 stability batch B regressions', () => {
     await queue.flush();
     expect(onError).not.toHaveBeenCalled();
     queue.dispose();
-  });
-
-  it('B08: discord gateway resets resumeUrl/sessionId/sequence after 3 consecutive failures', async () => {
-    const timers: (() => void)[] = [];
-    const urls: string[] = [];
-    let sockets: FakeWs[] = [];
-
-    class FakeWs implements WsLike {
-      private readonly listeners = new Map<string, ((event: WsEvent) => void)[]>();
-      send(): void { /* noop */ }
-      close(): void { /* noop */ }
-      addEventListener(type: 'message' | 'close', listener: (event: WsEvent) => void): void {
-        const list = this.listeners.get(type) ?? [];
-        list.push(listener);
-        this.listeners.set(type, list);
-      }
-      emit(type: 'message' | 'close', event: WsEvent): void {
-        for (const fn of this.listeners.get(type) ?? []) fn(event);
-      }
-    }
-
-    const gateway = createDiscordGateway({
-      token: 'tok',
-      getUrl: async () => 'wss://gateway.discord.gg',
-      createWebSocket: url => {
-        urls.push(url);
-        const ws = new FakeWs();
-        sockets.push(ws);
-        return ws;
-      },
-      setTimer: fn => {
-        timers.push(fn);
-        return () => {
-          const idx = timers.indexOf(fn);
-          if (idx >= 0) timers.splice(idx, 1);
-        };
-      },
-      random: () => 0,
-      onInteraction: () => undefined,
-    });
-
-    gateway.start();
-    await Promise.resolve();
-    const first = sockets[0]!;
-    first.emit('message', {
-      data: JSON.stringify({
-        op: 0,
-        t: 'READY',
-        s: 7,
-        d: { session_id: 'sess-1', resume_gateway_url: 'wss://resume.discord.gg', application: { id: 'a' }, user: { id: 'u' } },
-      }),
-    });
-    expect(gateway.state()).toBe('ready');
-
-    // Trigger 3 consecutive non-fatal closes (1006)
-    for (let i = 0; i < 3; i += 1) {
-      sockets[sockets.length - 1]!.emit('close', { code: 1006 });
-      const next = timers.pop();
-      next?.();
-      await Promise.resolve();
-    }
-
-    // After 3 failures, sessionId/resumeUrl should have been reset so the 4th socket uses base gateway URL.
-    expect(urls.length).toBe(4);
-    expect(urls[1]).toContain('wss://resume.discord.gg');
-    expect(urls[2]).toContain('wss://resume.discord.gg');
-    expect(urls[3]).toContain('wss://gateway.discord.gg');
-    gateway.stop();
   });
 
   it('B10: shutdown controller refuses duplicate forceQuit after quit step is done', async () => {

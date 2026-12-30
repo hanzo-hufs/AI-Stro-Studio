@@ -18,6 +18,7 @@
  * - 계정 정보(이메일·accountId·userId)는 읽거나 내보내지 않는다.
  */
 
+import { publishAvailableModels, type ProviderModelListener } from '../../models/provider-probes';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
@@ -61,6 +62,7 @@ import {
   type JsonRpcInboundRequest,
   type JsonRpcNotification,
 } from '../core/jsonrpc-client';
+import { headDelegationDenial } from './head-delegation-guard';
 import { createNdjsonJsonReader, type NdjsonFramer } from '../core/ndjson-framer';
 import { ProcessRunner, createLaunchEnv, type ProcessExit, type ProcessTreeKiller, type SpawnLike } from '../core/process-runner';
 import { limitApprovalDetail, limitDiff, limitToolInput, limitToolOutput, redactEmails, stringifyForDisplay, truncateChars } from '../core/truncate';
@@ -103,6 +105,9 @@ export interface CodexMcpServerSpec {
 }
 
 export interface CodexAppServerDriverDeps {
+  readonly sessionRole?: 'Head' | 'Body';
+  readonly hasBodyRoles?: boolean;
+  readonly onAvailableModels?: ProviderModelListener;
   /** `codex.cmd`(또는 테스트용 `node`) 실행 파일 절대 경로. */
   readonly command: string;
   /** `codex.cmd --version` 출력 또는 버전 문자열. 알 수 없으면 null. */
@@ -171,7 +176,7 @@ const TITLE_MAX_CHARS = 200;
 const ERROR_MAX_CHARS = 500;
 const STDERR_TAIL_CHARS = 2_000;
 const STDERR_SUMMARY_CHARS = 300;
-const VALID_MODES = new Set<ChatPermissionMode>(['ask', 'accept-edits', 'proactive', 'plan', 'full-access']);
+const VALID_MODES = new Set<ChatPermissionMode>(['ask', 'accept-edits', 'proactive', 'plan', 'full-access', 'custom']);
 const MCP_SERVER_NAME_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 const MCP_ENV_KEY_PATTERN = /^[A-Z_][A-Z0-9_]*$/;
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f\u2028\u2029]/;
@@ -215,6 +220,7 @@ const CODEX_COMPACT_COMMANDS: readonly ProtocolSlashCommand[] = [
 function approvalOriginAllowed(origin: ApprovalOrigin, mode: ChatPermissionMode, decision: ApprovalDecision): boolean {
   if (origin === 'user-click') return true;
   if (origin === 'full-access' && mode === 'full-access' && decision === 'allow-once') return true;
+  if (origin === 'custom-permission' && mode === 'custom' && decision === 'allow-once') return true;
   if (origin === 'proactive-policy' && (mode === 'proactive' || mode === 'full-access') && decision === 'allow-once') return true;
   if (origin === 'head-delegate' && (mode === 'proactive' || mode === 'full-access') && (decision === 'allow-once' || decision === 'deny')) return true;
   return false;
@@ -223,6 +229,13 @@ const NO_ROLLOUT_PATTERN = /no rollout found for thread id/i;
 
 function rec(value: unknown): Json | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Json) : null;
+}
+
+/** 승인 요청의 명령. 구형 `execCommandApproval`은 인자 배열로 온다. */
+function commandText(value: unknown): string | null {
+  if (!Array.isArray(value)) return str(value);
+  const words = value.filter((word): word is string => typeof word === 'string');
+  return words.length === 0 ? null : words.map((word) => /[\s"';|&()]/.test(word) ? `'${word.replaceAll("'", '"')}'` : word).join(' ');
 }
 
 function str(value: unknown): string | null {
@@ -437,9 +450,10 @@ export class CodexAppServerDriver implements ProtocolSessionDriver {
 
     // TASK-397 (DEC-523) · TASK-408 (F-397-03): Codex CLI 기본값 변화와 무관하게 네이티브 전체화면 Computer Use를 항상 차단하고,
     // 앱 창 한정 `ai_stro_desktop` 및 부서 바인딩 MCP를 `-c mcp_servers."<name>".*` 안전 인자로 주입한다.
-    const computerUseArgs = ['-c', 'features.computer_use=false'];
+    // TASK-560: 설치 플러그인의 자동 로딩을 끈다. 직접 지정한 MCP는 별도 설정이다.
+    const featureArgs = ['-c', 'features.computer_use=false', '-c', 'features.plugins=false'];
     const mcpArgs = buildCodexMcpArgs(this.deps.mcpServers);
-    const args = [...(this.deps.prefixArgs ?? []), ...PROTOCOL_BASE_ARGS[ENGINE], ...computerUseArgs, ...mcpArgs];
+    const args = [...(this.deps.prefixArgs ?? []), ...PROTOCOL_BASE_ARGS[ENGINE], ...featureArgs, ...mcpArgs];
     const forbidden = findForbiddenArg(args);
     if (forbidden !== null) {
       throw new ProtocolDriverError('INVALID_INPUT', `금지된 CLI 인자가 포함되어 있습니다: ${forbidden}`);
@@ -516,6 +530,11 @@ export class CodexAppServerDriver implements ProtocolSessionDriver {
     try {
       await rpc.request('initialize', { clientInfo: { name: 'ai-stro', version: '1.0.0' } }, this.timeouts.handshakeMs);
       rpc.notify('initialized');
+      if (this.deps.onAvailableModels) {
+        void rpc.request('model/list', {}, Math.min(this.timeouts.controlMs, 4_000))
+          .then((result) => publishAvailableModels(this.deps.onAvailableModels, result))
+          .catch(() => undefined);
+      }
 
       this.sandboxReady = this.platform !== 'win32';
       if (this.platform === 'win32') {
@@ -595,12 +614,12 @@ export class CodexAppServerDriver implements ProtocolSessionDriver {
       });
       this.emit({ type: 'commands.updated', commands: CODEX_COMPACT_COMMANDS });
 
-      if (this.permissionMode === 'ask') {
+      if (this.permissionMode === 'ask' || this.permissionMode === 'custom') {
         this.emit({
           type: 'session.notice',
           level: 'info',
           code: 'other',
-          text: 'Codex ask 모드에서는 작업 폴더 안 파일 수정이 자동 허용되며, 셸 명령과 범위 밖 수정은 승인·G-06 워처로 보호됩니다.',
+          text: 'Codex ' + (this.permissionMode === 'custom' ? '사용자지정 권한' : 'ask') + ' 모드에서는 작업 폴더 안 파일 수정이 자동 허용되며, 셸 명령과 범위 밖 수정은 승인·G-06 워처로 보호됩니다.',
           gateRule: null,
         });
       }
@@ -1042,7 +1061,7 @@ export class CodexAppServerDriver implements ProtocolSessionDriver {
 
     const approvalId = String(inbound.id);
     const toolCallId = str(params['itemId']) ?? str(params['callId']);
-    const command = str(params['command']);
+    const command = commandText(params['command']);
     const reason = str(params['reason']);
     const cwd = str(params['cwd']);
     const changes = extractFileChanges(params);
@@ -1058,6 +1077,13 @@ export class CodexAppServerDriver implements ProtocolSessionDriver {
       (line): line is string => line !== null,
     );
     const { allowed, denyWireDecision } = parseAvailableDecisions(params['availableDecisions']);
+    if (headDelegationDenial(this.deps, toolName, params, kind === 'command' ? 'execute' : 'edit', command) !== null) {
+      // 사용자 카드를 열지 않고 거절한다. 모델은 거절 결과를 받고 같은 턴에서 지시서 발행으로 이어간다.
+      this.rpc?.respond(inbound.id, { decision: denyWireDecision });
+      if (toolCallId !== null) this.activeTurn.declinedToolIds.add(toolCallId);
+      this.emitDelegationNotice();
+      return;
+    }
     const gateRules = approvalGateRules({
       kind: kind === 'file-change' ? 'edit' : 'execute',
       command,
@@ -1091,6 +1117,16 @@ export class CodexAppServerDriver implements ProtocolSessionDriver {
     });
   }
 
+  private emitDelegationNotice(): void {
+    this.emit({
+      type: 'session.notice',
+      level: 'warning',
+      code: 'other',
+      text: 'Head가 다른 AI를 셸로 직접 실행하려고 해 막았습니다. 실무 작업은 지시서로 Body 세션에 배정합니다.',
+      gateRule: null,
+    });
+  }
+
   private handleNotification(notification: JsonRpcNotification): void {
     const params = rec(notification.params) ?? {};
     const turnId = this.activeTurn?.turnId ?? str(params['turnId']);
@@ -1110,6 +1146,13 @@ export class CodexAppServerDriver implements ProtocolSessionDriver {
           const changes = extractFileChanges(item);
           const title = oneLine(command ?? changes[0]?.path ?? str(item['query']) ?? type);
           const input = command ?? stringifyForDisplay(item['arguments'] ?? item['input'] ?? item['query'] ?? '');
+          // 승인 요청이 오지 않는 전체 접근 모드에서는 실행 시작을 보고 막는다(샌드박스 모드는 네트워크가 막혀 있다).
+          if (type === 'commandExecution' && this.activeTurn !== null && !this.activeTurn.interruptRequested
+            && sandboxForMode(this.permissionMode, this.sandboxReady).sandbox === 'danger-full-access'
+            && headDelegationDenial(this.deps, type, item, 'execute', commandText(item['command'])) !== null) {
+            this.emitDelegationNotice();
+            void this.interrupt();
+          }
           this.emit({
             type: 'tool.started',
             turnId,
@@ -1302,6 +1345,7 @@ export class CodexAppServerDriver implements ProtocolSessionDriver {
   private finalizeExit(exit: ProcessExit): void {
     if (this.exited) return;
     this.exited = true;
+    this.settleCompact(false, null, 'exited');
     this.expireOpenApprovals();
     const pendingTurn = this.activeTurn;
     if (pendingTurn !== null) this.clearTurnTimers(pendingTurn);

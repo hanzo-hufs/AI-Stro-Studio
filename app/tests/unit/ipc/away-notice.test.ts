@@ -94,4 +94,19 @@ describe('자리비움 안내', () => {
       '[자리비움 모드 OFF] 사용자가 복귀했습니다.\n- 자리비움 중 완료한 작업 내역과 보류 중인 질문을 한 번에 모아 브리핑해 주세요.',
     );
   });
+
+  it('hasPending()과 flush() 반환값으로 대기 중인 자리비움 지시문을 예약 메시지보다 최우선 발송할 수 있다', async () => {
+    const { notice, send, setTarget } = setup(busy);
+    expect(notice.hasPending()).toBe(false);
+    await notice.changed(off, on);
+    expect(notice.hasPending()).toBe(true);
+    expect(await notice.flush()).toBe(false);
+    expect(notice.hasPending()).toBe(true);
+
+    setTarget(idle);
+    expect(await notice.flush()).toBe(true);
+    expect(notice.hasPending()).toBe(false);
+    expect(send).toHaveBeenCalledExactlyOnceWith('head', buildAwayNotice(on));
+    expect(await notice.flush()).toBe(false);
+  });
 });

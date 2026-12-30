@@ -12,6 +12,7 @@ import {
   formatClockHHMM,
   resolveAmbientTimeBucket,
   shouldShowAwayScreensaver,
+  type AwayScreensaverBotPopupData,
 } from '../../../src/renderer/components/office/AwayScreensaverShell';
 
 const noop = () => undefined;
@@ -123,6 +124,166 @@ describe('REQ-1 AwayScreensaverShell SSR 렌더 검증', () => {
     expect(html).toContain('총괄 지휘실');
     expect(html).toContain('응답 중');
     expect(html).toContain('활성 Head 세션이 없어 미니 대화창을 표시할 수 없습니다.');
+  });
+});
+
+describe('TASK-598 통합 컨펌함 팝업 모달', () => {
+  const base = {
+    projectName: 'AI-Stro',
+    awayStartedAt: null,
+    busyCount: 0,
+    totalCount: 1,
+    estop: false,
+    officeContent: createElement('div', null, 'OFFICE'),
+    onTemporaryExit: noop,
+    onExitAway: noop,
+    onToggleEstop: noop,
+  };
+
+  it('approvalModalOpen=true면 dialog·헤더·건수 배지·본문·닫기 버튼이 렌더되고 false면 미렌더', () => {
+    const open = renderToStaticMarkup(createElement(AwayScreensaverShell, {
+      ...base,
+      approvalModalOpen: true,
+      approvalCount: 3,
+      approvalContent: createElement('div', null, 'APPROVAL-BODY'),
+      onCloseApprovalModal: noop,
+    }));
+    expect(open).toContain('role="dialog"');
+    expect(open).toContain('aria-modal="true"');
+    expect(open).toContain('aria-label="통합 컨펌함 팝업"');
+    expect(open).toContain('통합 컨펌함');
+    expect(open).toContain('away-ss-approval-count');
+    expect(open).toContain('APPROVAL-BODY');
+    expect(open).toContain('닫기');
+
+    const closed = renderToStaticMarkup(createElement(AwayScreensaverShell, {
+      ...base,
+      approvalModalOpen: false,
+      approvalCount: 3,
+      approvalContent: createElement('div', null, 'APPROVAL-BODY'),
+    }));
+    expect(closed).not.toContain('away-ss-approval-backdrop');
+    expect(closed).not.toContain('APPROVAL-BODY');
+
+    const zero = renderToStaticMarkup(createElement(AwayScreensaverShell, {
+      ...base,
+      approvalModalOpen: true,
+      approvalCount: 0,
+      approvalContent: createElement('div', null, 'X'),
+    }));
+    expect(zero).not.toContain('away-ss-approval-count');
+  });
+
+  it('Studio.tsx: 화면보호기 모드 컨펌 보드 클릭이 팝업을 열고 ApprovalCenterView를 재사용한다', () => {
+    const studio = readRenderer('components/shell/Studio.tsx');
+    expect(studio).toContain('isScreensaver ? () => setAwayApprovalOpen(true) : openApprovals');
+    expect(studio).toContain('renderOfficeViewNode(true, true)');
+    expect(studio).toContain('approvalModalOpen={awayApprovalOpen}');
+    expect(studio).toContain('onCloseApprovalModal={() => setAwayApprovalOpen(false)}');
+    expect(studio).toContain('if (!screensaverActive) setAwayApprovalOpen(false);');
+    expect(studio.match(/<ApprovalCenterView/g) ?? []).toHaveLength(1);
+  });
+
+  it('DEC-33: 신규 컨펌 팝업 CSS 규칙에 HEX 0건', () => {
+    const css = readRenderer('styles/v19-away-screensaver.css');
+    const block = css.slice(css.indexOf('TASK-598'));
+    expect(block.length).toBeGreaterThan(0);
+    expect(block.match(HEX_LITERAL) ?? []).toHaveLength(0);
+  });
+});
+
+describe('TASK-613 화면보호기 봇 클릭 간략 정보 팝업', () => {
+  const base = {
+    projectName: 'AI-Stro',
+    awayStartedAt: null,
+    busyCount: 1,
+    totalCount: 3,
+    estop: false,
+    officeContent: createElement('div', null, 'OFFICE'),
+    onTemporaryExit: noop,
+    onExitAway: noop,
+    onToggleEstop: noop,
+  };
+
+  const samplePopup: AwayScreensaverBotPopupData = {
+    key: 'bot-ui',
+    dept: 'UI·프론트엔드팀',
+    rankLabel: 'Body',
+    cliLabel: 'Gemini',
+    modelLabel: 'gemini-4-neon + medium',
+    statusLabel: '작업 중',
+    statusTone: 'work',
+    taskSummary: 'TASK-613 · 화면보호기 봇 팝업 구현 처리 중',
+    quotaSummary: '84%',
+    actingLabel: '대행 중: Claude',
+  };
+
+  it('botPopup이 전달되면 dialog·부서명·AI·모델·상태 배지·작업 요약·한도 요약·대행 배지·버튼이 렌더된다', () => {
+    const html = renderToStaticMarkup(createElement(AwayScreensaverShell, {
+      ...base,
+      botPopup: samplePopup,
+      onCloseBotPopup: noop,
+      onOpenBotChat: noop,
+    }));
+
+    expect(html).toContain('role="dialog"');
+    expect(html).toContain('aria-modal="true"');
+    expect(html).toContain('aria-label="봇 간략 정보"');
+    expect(html).toContain('UI·프론트엔드팀');
+    expect(html).toContain('Body · Gemini');
+    expect(html).toContain('gemini-4-neon + medium');
+    expect(html).toContain('away-ss-bot-status tone-work');
+    expect(html).toContain('작업 중');
+    expect(html).toContain('TASK-613 · 화면보호기 봇 팝업 구현 처리 중');
+    expect(html).toContain('84%');
+    expect(html).toContain('대행 중: Claude');
+    expect(html).toContain('💬 채팅 열기');
+    expect(html).toContain('닫기');
+  });
+
+  it('botPopup이 null/미전달이면 팝업이 렌더되지 않으며 taskSummary/quotaSummary 미전달 시 기본 상태만 표시된다', () => {
+    const emptyNull = renderToStaticMarkup(createElement(AwayScreensaverShell, {
+      ...base,
+      botPopup: null,
+    }));
+    expect(emptyNull).not.toContain('away-ss-bot-backdrop');
+    expect(emptyNull).not.toContain('aria-label="봇 간략 정보"');
+
+    const emptyOmitted = renderToStaticMarkup(createElement(AwayScreensaverShell, base));
+    expect(emptyOmitted).not.toContain('away-ss-bot-backdrop');
+
+    const minimal = renderToStaticMarkup(createElement(AwayScreensaverShell, {
+      ...base,
+      botPopup: {
+        key: 'bot-idle',
+        dept: '백엔드팀',
+        rankLabel: 'Head',
+        cliLabel: 'Claude',
+        modelLabel: 'claude-opus-4',
+        statusLabel: '입력 대기',
+        statusTone: 'ready',
+      },
+    }));
+    expect(minimal).toContain('대기 중');
+    expect(minimal).not.toContain('남은 한도');
+    expect(minimal).not.toContain('away-ss-bot-acting');
+  });
+
+  it('Studio.tsx 소스 가드: awayBotKey, isScreensaver 시 setAwayBotKey, onOpenBotChat 배선이 존재한다', () => {
+    const studio = readRenderer('components/shell/Studio.tsx');
+    expect(studio).toContain('const [awayBotKey, setAwayBotKey] = useState<string | null>(null);');
+    expect(studio).toContain('if (isScreensaver) {');
+    expect(studio).toContain('setAwayBotKey(k);');
+    expect(studio).toContain('botPopup={awayBotPopup}');
+    expect(studio).toContain('onCloseBotPopup={() => setAwayBotKey(null)}');
+    expect(studio).toContain('onOpenBotChat={(k) => {');
+  });
+
+  it('DEC-33 정적 가드: TASK-613 팝업 CSS 블록에 HEX 리터럴이 0건이다', () => {
+    const css = readRenderer('styles/v19-away-screensaver.css');
+    const block = css.slice(css.indexOf('TASK-613'));
+    expect(block.length).toBeGreaterThan(0);
+    expect(block.match(HEX_LITERAL) ?? []).toHaveLength(0);
   });
 });
 

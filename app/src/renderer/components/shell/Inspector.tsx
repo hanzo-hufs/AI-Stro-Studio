@@ -1,6 +1,6 @@
 /** Zone 4 · 오른쪽 인스펙터: 새 지시서 배정 컨펌(DEC-41) · 세션 대기열 요약 · 계약 감시 · 승인함 요약 · 산출물 목록. */
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { CliId } from '../../../../contracts/cli-adapter';
 import type { BotConditionTier, GateOpenedPayload, McpRoleRuntimeStatus, ModelSwitchStatePayload, PersonalPlansConfig, PreviewEntry, QueueItem } from '../../../../contracts/ipc-channels';
 import type { PreviewSource } from '../../../../contracts/preview-viewer';
@@ -15,6 +15,7 @@ import { formatReportQueueClock, reportQueueHeading, reportQueueItems, reportQue
 import { formatMcpSkipReason } from '../../logic/mcp-org-intro';
 import { sourceLabel } from '../../logic/preview-links';
 import { DispatchConfirmCard } from './DispatchConfirmCard';
+import { useStableHandlers } from '../../data/useStudio';
 import {
   deserializeInspectorCollapsed,
   INSPECTOR_COLLAPSED_STORAGE_KEY,
@@ -63,6 +64,10 @@ export interface DispatchContext {
   readonly onDismiss: (taskId: string) => void;
   /** taskId → 지시서 한 줄 요약(DEC-230). 봇 인스펙터가 "TASK-NNN · 요약 처리 중"을 만들 때 쓴다. */
   readonly taskTitles?: Readonly<Record<string, string>>;
+  /** 미로그인 상태에서 [로그인] 바로가기 콜백(선택). */
+  readonly onLoginCli?: (cli: CliId) => void;
+  /** 담당 부서 없음 상태에서 [조직도에서 부서 추가] 바로가기 콜백(선택). */
+  readonly onAddDepartment?: (ai: IssuedTask['ai']) => void;
 }
 
 interface Props {
@@ -102,9 +107,11 @@ interface Props {
   readonly reportLedger?: Readonly<Record<string, import('../../logic/report-ledger').LedgerTask>>;
   /** TASK-396(DEC-519): 선택된 부서의 실제 MCP 연결·건너뜀 실시간 상태. */
   readonly mcpRoleStatus?: McpRoleRuntimeStatus;
+  /** UX-G04: 개발자 모드 ON일 때만 내부 코드(계약서 감시·G-19·G-07 등)를 노출한다. */
+  readonly developerMode?: boolean;
 }
 
-export function Inspector({ session, queue, queueCap, contracts, gates, switches, previews, newPreviewPaths, dispatch, taskTitles, onApprovals, onPreview, proposalSlot, memoScope = 'default', collapsed: collapsedProp, onToggleCollapsed, onSendMemoToHead, headTarget, reportLedger, mcpRoleStatus }: Props) {
+const MemoInspector = memo(function InspectorView({ session, queue, queueCap, contracts, gates, switches, previews, newPreviewPaths, dispatch, taskTitles, onApprovals, onPreview, proposalSlot, memoScope = 'default', collapsed: collapsedProp, onToggleCollapsed, onSendMemoToHead, headTarget, reportLedger, mcpRoleStatus, developerMode = false }: Props) {
   // TASK-203(DEC-272): 우측 인스펙터 40px 아이콘 스트립 접기/펼치기. 제어 prop이 있으면 Studio 상태를 쓰고, 없으면 내부 상태(localStorage)를 쓴다.
   const [selfCollapsed, setSelfCollapsed] = useState<boolean>(() => loadPanelCollapsed(undefined, INSPECTOR_PANEL_COLLAPSED_STORAGE_KEY));
   const panelCollapsed = collapsedProp ?? selfCollapsed;
@@ -193,9 +200,10 @@ export function Inspector({ session, queue, queueCap, contracts, gates, switches
     memoAppliedHeightRef.current = next;
     el.style.setProperty('--idea-memo-height', `${next}px`);
   };
+  // TASK-731(GM05): 글이 바뀌거나 입력칸이 다시 나타날 때만 높이를 잰다(패널·메모 접힘은 입력칸을 새로 만든다).
   useMeasureLayoutEffect(() => {
     applyMemoHeight();
-  });
+  }, [memoDraft, editingMemoId, editingMemoDraft, memoScope, panelCollapsed, collapsed.memo]);
   useEffect(() => {
     const el = memoInputRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
@@ -309,6 +317,8 @@ export function Inspector({ session, queue, queueCap, contracts, gates, switches
         return res;
       }}
       onDismiss={onDismiss}
+      onLoginCli={dispatch.onLoginCli}
+      onAddDepartment={dispatch.onAddDepartment}
     />
   );
 
@@ -341,16 +351,18 @@ export function Inspector({ session, queue, queueCap, contracts, gates, switches
             📝
             {memos.length > 0 && <span className="insp-strip-badge mono">{memos.length}</span>}
           </button>
-          <button
-            type="button"
-            className={`insp-strip-btn${contractWarnings > 0 ? ' has-warn' : ''}`}
-            aria-label={`계약서 감시 경고 ${contractWarnings}건`}
-            title={`계약서 감시 경고 ${contractWarnings}건`}
-            onClick={expandPanel}
-          >
-            <IconSession />
-            {contractWarnings > 0 && <span className="insp-strip-badge tone-err mono">{contractWarnings}</span>}
-          </button>
+          {developerMode && (
+            <button
+              type="button"
+              className={`insp-strip-btn${contractWarnings > 0 ? ' has-warn' : ''}`}
+              aria-label={`계약서 감시 경고 ${contractWarnings}건`}
+              title={`계약서 감시 경고 ${contractWarnings}건`}
+              onClick={expandPanel}
+            >
+              <IconSession />
+              {contractWarnings > 0 && <span className="insp-strip-badge tone-err mono">{contractWarnings}</span>}
+            </button>
+          )}
         </div>
       </aside>
     );
@@ -432,7 +444,7 @@ export function Inspector({ session, queue, queueCap, contracts, gates, switches
                 추가
               </button>
             </div>
-            <div className="small muted idea-memo-note">메모는 이 PC에만 저장되며, Head에게 보내기를 누른 메모만 Head에게 전달됩니다. 저장된 메모는 우클릭하여 수정할 수 있습니다</div>
+            <div className="small muted idea-memo-note">메모는 이 PC에만 저장되며, Head에게 보내기를 누른 메모만 Head에게 전달됩니다. [수정] 버튼이나 우클릭으로 수정할 수 있습니다.</div>
             {!headAvailability.canSend && (
               <div className="small muted idea-memo-head-blocked" role="note">
                 Head에게 보내기: {headAvailability.reason}
@@ -511,6 +523,14 @@ export function Inspector({ session, queue, queueCap, contracts, gates, switches
                         )}
                         <button
                           type="button"
+                          className="link-btn idea-memo-edit"
+                          aria-label={`${summary} 수정`}
+                          onClick={() => startMemoEdit(memo)}
+                        >
+                          수정
+                        </button>
+                        <button
+                          type="button"
                           className="link-btn idea-memo-send"
                           disabled={!headAvailability.canSend}
                           title={headAvailability.canSend ? 'Head 세션에 이 메모를 보내 논의합니다' : headAvailability.reason}
@@ -553,14 +573,14 @@ export function Inspector({ session, queue, queueCap, contracts, gates, switches
           aria-controls="inspector-section-active"
           onClick={() => setActiveCollapsed((v) => !v)}
         >
-          <span>{`현재 진행 중${session ? ` · ${session.title}` : ''}`}</span>
+          <span>{`${isHeadSession ? '현재 확인 중인 보고서' : '현재 진행 중'}${session ? ` · ${session.title}` : ''}`}</span>
           <span className="inspector-head-trailing">
             <span className={`pill ${activeQueue.length > 0 ? 'tone-run' : 'tone-muted'}`}>{activeQueue.length}건</span>
             {activeCollapsed ? ' ▸' : ' ▾'}
           </span>
         </button>
         {!activeCollapsed && <div className="ins-list">
-          {activeQueue.length === 0 && <div className="small muted">진행 중인 작업 없음</div>}
+          {activeQueue.length === 0 && <div className="small muted">{isHeadSession ? '확인 중인 보고서 없음' : '진행 중인 작업 없음'}</div>}
           {activeQueue.map((q) => (
             <div className="card" key={q.taskId}>
               <div className="ins-row">
@@ -634,35 +654,39 @@ export function Inspector({ session, queue, queueCap, contracts, gates, switches
         )}
       </section>
 
-      <section id="inspector-section-contracts">
-        {head('contracts', '계약서 감시', contractWarnings > 0 ? <span className="pill tone-err">{contractWarnings}</span> : null)}
-        {!isCollapsed('contracts') && <div className="card ins-list">
-          {contracts.length === 0 && <div className="small muted">허브 워처 이벤트 대기 중</div>}
-          {contracts.map((c) => (
-            <div className="ins-row" key={c.id}>
-              <span className="mono small">
-                {c.id} {c.version}
-              </span>
-              <span className={`pill ${c.ok ? 'tone-done' : 'tone-err'}`}>{c.ok ? '✓ 고정' : '■ 불일치'}</span>
-            </div>
-          ))}
-        </div>}
+      <section id="inspector-section-contracts" hidden={!developerMode}>
+        {developerMode && (
+          <>
+            {head('contracts', '계약서 감시', contractWarnings > 0 ? <span className="pill tone-err">{contractWarnings}</span> : null)}
+            {!isCollapsed('contracts') && <div className="card ins-list">
+              {contracts.length === 0 && <div className="small muted">허브 워처 이벤트 대기 중</div>}
+              {contracts.map((c) => (
+                <div className="ins-row" key={c.id}>
+                  <span className="mono small">
+                    {c.id} {c.version}
+                  </span>
+                  <span className={`pill ${c.ok ? 'tone-done' : 'tone-err'}`}>{c.ok ? '✓ 고정' : '■ 불일치'}</span>
+                </div>
+              ))}
+            </div>}
+          </>
+        )}
       </section>
 
       <section id="inspector-section-approvals">
-        {head('approvals', `민감 게이트 · 승격 (${gates.length + pending.length})`, (
+        {head('approvals', `${developerMode ? '민감 게이트 · 승격' : '안전 확인 대기'} (${gates.length + pending.length})`, (
           <button type="button" className="link-btn" onClick={(e) => { e.stopPropagation(); onApprovals(); }}>통합 컨펌함 열기</button>
         ))}
         {!isCollapsed('approvals') && <div className="ins-list">
           {pending.map((s) => (
             <button type="button" key={s.switchId} className="card warn file-btn" onClick={onApprovals}>
-              <span>G-19 초고비용 승격 · {s.to.model}</span>
+              <span>{developerMode ? `G-19 초고비용 승격 · ${s.to.model}` : `고비용 모델 사용 확인 · ${s.to.model}`}</span>
             </button>
           ))}
           {gates.slice(0, 4).map((g) => (
             <button type="button" key={g.gateId} className={`card file-btn ${g.ruleId === 'G-07' ? 'err' : 'warn'}`} onClick={onApprovals}>
               <span>
-                {g.ruleId} · {GATE_LABELS[g.ruleId] ?? ''}
+                {developerMode ? `${g.ruleId} · ${GATE_LABELS[g.ruleId] ?? ''}` : (GATE_LABELS[g.ruleId] ?? '안전 확인 필요')}
               </span>
             </button>
           ))}
@@ -683,4 +707,8 @@ export function Inspector({ session, queue, queueCap, contracts, gates, switches
       </section>
     </aside>
   );
+});
+
+export function Inspector(props: Props) {
+  return <MemoInspector {...useStableHandlers(props)} />;
 }

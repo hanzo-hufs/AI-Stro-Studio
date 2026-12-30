@@ -112,7 +112,7 @@ it('설정, 헤더, Head 대화 및 접힌 미니 지휘실의 렌더러 배선�
   const [settings, studio, stage, chat, away, css] = await Promise.all(
     files.map(file => readFile(new URL(file, renderer), 'utf8')),
   );
-  expect(settings).toContain('<DiscordHeadChatSettings');
+  expect(settings).toContain('<RemoteTotpSettings />');
   expect(settings).toContain('<DeveloperModePanel');
   expect(studio).toContain('<DevModeBadge enabled');
   expect(studio).toContain("renderSessionStageNode(headSession.key, 'first', visible)");

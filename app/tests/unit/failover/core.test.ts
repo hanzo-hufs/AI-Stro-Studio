@@ -135,8 +135,8 @@ describe('model tier matcher', () => {
         const expected = {
           claude: {
             light: 'haiku',
-            standard: 'claude-sonnet-5-5',
-            high: 'claude-sonnet-5-5',
+            standard: 'claude-sonnet-5-6',
+            high: 'claude-sonnet-5-6',
             flagship: 'claude-fable-5-2',
           },
           codex: {

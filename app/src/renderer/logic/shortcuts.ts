@@ -59,8 +59,8 @@ export const SHORTCUT_REGISTRY: readonly ShortcutDefinition[] = [
   {
     id: 'interrupt-send',
     keys: 'Ctrl+Enter',
-    label: '진행 중 바로 끼어들기',
-    description: '응답 중인 대화에서 입력한 메시지를 바로 끼어들어 전송합니다.',
+    label: '진행 중 강제 전송',
+    description: '응답 중인 대화에서 입력한 메시지를 강제 전송합니다.',
     scope: 'composer',
   },
   {

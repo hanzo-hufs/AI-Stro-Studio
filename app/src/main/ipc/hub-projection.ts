@@ -7,7 +7,7 @@ export { CLOSED_TASK_STATUSES } from '../hub-watcher/plan-parser';
 
 /**
  * 허브 워처 이벤트 → 렌더러용 투영(TASK-019 REQ-1).
- * - 모든 이벤트는 hub:event로 그대로 푸시, 대기열이 바뀌면 queue:changed.
+ * - 미종결 지시서와 기타 허브 이벤트를 푸시하고 대기열이 바뀌면 queue:changed를 발행한다.
  * - 대기열: 발행된 작업 중 완료 보고(COMPLETE)·검수완료가 아닌 것. AI 순서(claude→codex→gemini→copilot→deepseek) · 작업 번호 순.
  * - 산출물: deliverable.detected를 경로 기준으로 중복 제거하고 최신 감지를 앞에 둔다.
  */
@@ -30,7 +30,6 @@ const REPORT_STATUS: Partial<Record<ReportState, string>> = {
   IN_PROGRESS: '진행중', DRAFT: '진행중', SETTLING: '진행중', STALE: '응답 없음',
   MALFORMED: '보고서 형식 확인 필요',
 };
-const MAX_PREVIEWS = 200;
 
 function closedWithReport(status: string | undefined, report: ReportState | null): boolean {
   if (report === 'COMPLETE') return true;
@@ -40,7 +39,7 @@ function closedWithReport(status: string | undefined, report: ReportState | null
 }
 
 function taskNumber(taskId: string): number {
-  const m = /^TASK-(\d{3})(?:-(R|H)(\d+))?$/.exec(taskId);
+  const m = /^TASK-(\d{3,})(?:-(R|H)(\d+))?$/.exec(taskId);
   if (m === null) return Number.MAX_SAFE_INTEGER;
   const sub = m[3] ? Number(m[3]) : 0;
   return Number(m[1]) * 1000 + (m[2] === 'H' ? 500 + sub : sub);
@@ -50,6 +49,7 @@ export interface HubProjectionDeps {
   readonly push: <C extends IpcEventChannel>(channel: C, payload: IpcEventMap[C]) => void;
   readonly queueCoalesceMs?: number;
   readonly shouldPublishQueue?: () => boolean;
+  readonly bufferInitialIssued?: boolean;
 }
 
 export function createHubProjection(deps: HubProjectionDeps) {
@@ -60,12 +60,14 @@ export function createHubProjection(deps: HubProjectionDeps) {
   // TASK-335: Body 세션에 착수 요청이 실제로 전달된 작업. 보고서 파일이 생기기 전에도 '진행중'으로 보이게 하고 `발행됨` 재도착에 덮이지 않게 한다.
   const dispatchedTasks = new Set<string>();
   let archiveClosed: ReadonlySet<string> = new Set();
-  let previews: PreviewEntry[] = [];
+  const previews = new Map<string, PreviewEntry>();
   let planRev: number | null = null;
   let queueTimer: ReturnType<typeof setTimeout> | undefined;
+  let buffering = deps.bufferInitialIssued ?? false;
+  const initialIssued = new Map<string, Extract<HubEvent, { type: 'task.issued' }>>();
 
   function publishQueue(): void {
-    if (deps.shouldPublishQueue?.() === false) return;
+    if (buffering || deps.shouldPublishQueue?.() === false) return;
     const delay = deps.queueCoalesceMs ?? 0;
     if (delay <= 0) {
       deps.push('queue:changed', { items: queue() });
@@ -85,6 +87,7 @@ export function createHubProjection(deps: HubProjectionDeps) {
   }
 
   function queue(): QueueItem[] {
+    if (buffering) return [];
     const open = [...tasks.values()].filter((t) => !t.closed && !archiveClosed.has(t.taskId))
       .sort((a, b) => AI_ORDER[a.ai] - AI_ORDER[b.ai] || taskNumber(a.taskId) - taskNumber(b.taskId));
     const position: Record<AiId, number> = { claude: 0, codex: 0, gemini: 0, copilot: 0, deepseek: 0, grok: 0 };
@@ -155,7 +158,8 @@ export function createHubProjection(deps: HubProjectionDeps) {
           detectedAt: event.detectedAt,
         };
         const key = event.path.toLowerCase();
-        previews = [entry, ...previews.filter((p) => (p.source.type === 'file' ? p.source.path : p.source.url).toLowerCase() !== key)].slice(0, MAX_PREVIEWS);
+        previews.delete(key);
+        previews.set(key, entry);
         return false;
       }
       default:
@@ -201,12 +205,28 @@ export function createHubProjection(deps: HubProjectionDeps) {
         return;
       }
       const changed = apply(event);
-      if (event.type === 'task.issued' && archiveClosed.has(event.taskId)) {
-        if (changed) publishQueue();
-        return;
+      if (event.type === 'task.issued') {
+        if (buffering) {
+          initialIssued.set(event.taskId, event);
+          return;
+        }
+        if (tasks.get(event.taskId)?.closed || archiveClosed.has(event.taskId)) {
+          if (changed) publishQueue();
+          return;
+        }
       }
       deps.push('hub:event', event);
       if (changed) publishQueue();
+    },
+    flushInitialIssued(): void {
+      if (!buffering) return;
+      buffering = false;
+      for (const [taskId, event] of initialIssued) {
+        const row = tasks.get(taskId);
+        if (row && !row.closed && !archiveClosed.has(taskId)) deps.push('hub:event', event);
+      }
+      initialIssued.clear();
+      if (queue().length > 0) publishQueue();
     },
     queue,
     /** TASK-335: Body 세션에 착수 요청이 전달된 작업을 기록한다. 이미 등록된 `발행됨` 행은 즉시 '진행중'으로 올리고 대기열 변경을 푸시한다. */
@@ -223,7 +243,8 @@ export function createHubProjection(deps: HubProjectionDeps) {
       dispatchedTasks.delete(taskId);
     },
     previews(kinds?: readonly PreviewKind[]): PreviewEntry[] {
-      return kinds === undefined ? [...previews] : previews.filter((p) => kinds.includes(p.source.kind));
+      const newest = [...previews.values()].reverse();
+      return kinds === undefined ? newest : newest.filter((p) => kinds.includes(p.source.kind));
     },
     planRev: (): number | null => planRev,
     task(taskId: string) {
@@ -244,11 +265,13 @@ export function createHubProjection(deps: HubProjectionDeps) {
     reset(): void {
       cancelPendingQueue();
       tasks.clear();
+      initialIssued.clear();
+      buffering = deps.bufferInitialIssued ?? false;
       earlyReports.clear();
       earlyStatuses.clear();
       dispatchedTasks.clear();
       archiveClosed = new Set();
-      previews = [];
+      previews.clear();
       planRev = null;
     },
   };

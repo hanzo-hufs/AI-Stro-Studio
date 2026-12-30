@@ -236,19 +236,20 @@ describe('프로젝트 문서(REQ-2 · REQ-4)', () => {
 describe('진단: 키 감지 여부만(REQ-2 · REQ-4)', () => {
   const locate = async (name: string) => (name === 'claude' || name === 'git' ? path.resolve('bin', name) : null);
   const run = async () => ({ exitCode: 0, stdout: 'version 2.1.332' });
+  const deps = { locate, run, env: {} };
 
   it('deepseek 항목은 boolean 둘뿐이고 키 값·길이·앞 글자는 결과 어디에도 없다', async () => {
-    const result = await diagnoseSetup({ locate, run, deepseekKeyDetected: () => SECRET.length > 0 });
+    const result = await diagnoseSetup({ ...deps, deepseekKeyDetected: () => SECRET.length > 0 });
     expect(result.deepseek).toEqual({ claudeInstalled: true, keyDetected: true });
     expect(JSON.stringify(result)).not.toContain(SECRET);
     expect(JSON.stringify(result)).not.toContain('sk-');
-    expect((await diagnoseSetup({ locate, run, deepseekKeyDetected: () => false })).deepseek).toEqual({ claudeInstalled: true, keyDetected: false });
+    expect((await diagnoseSetup({ ...deps, deepseekKeyDetected: () => false })).deepseek).toEqual({ claudeInstalled: true, keyDetected: false });
   });
 
   it('감지 함수가 없으면 항목이 없고(기존 응답 모양), 던지면 키 없음으로 본다', async () => {
-    expect(Object.keys(await diagnoseSetup({ locate, run }))).not.toContain('deepseek');
-    expect((await diagnoseSetup({ locate, run, deepseekKeyDetected: () => { throw new Error('boom'); } })).deepseek?.keyDetected).toBe(false);
-    expect((await diagnoseSetup({ locate: async () => null, run, deepseekKeyDetected: () => true })).deepseek).toEqual({ claudeInstalled: false, keyDetected: true });
+    expect(Object.keys(await diagnoseSetup(deps))).not.toContain('deepseek');
+    expect((await diagnoseSetup({ ...deps, deepseekKeyDetected: () => { throw new Error('boom'); } })).deepseek?.keyDetected).toBe(false);
+    expect((await diagnoseSetup({ ...deps, locate: async () => null, deepseekKeyDetected: () => true })).deepseek).toEqual({ claudeInstalled: false, keyDetected: true });
   });
 });
 

@@ -1,6 +1,6 @@
 /**
  * C-06 산출물 프리뷰 뷰어 레지스트리 계약 (AI-Stro v1.6.0)
- * 버전: 1.2.0 · 상태: Q-289:1 · DEC-427 · DEC-457 가산 반영(CONTRACTS.md rev-40 고정)
+ * 버전: 1.3.0 · 상태: Q-289:1 · DEC-427 · DEC-457 가산 반영(CONTRACTS.md rev-40 고정)
  * 근거: DEC-29 ④(통합 산출물 뷰어), DEC-30 ②(3D 모델 확장), DEC-232·DEC-233(Electron 내장 Chromium WebContentsView 통합 프리뷰어: video·audio·text 가산), Q-289:1·DEC-427·DEC-457(실무 95% 올인원: code·spreadsheet·document·diagram 가산), app/README_DEV.md §5
  * 인코딩: UTF-8(무 BOM) · LF
  *
@@ -13,7 +13,7 @@
  * - Markdown은 HTML을 정화한 뒤 렌더링한다. SVG/Mermaid는 <img> 이미지로만 표시한다(인라인 삽입 금지).
  */
 
-export const PREVIEW_VIEWER_CONTRACT_VERSION = '1.2.0' as const;
+export const PREVIEW_VIEWER_CONTRACT_VERSION = '1.3.0' as const;
 
 export type PreviewKind =
   | 'web'
@@ -27,10 +27,11 @@ export type PreviewKind =
   | 'code'
   | 'spreadsheet'
   | 'document'
-  | 'diagram';
+  | 'diagram'
+  | 'apk';
 
 export const PREVIEW_KINDS: readonly PreviewKind[] = [
-  'web', 'pdf', 'image', 'markdown', 'model3d', 'video', 'audio', 'text', 'code', 'spreadsheet', 'document', 'diagram',
+  'web', 'pdf', 'image', 'markdown', 'model3d', 'video', 'audio', 'text', 'code', 'spreadsheet', 'document', 'diagram', 'apk',
 ];
 
 /** 확장자(소문자, 점 포함) → 종류. 감지기(C-03 deliverable.detected)와 레지스트리가 같은 표를 쓴다. */
@@ -51,6 +52,7 @@ export const PREVIEW_EXTENSIONS: Readonly<Record<PreviewKind, readonly string[]>
   spreadsheet: ['.csv', '.tsv', '.xlsx'],
   document: ['.docx'],
   diagram: ['.mmd', '.mermaid'],
+  apk: ['.apk'],
 };
 
 /** 종류별 기본 최대 크기(바이트). 넘으면 열지 않고 "외부에서 열기"만 제안한다. */
@@ -67,6 +69,7 @@ export const PREVIEW_MAX_BYTES: Readonly<Record<PreviewKind, number>> = {
   spreadsheet: 20 * 1024 * 1024,
   document: 20 * 1024 * 1024,
   diagram: 2 * 1024 * 1024,
+  apk: 512 * 1024 * 1024,
 };
 
 export type PreviewSource =

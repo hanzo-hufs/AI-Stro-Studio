@@ -5,14 +5,28 @@
  * 저장은 settings:global-update(부분 변경)·chain:policy-update만 쓴다. 계정 정보(이메일·계정 ID)는 다루지 않는다.
  */
 
-import { useEffect, useId, useRef, useState } from 'react';
-import type { ChatPermissionMode } from '../../../../contracts/protocol-engine';
-import type { DeveloperModeSettings, GlobalAppSettings, HeadFailoverSettings, McpConnectionTestResult, McpToolboxViewPayload, OfficeSeasonMode, OfficeTimeMode, PersonalPlansConfig, QuotaWindowPayload, RemoteApprovalSettings, RemoteApprovalStatusPayload, SetupDiagnoseResult } from '../../../../contracts/ipc-channels';
+import { lazy, startTransition, Suspense, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { copyTextToClipboard } from '../../logic/clipboard';
+import type { ChatPermissionMode, CustomPermissionProfile } from '../../../../contracts/protocol-engine';
+import type { ComputerUseSkydivePolicy, ComputerUseStatePayload, DesignLexiconPackId, DeveloperModeSettings, GlobalAppSettings, HeadFailoverSettings, ManagedPluginDto, McpConnectionTestResult, McpToolboxViewPayload, OfficeSeasonMode, OfficeTimeMode, PersonalPlansConfig, QuotaWindowPayload, RemoteHostStatusPayload, SetupDiagnoseResult, SetupToolId } from '../../../../contracts/ipc-channels';
+import { DesignLexiconPackPicker } from '../design-lexicon/DesignLexiconPackPicker';
+import { DESIGN_LEXICON_PACK_META } from '../../logic/design-lexicon/pack-registry';
+import { CustomPermissionModal } from '../common/CustomPermissionModal';
+import { PermissionModeDropdown } from '../common/PermissionModeDropdown';
+import { buildPresetCustomProfile } from '../../logic/custom-permission-ui';
+import { SkydiveModeControl } from '../computer-use/SkydiveModeControl';
 import { DeveloperModePanel } from '../dev-mode';
-import { DiscordHeadChatSettings } from '../settings/DiscordHeadChatSettings';
-import { DriveBackupPanel } from '../settings/DriveBackupPanel';
-import { CLI_LABEL, formatClock, formatTime, getIpc, getRemoteTotp } from '../../data/bridge';
+import { DRIVE_BACKUP_DEFAULTS, DriveBackupPanel } from '../settings/DriveBackupPanel';
+import { LocalAiPanel } from '../settings/LocalAiPanel';
+import { PluginManagerPanel, type DiscoveredPcPluginItem, type ManagedPluginItem } from '../settings/PluginManagerPanel';
+import { RemoteHostPanel, type ActivePairingSession, type PairedRemoteDevice, type RemoteHostConfig, type RemoteHostSecretInput, type RemoteHostStatus, type RemoteTunnelMode } from '../settings/RemoteHostPanel';
+import { PcToPcConnectPanel } from '../remote/PcToPcConnectPanel';
+import type { RemotePairingSubmitPayload } from '../remote/RemoteConnectModal';
+import type { RemoteConnectionState } from '../../remote/remote-bridge';
+import { AndroidDevToolsCard } from '../settings/AndroidDevToolsCard';
+import { CLI_LABEL, formatClock, formatTime, getRemoteTotp, useIpc, useIsRemoteIpc } from '../../data/bridge';
 import type { GlobalData } from '../../data/useGlobal';
+import type { ProjectPermissionModeOptions, SkydiveDecision } from '../../data/useStudio';
 import { HANDOVER_TURNS_RANGE, TAKEOVER_MODE_OPTIONS, clampHandoverTurns, moveCandidatePriority, resolveFailoverSettings } from '../../logic/failover';
 import { DEFAULT_BODY_PRIORITY } from '../../logic/failover';
 import { resolveAwayMode } from '../../logic/away';
@@ -22,16 +36,32 @@ import { resolveAppLanguage, t, type UiStringKey } from '../../logic/i18n';
 import { seasonOptions } from '../../logic/office-season';
 import type { PolicySummary } from '../../logic/policy';
 import { deepseekLine, effectivePlan, overrideOf, planLabel,quotaStatus, quotaWindows, resetDate, windowName, withOverride } from '../../logic/quota';
-import { API_TOKEN_CLIS, API_TOKEN_MODE_LABEL, APP_VERSION, COMPUTER_USE_CLIS, GLOBAL_SETTINGS_TABS, PERMISSION_MODE_OPTIONS, PROJECT_SETTINGS_TABS, SESSION_PERMISSION_MODE_OPTIONS, TERMINAL_FONT_RANGE, clampFontSize, defaultSettingsTab, isAllowedReleaseUrl, isTabAllowedInScope, normalizeThresholds, permissionModeLabel, resolveApiTokenModes, resolveClaudeCodeMode, resolveComputerUse, resolvePermissionMode, resolveSafetyClassifierEnabled, type ComputerUseCliId, type SettingsScope, type SettingsTabDef, type SettingsTabId } from '../../logic/settings';
-import type { ApiTokenCliId, ApiTokenMode } from '../../../../contracts/ipc-channels';
-import { DEFAULT_REMOTE_APPROVAL_SETTINGS, describeRemoteApprovalStatus, formatTotpEnrollmentKey, isUnifiedConfirmEnabled, normalizeAllowedUserIds, normalizeAutoRejectMinutes, normalizeChannelId } from '../../logic/remote-approval';
+import { QUOTA_DISPLAY_MODE_OPTIONS, useProjectQuotaDisplayMode } from '../../logic/quota-display-pref';
+import { API_TOKEN_CLIS, API_TOKEN_MODE_LABEL, APP_VERSION, COMPUTER_USE_CLIS, GLOBAL_SETTINGS_TABS, PERMISSION_MODE_OPTIONS, PROJECT_SETTINGS_TABS, SESSION_PERMISSION_MODE_OPTIONS, TERMINAL_FONT_RANGE, clampFontSize, defaultSettingsTab, isAllowedReleaseUrl, isTabAllowedInScope, normalizeThresholds, permissionModeLabel, resolveApiTokenModes, resolveClaudeCodeMode, resolveComputerUse, resolveExperimentalDesignLexicon, resolveExperimentalDesignLexiconPacks, skydivePendingReasonText, resolvePermissionMode, resolveSafetyClassifierEnabled, type ComputerUseCliId, type SettingsScope, type SettingsTabDef, type SettingsTabId } from '../../logic/settings';
+import type { ApiTokenCliId, ApiTokenMode, DeviceTrustTier } from '../../../../contracts/ipc-channels';
+import { formatTotpEnrollmentKey } from '../../logic/remote-approval';
 import { buildQrSvgSafe } from '../../logic/qr-svg';
 import type { ThemeName } from '../../logic/tokens';
 import { AI_KEYS, PLAN_CATALOG, aiToCli, type AiKey } from '../../logic/wizard';
 import { UpdateSettingsCard, type AppUpdateViewState } from '../shell/UpdateBanner';
 import { MCP_PRESET_SEEDS, McpToolboxPanel, type McpDeptOption, type McpToolServer } from '../settings/McpToolboxPanel';
 import { ActivityView } from './ActivityView';
-import { GuideView } from './GuideView';
+import { ClientSetupHelperView } from '../setup/ClientSetupHelperView';
+import {
+  resolveEffectiveTheme,
+  type CustomThemeEnabledTiers,
+  type PermissionModeLike,
+} from '../../logic/custom-theme';
+import {
+  applyCustomThemePack,
+  openThemeStudioModal,
+  resetAllCustomThemesNow,
+  setCustomThemeEnabled,
+  undoCustomThemeChange,
+  useCustomThemeStore,
+} from '../custom-theme/useCustomThemeRuntime';
+
+const GuideView = lazy(() => import('./GuideView').then(({ GuideView }) => ({ default: GuideView })));
 
 /** TASK-287 · TASK-396: IPC 미연결(데모·SSR) 환경에서 쓰는 MCP 도구함 기본 시드(공식 9종, 전원 기본 OFF). */
 function fallbackMcpServers(): McpToolServer[] {
@@ -107,24 +137,50 @@ interface Props {
   readonly diagnose: SetupDiagnoseResult | null;
   readonly theme: ThemeName;
   readonly global: GlobalData;
-  readonly remoteApprovalStatus?: RemoteApprovalStatusPayload | null;
   readonly projectId: string;
   /** TASK-461(DEC-545 · Q-359): 'global'(좌하단 톱니바퀴 · 전역 7탭만) vs 'project'(프로젝트 사이드바 · 프로젝트 6탭 + 전역 7탭). */
   readonly scope?: SettingsScope;
   readonly projectName?: string;
   readonly projectPath?: string;
   readonly projectPermissionMode?: ChatPermissionMode | null;
+  readonly projectCustomPermissionProfile?: CustomPermissionProfile | null;
+  readonly projectAllowHighCostAutoDispatch?: boolean;
   readonly onSelectProjectPermissionMode?: (mode: ChatPermissionMode) => void;
+  readonly onSaveProjectPermission?: (mode: ChatPermissionMode, options?: ProjectPermissionModeOptions) => void;
+  readonly onRequestEditCustomPermission?: () => void;
   readonly onRequestProjectFullAccess?: () => void;
+  readonly onCancelInstall?: (tool?: SetupToolId) => void;
+  readonly onOpenRemotePcConnect?: () => void;
   readonly onTheme: (t: ThemeName) => void;
   readonly onPolicy: (patch: { readonly dryRun?: boolean; readonly a2OptIn?: boolean }) => void;
   readonly onOpenSetup: () => void;
+  readonly onDiagnosed?: (r: SetupDiagnoseResult) => void;
+  readonly onOpenProjectWizard?: (mode: 'create' | 'import') => void;
   /** 테스트·딥링크용 초기 목차(기본값: global='quota', project='project-general'). */
   readonly initialTab?: SettingsTabId;
+  /** TASK-680: 지금 보고 있는 설정 탭을 지휘실에 알린다. */
+  readonly onActiveTabChange?: (tab: SettingsTabId) => void;
   /** TASK-287: MCP 도구함 부서 바인딩 후보(Studio가 활성 프로젝트 역할에서 전달). 생략 시 바인딩 목록 없음. */
   readonly departments?: readonly McpDeptOption[];
   /** TASK-356(DEC-502): 미연결 MCP 카드의 `[조직 개편으로 도입하기]` 클릭 시 Head 채팅으로 논의 프롬프트를 전달한다. */
   readonly onRequestMcpOrgIntro?: (server: McpToolServer) => void;
+  /** TASK-503: 플러그인 `[Head에게 설치 요청]` 클릭 시 Head 채팅으로 설치 요청 프롬프트를 전달한다. */
+  readonly onRequestPluginHeadInstall?: (prompt: string) => void;
+  /** TASK-544(DEC-581): Computer Use 실시간 상태와 Skydive 컨펌(사용자 클릭 전용). 생략하면 대기 상태로 표시한다. */
+  readonly computerUseState?: ComputerUseStatePayload;
+  readonly skydiveBusy?: boolean;
+  readonly onSkydiveConfirm?: (decision: SkydiveDecision) => void;
+  /** TASK-676(DEC-653): 다른 PC 연결(PC ↔ PC) 독립 탭 상태·콜백. */
+  readonly remoteConnectionState?: RemoteConnectionState;
+  readonly remoteHostLabel?: string | null;
+  readonly remoteProjectCount?: number;
+  readonly remotePairingSubmitting?: boolean;
+  readonly remotePairingError?: string | null;
+  readonly onSubmitRemotePairing?: (payload: RemotePairingSubmitPayload) => void | Promise<void>;
+  readonly onSwitchToLocal?: () => void;
+  /** TASK-729: 명시적 해제 전까지 페어링이 남아 있으면 true. */
+  readonly remotePaired?: boolean;
+  readonly onReconnectRemote?: () => void | Promise<void>;
 }
 
 const TOOL_NAME: Readonly<Record<string, string>> = { git: 'Git', node: 'Node.js', claude: 'Claude Code', codex: 'Codex', agy: 'Gemini (agy)', copilot: 'GitHub Copilot CLI' };
@@ -146,7 +202,9 @@ const COMPUTER_USE_DESC: Readonly<Record<ComputerUseCliId, string>> = {
 };
 
 function WindowGauge({ label, w, settings }: { readonly label: string; readonly w: QuotaWindowPayload | null; readonly settings: GlobalAppSettings }) {
-  if (!w) return <span className="small muted">{label} —</span>;
+  if (!w || typeof w.remainingPct !== 'number' || !Number.isFinite(w.remainingPct)) {
+    return <span className="small muted">한도 정보 없음</span>;
+  }
   const tier = conditionTier(w.remainingPct, { tiredMaxPct: settings.quotaTiredMaxPct, overheatedMaxPct: settings.quotaOverheatedMaxPct });
   return (
     <div className="quota-cell">
@@ -160,9 +218,7 @@ function WindowGauge({ label, w, settings }: { readonly label: string; readonly 
   );
 }
 
-export function RemoteTotpSettings({ method, setMethod, initialPending = null }: {
-  readonly method: NonNullable<RemoteApprovalSettings['secondFactor']>;
-  readonly setMethod: (method: NonNullable<RemoteApprovalSettings['secondFactor']>) => void;
+export function RemoteTotpSettings({ initialPending = null }: {
   /** 테스트·SSR용 초기 발급 상태(실제 화면은 begin 응답으로 채운다). */
   readonly initialPending?: { readonly key: string; readonly uri: string } | null;
 }) {
@@ -216,7 +272,7 @@ export function RemoteTotpSettings({ method, setMethod, initialPending = null }:
         }
         setPending(null);
         setStatus(await api.status());
-        setMessage('Google OTP를 등록했습니다. 2차 인증 방식에서 선택할 수 있습니다.');
+        setMessage('Google OTP를 등록했습니다.');
       } else {
         const result = await api.reset();
         if (!result.ok) {
@@ -240,39 +296,26 @@ export function RemoteTotpSettings({ method, setMethod, initialPending = null }:
 
   const copy = async () => {
     if (!pending) return;
-    try {
-      await navigator.clipboard.writeText(pending.key);
-      setMessage('등록 키를 복사했습니다.');
-    } catch {
-      setMessage('복사할 수 없습니다. 화면의 키를 직접 입력하세요.');
-    }
+    const copied = await copyTextToClipboard(pending.key);
+    setMessage(copied
+      ? '등록 키를 복사했습니다.'
+      : '복사할 수 없습니다. 화면의 키를 직접 입력하세요.');
   };
 
   return (
     <div className="remote-approval-otp">
-      <div className="ins-row">
-        <label htmlFor={id}>2차 인증 방식</label>
-        <select id={id} className="input" value={method} disabled={busy}
-          onChange={(e) => setMethod(e.target.value === 'totp' ? 'totp' : 'pc-code')}>
-          <option value="pc-code">PC 확인 코드</option>
-          <option value="totp" disabled={!status.enrolled}>Google OTP</option>
-        </select>
-      </div>
       {status.enrolled ? (
         <div className="ins-row">
-          <span>Google OTP 등록됨 · 1회 인증 시 1시간 유효</span>
+          <span>Google OTP 등록됨</span>
           <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void run('reset')}>초기화</button>
         </div>
       ) : (
         <div className="ins-row">
-          <span className="small muted">{status.encryptionAvailable ? 'Google OTP를 선택하려면 먼저 등록하세요.' : '이 장치에서 OTP 암호화 저장을 사용할 수 없습니다.'}</span>
+          <span className="small muted">{status.encryptionAvailable ? '원격 접속에 사용할 Google OTP를 등록할 수 있습니다.' : '이 장치에서 OTP 암호화 저장을 사용할 수 없습니다.'}</span>
           <button type="button" className="btn btn-sm" disabled={busy || !status.encryptionAvailable} onClick={() => void run('begin')}>
             {pending ? '새 등록 키 발급' : 'Google OTP 등록'}
           </button>
         </div>
-      )}
-      {method === 'totp' && !status.enrolled && (
-        <p className="small muted">Google OTP를 다시 등록할 때까지 디스코드에서 치명 카드를 승인할 수 없습니다.</p>
       )}
       {pending && (
         <div className="remote-approval-otp">
@@ -314,25 +357,63 @@ export function SettingsView({
   diagnose,
   theme,
   global,
-  remoteApprovalStatus = null,
   projectId,
   scope = 'global',
   projectName,
   projectPath,
   projectPermissionMode,
+  projectCustomPermissionProfile = null,
+  projectAllowHighCostAutoDispatch,
   onSelectProjectPermissionMode,
+  onSaveProjectPermission,
+  onRequestEditCustomPermission,
   onRequestProjectFullAccess,
+  onCancelInstall,
+  onOpenRemotePcConnect,
   onTheme,
   onPolicy,
   onOpenSetup,
+  onDiagnosed,
+  onOpenProjectWizard,
   initialTab,
+  onActiveTabChange,
   departments = [],
   onRequestMcpOrgIntro,
+  onRequestPluginHeadInstall,
+  computerUseState,
+  skydiveBusy = false,
+  onSkydiveConfirm,
+  remoteConnectionState,
+  remoteHostLabel,
+  remoteProjectCount,
+  remotePairingSubmitting,
+  remotePairingError,
+  onSubmitRemotePairing,
+  onSwitchToLocal,
+  remotePaired = false,
+  onReconnectRemote,
 }: Props) {
   const id = useId();
+  const ipc = useIpc();
+  // TASK-679: 원격 화면에서는 메인 PC 전용 탭·카드를 안내 문구로 바꾸고 로컬 전용 채널을 부르지 않는다.
+  const isRemote = useIsRemoteIpc();
   const { settings, quota } = global;
-  const resolvedInitialTab = initialTab && isTabAllowedInScope(initialTab, scope) ? initialTab : defaultSettingsTab(scope);
+  // DEC-570: 프로젝트가 열려 있으면(projectId 존재) 진입 경로(scope)와 무관하게 통합 2그룹 설정 화면을 표시한다.
+  const hasProject = typeof projectId === 'string' && projectId.trim().length > 0;
+  const effectiveScope: SettingsScope = hasProject ? 'project' : scope;
+  const resolvedInitialTab = initialTab && isTabAllowedInScope(initialTab, effectiveScope) ? initialTab : defaultSettingsTab(effectiveScope);
   const [tab, setTab] = useState<SettingsTabId>(resolvedInitialTab);
+  const selectTab = (nextTab: SettingsTabId) => startTransition(() => setTab(nextTab));
+  const [localCustomPermModalOpen, setLocalCustomPermModalOpen] = useState(false);
+  const navTabRefs = useRef<Partial<Record<SettingsTabId, HTMLButtonElement | null>>>({});
+  useEffect(() => {
+    if (initialTab && isTabAllowedInScope(initialTab, effectiveScope)) {
+      setTab(initialTab);
+    }
+  }, [initialTab, effectiveScope]);
+  useEffect(() => {
+    onActiveTabChange?.(tab);
+  }, [tab, onActiveTabChange]);
   const resetDeveloperModeValue = useRef<DeveloperModeSettings | null>(null);
   const [message, setMessage] = useState<{ readonly tone: 'ok' | 'err'; readonly text: string } | null>(null);
   const [tired, setTired] = useState(String(settings.quotaTiredMaxPct));
@@ -344,11 +425,6 @@ export function SettingsView({
   const away = resolveAwayMode(settings.awayMode);
   const [handoverTurns, setHandoverTurns] = useState(String(failover.handoverRecentTurns));
   const [quotaPollInterval, setQuotaPollInterval] = useState(String(settings.quotaPollIntervalSec ?? 180));
-  const remoteApproval = settings.remoteApproval ?? DEFAULT_REMOTE_APPROVAL_SETTINGS;
-  const discordStatus = describeRemoteApprovalStatus(remoteApprovalStatus, remoteApproval);
-  const [remoteAllowedIds, setRemoteAllowedIds] = useState(remoteApproval.allowedUserIds.join(', '));
-  const [remoteAutoReject, setRemoteAutoReject] = useState(String(remoteApproval.autoRejectMinutes));
-  const [remoteChannelId, setRemoteChannelId] = useState(remoteApproval.channelId ?? '');
   const defaultPermission = resolvePermissionMode(settings.defaultPermissionMode, null, null).mode;
   // TASK-276(C-02 3.2.0 · DEC-463 · Q-290:2): 2단계 AI 안전 분류기 토글 — 생략 시 기본 ON.
   const safetyClassifierEnabled = resolveSafetyClassifierEnabled(settings.safetyClassifierEnabled);
@@ -362,10 +438,37 @@ export function SettingsView({
   const saveComputerUse = (cli: ComputerUseCliId, checked: boolean) => {
     void save({ computerUse: { ...computerUse, [cli]: checked } }, `${COMPUTER_USE_LABEL[cli]} Computer Use를 ${checked ? '켰습니다' : '껐습니다'}. 다음 세션 시작부터 적용됩니다.`);
   };
+  const skydive = computerUseState?.skydive;
+  const saveSkydivePolicy = (skydivePolicy: ComputerUseSkydivePolicy) => {
+    void save({ computerUse: { ...computerUse, skydivePolicy } }, '화면 확인 방식을 저장했습니다. 다음 화면 제어부터 적용됩니다.');
+  };
   // TASK-287(C-02 3.3.0 · DEC-457): Claude Code 실험 Code Mode — 기본 OFF, Claude에만 적용(DeepSeek 등 타 AI에는 미적용).
   const claudeCodeMode = resolveClaudeCodeMode(settings);
   const saveClaudeCodeMode = (checked: boolean) => {
     void save({ claudeCodeMode: checked }, `Claude Code Mode를 ${checked ? '켰습니다' : '껐습니다'}. ${checked ? '다음 Claude 세션 시작부터 적용됩니다.' : 'Claude 도구 호출 토큰 절감 실험이 꺼집니다.'}`);
+  };
+  // TASK-661(DEC-646): 드라이브 백업은 실험실 기능(기본 OFF). 토글은 저장된 모드·폴더 설정을 두고 enabled만 바꾼다.
+  const driveBackupEnabled = settings.driveBackup?.enabled === true;
+  const saveDriveBackupEnabled = (enabled: boolean) => {
+    void save(
+      { driveBackup: { ...(settings.driveBackup ?? DRIVE_BACKUP_DEFAULTS), enabled } },
+      `대용량 파일 드라이브 백업을 ${enabled ? '켰습니다' : '껐습니다'}.`,
+    );
+  };
+  // C-02 3.21.0: 실험실 디자인·전문 용어 실시간 도우미(기본 OFF · 9팩 모듈형)
+  const designLexiconEnabled = resolveExperimentalDesignLexicon(settings);
+  const designLexiconPacks = resolveExperimentalDesignLexiconPacks(settings);
+  const saveDesignLexiconEnabled = (checked: boolean) => {
+    void save(
+      { experimentalDesignLexicon: checked },
+      `디자인·전문 용어 실시간 도우미를 ${checked ? '켰습니다' : '껐습니다'}.`,
+    );
+  };
+  const saveDesignLexiconPacks = (nextPacks: readonly DesignLexiconPackId[]) => {
+    void save(
+      { experimentalDesignLexiconPacks: nextPacks },
+      `용어 도우미 활성 분야를 ${nextPacks.length}개 팩으로 저장했습니다.`,
+    );
   };
   // TASK-287(REQ-1 · DEC-424 · DEC-457): 부서별 외부 MCP 도구함 — mcp-toolbox:* 5채널 실연결(비밀 0바이트·기본 전원 OFF).
   const [mcpServers, setMcpServers] = useState<readonly McpToolServer[]>(() => fallbackMcpServers());
@@ -377,7 +480,6 @@ export function SettingsView({
     setMcpBindings(converted.bindings);
   };
   useEffect(() => {
-    const ipc = getIpc();
     if (ipc === null) {
       setMcpServers(fallbackMcpServers());
       setMcpBindings({});
@@ -410,7 +512,6 @@ export function SettingsView({
     }
   };
   const onMcpToggle = (id: string, enabled: boolean) => {
-    const ipc = getIpc();
     if (ipc === null) {
       setMcpServers((prev) => prev.map((s) => (s.id === id ? { ...s, enabled } : s)));
       return;
@@ -423,12 +524,10 @@ export function SettingsView({
     else current.delete(id);
     const serverIds = [...current];
     setMcpBindings((prev) => ({ ...prev, [roleKey]: serverIds }));
-    const ipc = getIpc();
     if (ipc === null) return;
     void runMcpMutation(() => ipc.invoke('mcp-toolbox:set-role-bindings', { projectId, roleKey, serverIds }), '부서 MCP 바인딩을 저장했습니다.');
   };
   const onMcpAddCustom = (input: { readonly id: string; readonly name: string; readonly command: string; readonly args: string }) => {
-    const ipc = getIpc();
     const args = input.args.trim().length === 0 ? [] : input.args.trim().split(/\s+/);
     if (ipc === null) return;
     void runMcpMutation(
@@ -437,7 +536,6 @@ export function SettingsView({
     );
   };
   const onMcpRemoveCustom = (id: string) => {
-    const ipc = getIpc();
     if (ipc === null) {
       setMcpServers((prev) => prev.filter((s) => s.id !== id));
       return;
@@ -445,11 +543,239 @@ export function SettingsView({
     void runMcpMutation(() => ipc.invoke('mcp-toolbox:remove-custom', { id }), '커스텀 MCP 서버를 삭제했습니다.');
   };
   const onMcpTestConnection = async (serverId: string): Promise<McpConnectionTestResult> => {
-    const ipc = getIpc();
     if (ipc === null) {
       return { ok: false, serverId, toolCount: 0, tools: [], latencyMs: 0, error: '데모 모드에서는 연결 테스트를 실행할 수 없습니다.' };
     }
     return ipc.invoke('mcp-toolbox:test-connection', { serverId });
+  };
+
+  // TASK-503 (DEC-560 · C-02 3.12.0): 원격 호스트 상태 조회 + remote-host:changed 실구독.
+  const [remoteHostPayload, setRemoteHostPayload] = useState<RemoteHostStatusPayload | null>(null);
+  const [remotePairing, setRemotePairing] = useState<ActivePairingSession | null>(null);
+  const refreshRemoteHostStatus = async () => {
+    if (ipc === null || isRemote) return;
+    const next = await ipc.invoke('remote-host:status', {});
+    setRemoteHostPayload(next);
+  };
+  useEffect(() => {
+    if (ipc === null || isRemote) return;
+    let alive = true;
+    void ipc.invoke('remote-host:status', {}).then((next) => {
+      if (alive) setRemoteHostPayload(next);
+    }).catch(() => undefined);
+    const off = ipc.on('remote-host:changed', (next) => {
+      if (alive) setRemoteHostPayload(next);
+    });
+    return () => {
+      alive = false;
+      off();
+    };
+  }, []);
+
+  const toUiTunnelMode = (mode: RemoteHostStatusPayload['tunnelMode']): RemoteTunnelMode =>
+    mode === 'quick' ? 'quick-gist' : mode === 'named' ? 'named-tunnel' : 'lan-only';
+  const toIpcTunnelMode = (mode: RemoteTunnelMode): RemoteHostStatusPayload['tunnelMode'] =>
+    mode === 'quick-gist' ? 'quick' : mode === 'named-tunnel' ? 'named' : 'lan';
+
+  const remoteHostConfig: RemoteHostConfig = {
+    enabled: remoteHostPayload?.enabled ?? false,
+    tunnelMode: remoteHostPayload ? toUiTunnelMode(remoteHostPayload.tunnelMode) : 'lan-only',
+    namedTunnelDomain: remoteHostPayload?.namedTunnelDomain ?? '',
+    namedTunnelTokenConfigured: remoteHostPayload?.hasNamedTunnelToken ?? false,
+    githubTokenConfigured: remoteHostPayload?.hasGithubToken ?? false,
+    gistId: remoteHostPayload?.gistId ?? '',
+  };
+  const remoteHostStatusUi: RemoteHostStatus = {
+    running: remoteHostPayload?.running ?? false,
+    lanUrl: remoteHostPayload?.lanUrl ?? null,
+    publicUrl: remoteHostPayload?.quickTunnelUrl ?? null,
+    gistSyncedAt: remoteHostPayload?.gistLastSyncAt ?? null,
+    gistError: remoteHostPayload?.lastError ?? null,
+    prerequisites: remoteHostPayload?.prerequisites,
+  };
+  const remoteHostDevices: readonly PairedRemoteDevice[] = (remoteHostPayload?.devices ?? []).map((d) => ({
+    deviceId: d.deviceId,
+    deviceName: d.deviceName,
+    platform: d.platform,
+    createdAt: new Date(d.pairedAt).toISOString(),
+    trustTier: d.trustTier,
+  }));
+
+  const handleSaveRemoteHostConfig = async (
+    next: RemoteHostConfig,
+    secretInput?: RemoteHostSecretInput,
+  ): Promise<string | null> => {
+    if (ipc === null) return '데모 모드에서는 원격 호스트 설정을 저장할 수 없습니다.';
+    const res = await ipc.invoke('remote-host:config-update', {
+      enabled: next.enabled,
+      tunnelMode: toIpcTunnelMode(next.tunnelMode),
+      namedTunnelDomain: next.namedTunnelDomain ?? '',
+      gistId: next.gistId ?? '',
+      ...(secretInput?.namedTunnelToken ? { namedTunnelToken: secretInput.namedTunnelToken } : {}),
+      ...(secretInput?.githubToken ? { githubToken: secretInput.githubToken } : {}),
+    });
+    setRemoteHostPayload(res.status);
+    return res.ok ? null : (res.error ?? '원격 호스트 설정을 저장하지 못했습니다.');
+  };
+
+  const handleStartRemotePairing = async (): Promise<ActivePairingSession | null> => {
+    if (ipc === null) {
+      throw new Error('데모 모드에서는 새 기기 페어링을 시작할 수 없습니다.');
+    }
+    const res = await ipc.invoke('remote-host:pair-begin', {});
+    if (!res.ok || !res.pairSessionId || !res.pairingCode || !res.expiresAt || !res.qrPayloadJson) {
+      if (res.error === 'remote-host-not-running') {
+        throw new Error('원격 호스트가 실행 중이 아닙니다. 먼저 원격 호스트를 켜고 저장해 주세요.');
+      }
+      if (res.error === 'remote-host-endpoint-unavailable') {
+        throw new Error('원격 접속 주소(LAN/터널)를 아직 준비 중입니다. 잠시 후 다시 시도해 주세요.');
+      }
+      throw new Error(res.error ?? '새 기기 페어링 세션을 시작하지 못했습니다.');
+    }
+    const created: ActivePairingSession = {
+      pairSessionId: res.pairSessionId,
+      pairCode: res.pairingCode,
+      expiresAt: res.expiresAt,
+      qrPayload: res.qrPayloadJson,
+    };
+    setRemotePairing(created);
+    return created;
+  };
+
+  const handleRevokeRemoteDevice = async (deviceId: string): Promise<string | null> => {
+    if (ipc === null) return '데모 모드에서는 원격 기기를 폐기할 수 없습니다.';
+    const res = await ipc.invoke('remote-host:device-revoke', { deviceId });
+    if (res.ok) await refreshRemoteHostStatus();
+    return res.ok ? null : (res.error ?? '원격 기기 폐기에 실패했습니다.');
+  };
+
+  const handleSetDeviceTrustTier = async (
+    deviceId: string,
+    trustTier: DeviceTrustTier,
+  ): Promise<string | null> => {
+    if (ipc === null) return '데모 모드에서는 기기 신뢰 등급을 변경할 수 없습니다.';
+    const res = await ipc.invoke('remote-host:device-trust-set', { deviceId, trustTier });
+    if (res.ok) await refreshRemoteHostStatus();
+    return res.ok ? null : (res.error ?? '기기 신뢰 등급을 변경하지 못했습니다.');
+  };
+
+  // TASK-745 (`DEC-689`): 프로젝트별 AI 사용량(잔여 한도) 표시 범위 설정 — OrgSidebar와 즉시 양방향 동기화.
+  const [projectQuotaDisplayMode, setProjectQuotaDisplayMode] = useProjectQuotaDisplayMode(projectId);
+
+  // TASK-503 (C-02 3.12.0): 전역·프로젝트 플러그인 관리 IPC 실연결.
+  const [managedPlugins, setManagedPlugins] = useState<readonly ManagedPluginItem[]>([]);
+  const mapPluginDto = (dto: ManagedPluginDto): ManagedPluginItem => ({
+    id: dto.id,
+    name: dto.name,
+    description: dto.description,
+    version: dto.version,
+    scope: dto.scope,
+    origin: dto.origin,
+    sourceRef: dto.sourceKind,
+    targetClis: dto.targetClis,
+    enabled: dto.enabled,
+    entryKind: dto.entryKind,
+    fileCount: dto.fileCount,
+    totalBytes: dto.totalBytes,
+  });
+  const refreshManagedPlugins = async () => {
+    if (ipc === null) return;
+    const res = await ipc.invoke('plugins:list', projectId ? { projectId } : { scope: 'global' });
+    setManagedPlugins(res.plugins.map(mapPluginDto));
+  };
+  useEffect(() => {
+    if (ipc === null) return;
+    let alive = true;
+    void ipc.invoke('plugins:list', projectId ? { projectId } : { scope: 'global' }).then((res) => {
+      if (alive) setManagedPlugins(res.plugins.map(mapPluginDto));
+    }).catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [projectId]);
+
+  const handleScanPcPlugins = async (): Promise<readonly DiscoveredPcPluginItem[]> => {
+    if (ipc === null) return [];
+    if (isRemote) {
+      setMessage({ tone: 'err', text: 'PC 플러그인 검색은 메인 PC에서만 할 수 있습니다.' });
+      return [];
+    }
+    const res = await ipc.invoke('plugins:scan-pc', {});
+    return res.candidates.map((c) => ({
+      candidateId: c.candidateId,
+      name: c.name,
+      description: c.description,
+      sourceCli: c.sourceCli,
+      sourcePath: '',
+      entryKind: c.entryKind,
+      alreadyImported: c.alreadyImported,
+      fileCount: c.fileCount,
+      totalBytes: c.totalBytes,
+    }));
+  };
+  const handleImportPcPlugins = async (input: { readonly candidateIds: readonly string[]; readonly scope: 'global' | 'project' }) => {
+    if (ipc === null) return { imported: 0, message: '데모 모드에서는 PC 플러그인을 불러올 수 없습니다.' };
+    const res = await ipc.invoke('plugins:import-pc', {
+      candidateIds: input.candidateIds,
+      scope: input.scope,
+      ...(input.scope === 'project' ? { projectId } : {}),
+    });
+    await refreshManagedPlugins();
+    return {
+      imported: res.imported.length,
+      message: res.ok ? undefined : (res.error ?? 'PC 플러그인 불러오기에 실패했습니다.'),
+    };
+  };
+  const handleInstallPlugin = async (input: { readonly source: string; readonly scope: 'global' | 'project' }) => {
+    if (ipc === null) return '데모 모드에서는 플러그인을 설치할 수 없습니다.';
+    const res = await ipc.invoke('plugins:install', {
+      source: input.source,
+      scope: input.scope,
+      ...(input.scope === 'project' ? { projectId } : {}),
+    });
+    await refreshManagedPlugins();
+    return res.ok ? null : (res.error ?? '플러그인 설치에 실패했습니다.');
+  };
+  const handleTogglePlugin = async (input: { readonly pluginId: string; readonly scope: 'global' | 'project'; readonly enabled: boolean }) => {
+    if (ipc === null) return '데모 모드에서는 플러그인 상태를 변경할 수 없습니다.';
+    const res = await ipc.invoke('plugins:toggle', {
+      pluginId: input.pluginId,
+      scope: input.scope,
+      enabled: input.enabled,
+      ...(input.scope === 'project' ? { projectId } : {}),
+    });
+    await refreshManagedPlugins();
+    return res.ok ? null : (res.error ?? '플러그인 활성 상태 변경에 실패했습니다.');
+  };
+  const handleMovePluginScope = async (input: { readonly pluginId: string; readonly fromScope: 'global' | 'project'; readonly toScope: 'global' | 'project' }) => {
+    if (ipc === null) return '데모 모드에서는 플러그인 범위를 이동할 수 없습니다.';
+    const res = await ipc.invoke('plugins:move-scope', {
+      pluginId: input.pluginId,
+      fromScope: input.fromScope,
+      toScope: input.toScope,
+      projectId,
+    });
+    await refreshManagedPlugins();
+    return res.ok ? null : (res.error ?? '플러그인 범위 이동에 실패했습니다.');
+  };
+  const handleRemovePlugin = async (input: { readonly pluginId: string; readonly scope: 'global' | 'project' }) => {
+    if (ipc === null) return '데모 모드에서는 플러그인을 삭제할 수 없습니다.';
+    const res = await ipc.invoke('plugins:remove', {
+      pluginId: input.pluginId,
+      scope: input.scope,
+      ...(input.scope === 'project' ? { projectId } : {}),
+    });
+    await refreshManagedPlugins();
+    return res.ok ? null : (res.error ?? '플러그인 삭제에 실패했습니다.');
+  };
+  const handleRequestPluginHeadInstall = async (input: { readonly source: string; readonly scope: 'global' | 'project' }): Promise<string | null> => {
+    const scopeLabel = input.scope === 'project' ? '이 프로젝트' : '전역';
+    const prompt = `다음 플러그인을 ${scopeLabel} 범위로 설치하고 검토해 주세요: ${input.source}`;
+    if (onRequestPluginHeadInstall) {
+      onRequestPluginHeadInstall(prompt);
+      return null;
+    }
+    return `Head 채팅에서 "${input.source}" 플러그인(${scopeLabel}) 설치를 요청해 주세요.`;
   };
 
   useEffect(() => {
@@ -459,9 +785,6 @@ export function SettingsView({
     setProjectsDir(settings.defaultProjectsDir);
     setHandoverTurns(String(resolveFailoverSettings(settings.headFailover).handoverRecentTurns));
     setQuotaPollInterval(String(settings.quotaPollIntervalSec ?? 180));
-    setRemoteAllowedIds((settings.remoteApproval?.allowedUserIds ?? []).join(', '));
-    setRemoteAutoReject(String(settings.remoteApproval?.autoRejectMinutes ?? 30));
-    setRemoteChannelId(settings.remoteApproval?.channelId ?? '');
   }, [settings]);
 
   /** Head 권한대행 설정은 항상 완전한 객체로 저장한다(C-02 `HeadFailoverSettings`는 부분 객체가 아니다). */
@@ -498,77 +821,119 @@ export function SettingsView({
     void save({ theme: t }, '테마를 저장했습니다.');
   };
 
-  const saveRemoteApproval = (
-    next: RemoteApprovalSettings,
-    okText: string,
-  ) => {
-    void save({ remoteApproval: next }, okText);
-  };
-
-  /** TASK-134: 카드를 올릴 컨펌 채널. 값이 바뀌면 메인이 설정을 다시 읽어 다음 카드부터 새 채널로 보낸다. */
-  const saveRemoteChannel = () => {
-    const parsed = normalizeChannelId(remoteChannelId);
-    if (!parsed.ok) {
-      setMessage({ tone: 'err', text: parsed.error });
-      return;
-    }
-    saveRemoteApproval({ ...remoteApproval, channelId: parsed.channelId }, '컨펌 채널 ID를 저장했습니다.');
-  };
-
-  const toggleRemoteApproval = (enabled: boolean) => {
-    if (enabled) {
-      const confirmed = window.confirm('원격 승인을 켜면 이 계정이 디스코드에서 승인 카드를 허용·거절할 수 있습니다. 치명 카드는 이 PC 화면의 코드가 있어야 합니다. 계속할까요?');
-      if (!confirmed) return;
-    }
-    saveRemoteApproval({ ...remoteApproval, enabled }, enabled ? '원격 승인 설정을 켰습니다.' : '원격 승인 설정을 껐습니다.');
-  };
-
-  const saveRemoteAccounts = () => {
-    const parsed = normalizeAllowedUserIds(remoteAllowedIds);
-    if (!parsed.ok) {
-      setMessage({ tone: 'err', text: parsed.error });
-      return;
-    }
-    const added = parsed.ids.some((id) => !remoteApproval.allowedUserIds.includes(id));
-    if (added) {
-      const confirmed = window.confirm('원격 승인을 켜면 이 계정이 디스코드에서 승인 카드를 허용·거절할 수 있습니다. 치명 카드는 이 PC 화면의 코드가 있어야 합니다. 계속할까요?');
-      if (!confirmed) return;
-    }
-    saveRemoteApproval({ ...remoteApproval, allowedUserIds: parsed.ids }, '허용 디스코드 사용자 계정을 저장했습니다.');
-  };
-
-  const saveRemoteAutoReject = () => {
-    const minutes = normalizeAutoRejectMinutes(Number(remoteAutoReject));
-    if (minutes === null) {
-      setMessage({ tone: 'err', text: '자동 거절 시간은 5~1440분 사이의 정수여야 합니다.' });
-      return;
-    }
-    saveRemoteApproval({ ...remoteApproval, autoRejectMinutes: minutes }, '원격 승인 자동 거절 시간을 저장했습니다.');
-  };
-
   const lang = resolveAppLanguage(settings.language);
-  const renderNavButton = (tDef: SettingsTabDef) => (
-    <button
-      key={tDef.id}
-      type="button"
-      role="tab"
-      id={`${id}-tab-${tDef.id}`}
-      aria-selected={tab === tDef.id}
-      aria-controls={`${id}-panel-${tDef.id}`}
-      tabIndex={tab === tDef.id ? 0 : -1}
-      className={`settings-nav-item${tab === tDef.id ? ' active' : ''}`}
-      onClick={() => setTab(tDef.id)}
-    >
-      <span className="settings-nav-label">{t(lang, `settings.tab.${tDef.id}.label` as UiStringKey)}</span>
-      <span className="settings-nav-hint">{t(lang, `settings.tab.${tDef.id}.hint` as UiStringKey)}</span>
-    </button>
-  );
+  const developerModeEnabled = settings.developerMode?.enabled === true;
+  const visibleTabs: readonly SettingsTabDef[] = effectiveScope === 'project'
+    ? [...PROJECT_SETTINGS_TABS, ...GLOBAL_SETTINGS_TABS]
+    : GLOBAL_SETTINGS_TABS;
+  const handleNavKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    const ids = visibleTabs.map((item) => item.id);
+    const focusedIndex = ids.findIndex((tabId) => navTabRefs.current[tabId] === event.target);
+    const currentIndex = focusedIndex >= 0 ? focusedIndex : ids.indexOf(tab);
+    if (currentIndex < 0) return;
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowDown') nextIndex = (currentIndex + 1) % ids.length;
+    else if (event.key === 'ArrowUp') nextIndex = (currentIndex - 1 + ids.length) % ids.length;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = ids.length - 1;
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const nextId = ids[nextIndex]!;
+    selectTab(nextId);
+    navTabRefs.current[nextId]?.focus();
+  };
+  const renderNavButton = (tDef: SettingsTabDef) => {
+    const labelKey = `settings.tab.${tDef.id}.label` as UiStringKey;
+    const hintKey = `settings.tab.${tDef.id}.hint` as UiStringKey;
+    const rawLabel = t(lang, labelKey);
+    const rawHint = t(lang, hintKey);
+    const labelText = rawLabel && rawLabel !== labelKey ? rawLabel : tDef.label;
+    const hintText = rawHint && rawHint !== hintKey ? rawHint : tDef.hint;
+    return (
+      <button
+        key={tDef.id}
+        ref={(el) => { navTabRefs.current[tDef.id] = el; }}
+        type="button"
+        role="tab"
+        id={`${id}-tab-${tDef.id}`}
+        aria-selected={tab === tDef.id}
+        aria-controls={`${id}-panel-${tDef.id}`}
+        tabIndex={tab === tDef.id ? 0 : -1}
+        className={`settings-nav-item${tab === tDef.id ? ' active' : ''}`}
+        onClick={() => selectTab(tDef.id)}
+      >
+        <span className="settings-nav-label">{labelText}</span>
+        <span className="settings-nav-hint">{hintText}</span>
+      </button>
+    );
+  };
 
-  const pageTitle = scope === 'project'
+  const pageTitle = effectiveScope === 'project'
     ? `${t(lang, 'settings.title.project')}${projectName ? ` · ${projectName}` : ''}`
     : t(lang, 'settings.title.global');
 
   const effectiveProjectPermission = projectPermissionMode ?? defaultPermission;
+  const highCostAutoDispatchOn =
+    effectiveProjectPermission === 'full-access'
+      ? projectAllowHighCostAutoDispatch !== false
+      : effectiveProjectPermission === 'custom'
+        ? projectCustomPermissionProfile?.grants?.['ai-high-cost-dispatch'] === true
+        : projectAllowHighCostAutoDispatch === true;
+  const commitProjectPermission = (mode: ChatPermissionMode, options?: ProjectPermissionModeOptions) => {
+    if (onSaveProjectPermission) {
+      onSaveProjectPermission(mode, options);
+      return;
+    }
+    onSelectProjectPermissionMode?.(mode);
+  };
+  const openCustomPermissionEditor = () => {
+    if (onRequestEditCustomPermission) onRequestEditCustomPermission();
+    else setLocalCustomPermModalOpen(true);
+  };
+  const handleToggleHighCostAutoDispatch = (checked: boolean) => {
+    if (effectiveProjectPermission === 'custom') {
+      const base = projectCustomPermissionProfile ?? buildPresetCustomProfile('ask');
+      const nextProfile: CustomPermissionProfile = {
+        ...base,
+        grants: { ...base.grants, 'ai-high-cost-dispatch': checked },
+      };
+      commitProjectPermission('custom', {
+        customPermissionProfile: nextProfile,
+        allowHighCostAutoDispatch: checked,
+      });
+      return;
+    }
+    commitProjectPermission(effectiveProjectPermission, { allowHighCostAutoDispatch: checked });
+  };
+  // TASK-693 · TASK-720: 실험실 AI 커스텀 테마 스튜디오(기본 OFF · custom의 ai-global-theme 그랜트 반영).
+  const customThemeStore = useCustomThemeStore();
+  const customThemeEnabled = customThemeStore.state.enabled;
+  const themePermissionMode: PermissionModeLike =
+    effectiveProjectPermission === 'full-access' ||
+    (effectiveProjectPermission === 'custom' && projectCustomPermissionProfile?.grants?.['ai-global-theme'] === true)
+      ? 'full-access'
+      : effectiveProjectPermission === 'proactive' ||
+          effectiveProjectPermission === 'plan' ||
+          effectiveProjectPermission === 'ask'
+        ? effectiveProjectPermission
+        : 'ask';
+  const activeCustomTheme = resolveEffectiveTheme(customThemeStore.state, projectId, themePermissionMode);
+  const totalLexiconTerms = DESIGN_LEXICON_PACK_META.reduce((sum, pack) => sum + pack.termCount, 0);
+  const toggleCustomThemeTier = (tier: keyof CustomThemeEnabledTiers, enabled: boolean) => {
+    if (!activeCustomTheme) {
+      setMessage({ tone: 'ok', text: '먼저 스튜디오에서 테마를 적용하면 단계별 스위치를 즉시 전환할 수 있습니다.' });
+      return;
+    }
+    applyCustomThemePack(
+      {
+        ...activeCustomTheme,
+        enabledTiers: { ...activeCustomTheme.enabledTiers, [tier]: enabled },
+        updatedAt: new Date().toISOString(),
+      },
+      themePermissionMode,
+    );
+    setMessage({ tone: 'ok', text: `커스텀 테마 단계 설정을 변경했습니다.` });
+  };
 
   const devModePanelSharedProps = {
     value: settings.developerMode ?? { enabled: false, policyExceptions: [], cliOverrides: {} },
@@ -581,7 +946,6 @@ export function SettingsView({
       void save({ developerMode });
     },
     onResetDefaults: async () => {
-      const ipc = getIpc();
       if (!ipc) throw new Error('앱 IPC 연결을 확인해 주세요.');
       const result = await ipc.invoke('dev-mode:reset-defaults', {});
       if (!result.ok || !result.settings.developerMode) {
@@ -598,7 +962,6 @@ export function SettingsView({
       readonly pattern: string;
       readonly reason: string;
     }) => {
-      const ipc = getIpc();
       if (!ipc) return { ok: false, error: '앱 IPC 연결을 확인해 주세요.' };
       const result = await ipc.invoke('dev-mode:apply-exception', request);
       if (result.ok) await global.refreshSettings?.();
@@ -607,11 +970,17 @@ export function SettingsView({
   };
 
   return (
-    <div className="page settings-page" data-settings-scope={scope}>
+    <div className="page settings-page" data-settings-scope={effectiveScope}>
       <h2 className="page-title">{pageTitle}</h2>
       <div className="settings-layout">
-        <nav className="settings-nav" role="tablist" aria-label={t(lang, 'settings.nav.aria')} aria-orientation="vertical">
-          {scope === 'project' && (
+        <nav
+          className="settings-nav"
+          role="tablist"
+          aria-label={t(lang, 'settings.nav.aria')}
+          aria-orientation="vertical"
+          onKeyDown={handleNavKeyDown}
+        >
+          {effectiveScope === 'project' && (
             <>
               <div className="settings-nav-group-label" data-settings-group="project">{t(lang, 'settings.group.project')}</div>
               {PROJECT_SETTINGS_TABS.map(renderNavButton)}
@@ -639,6 +1008,20 @@ export function SettingsView({
         </div>
       )}
 
+      {tab === 'helper' && !isRemote && (
+        <ClientSetupHelperView
+          initialDiagnose={diagnose}
+          onDiagnosed={onDiagnosed}
+          onNavigateSettingsTab={(nextTab) => {
+            if (isTabAllowedInScope(nextTab, effectiveScope)) selectTab(nextTab);
+          }}
+          onOpenProjectWizard={onOpenProjectWizard}
+          onOpenLegacySetup={onOpenSetup}
+          onCancelInstall={onCancelInstall}
+          onOpenRemotePcConnect={onOpenRemotePcConnect}
+        />
+      )}
+
       {tab === 'quota' && (
         <div className="card">
           <div className="ins-head">
@@ -664,7 +1047,7 @@ export function SettingsView({
                 const manual = overrideOf(ai, settings.planOverrides);
                 const plan = effectivePlan(ai, quota, settings);
                 const st = quotaStatus(p);
-                const windows = quotaWindows(p);
+                const windows = p && p.source !== 'unavailable' && p.loggedIn !== false ? quotaWindows(p) : [];
                 // copilot은 월간 창 한 개가 정상이지만, 다른 라벨로 오더라도 있는 창을 그대로 보여 준다(BotInspector와 동일하게).
                 const monthly = windows.find((w) => w.windowLabel === 'monthly') ?? (ai === 'copilot' ? windows[0] : undefined);
                 const entry: { readonly label: string; readonly plans: readonly { readonly id: string; readonly label: string }[] } = PLAN_CATALOG[ai];
@@ -824,6 +1207,18 @@ export function SettingsView({
               />
             </label>
           ))}
+          <SkydiveModeControl
+            policy={computerUse.skydivePolicy ?? 'auto-hybrid'}
+            mode={skydive?.mode ?? 'stopped'}
+            liveConfirmed={skydive?.liveConfirmed === true}
+            humanOverridden={skydive?.humanOverridden === true}
+            pendingReason={skydivePendingReasonText(skydive?.pendingReason)}
+            disabled={skydiveBusy}
+            onChangePolicy={saveSkydivePolicy}
+            onConfirmLive={() => onSkydiveConfirm?.('confirm-live')}
+            onFallbackDiff={() => onSkydiveConfirm?.('fallback-diff')}
+            onResumeAfterOverride={() => onSkydiveConfirm?.('resume-after-override')}
+          />
           <p className="small muted computer-use-safety">
             동시에 1개 AI만 화면 제어 가능(1-AI 락) · 앱 창 한정 · E-STOP 즉시 중단
           </p>
@@ -954,7 +1349,7 @@ export function SettingsView({
             1단계 0토큰 규칙에서 판정이 애매한 로컬 명령·도구를 보유 요금제의 가장 빠른 경량 AI가 맥락 판별해 불필요한 팝업을 줄입니다.
           </p>
           <p className="small muted">
-            하드 치명 6종(원격 git push·외부 업로드·대량 삭제·비밀 파일·OS 보안 설정·웹 오염 쓰기)은 분류기와 무관하게 항상 사용자 카드로 확인하며, 오프라인·오류 시에도 안전하게 사용자 카드로 넘어갑니다.
+            원격 git push·외부 업로드·대량 삭제·비밀 파일·OS 보안 설정·웹 오염 쓰기 등 치명 위험 작업은 분류기와 무관하게 항상 사용자 카드로 확인하며, 오프라인·오류 시에도 안전하게 사용자 카드로 넘어갑니다.
           </p>
         </div>
       )}
@@ -1279,7 +1674,7 @@ export function SettingsView({
         </div>
       )}
 
-      {scope === 'project' && tab === 'project-general' && (
+      {effectiveScope === 'project' && tab === 'project-general' && (
         <>
           <div className="card" data-testid="project-general-summary">
             <div className="ins-head">
@@ -1297,74 +1692,142 @@ export function SettingsView({
               </div>
             )}
           </div>
+          <div className="card" data-testid="project-quota-display-card">
+            <div className="ins-head">
+              <span>AI 사용량 표시 범위</span>
+              <span className="pill tone-accent">
+                {projectQuotaDisplayMode === 'project-only' ? '사용 중인 AI만' : '연동 AI 전부'}
+              </span>
+            </div>
+            <p className="small secondary">
+              좌측 사이드바 하단 AI 잔여 한도 목록에 표시할 AI 범위를 이 프로젝트별로 선택합니다. 사이드바 우측 토글 버튼과 즉시 동기화됩니다.
+            </p>
+            <div role="radiogroup" aria-label="프로젝트 AI 사용량 표시 범위">
+              {QUOTA_DISPLAY_MODE_OPTIONS.map((opt) => (
+                <label className="toggle-row" key={opt.id}>
+                  <span>
+                    <strong>{opt.label}</strong>
+                    <small>{opt.hint}</small>
+                  </span>
+                  <input
+                    type="radio"
+                    name={`${id}-project-quota-display`}
+                    value={opt.id}
+                    checked={projectQuotaDisplayMode === opt.id}
+                    onChange={() => {
+                      setProjectQuotaDisplayMode(opt.id);
+                      setMessage({ tone: 'ok', text: `이 프로젝트의 AI 사용량 표시 범위를 "${opt.label}"로 변경했습니다.` });
+                    }}
+                  />
+                </label>
+              ))}
+            </div>
+          </div>
           <div className="card" data-testid="project-permission-card">
             <div className="ins-head">
               <span>이 프로젝트 편집 권한 모드</span>
               <span className={`pill ${effectiveProjectPermission === 'full-access' ? 'tone-warn' : 'tone-accent'}`}>
-                {permissionModeLabel(effectiveProjectPermission)}
+                {permissionModeLabel(effectiveProjectPermission, projectCustomPermissionProfile?.name)}
               </span>
             </div>
             <p className="small secondary">
               이 프로젝트의 모든 부서 세션에 적용되는 편집 권한 모드입니다. 상단 헤더 권한 드롭다운과 동일하게 즉시 반영됩니다.
             </p>
-            {onSelectProjectPermissionMode ? (
+            {onSelectProjectPermissionMode || onSaveProjectPermission ? (
               <div className="ins-row">
-                <label htmlFor={`${id}-proj-perm`}>프로젝트 편집 권한</label>
-                <select
-                  id={`${id}-proj-perm`}
-                  className="select select-narrow"
-                  value={effectiveProjectPermission}
-                  onChange={(e) => {
-                    const next = e.target.value as ChatPermissionMode;
-                    if (next === 'full-access') {
-                      if (onRequestProjectFullAccess) onRequestProjectFullAccess();
-                      else onSelectProjectPermissionMode(next);
-                      return;
-                    }
-                    onSelectProjectPermissionMode(next);
-                  }}
-                >
-                  {SESSION_PERMISSION_MODE_OPTIONS.map((o) => (
-                    <option key={o.id} value={o.id}>
-                      {o.label}
-                    </option>
-                  ))}
-                </select>
+                <span>프로젝트 편집 권한</span>
+                <div className="v262-proj-perm-controls">
+                  <PermissionModeDropdown
+                    mode={effectiveProjectPermission}
+                    customProfile={projectCustomPermissionProfile}
+                    onSelectMode={(next) => {
+                      if (next === 'full-access' && effectiveProjectPermission !== 'full-access') {
+                        if (onRequestProjectFullAccess) onRequestProjectFullAccess();
+                        else commitProjectPermission(next);
+                        return;
+                      }
+                      commitProjectPermission(next);
+                    }}
+                    onRequestEditCustom={openCustomPermissionEditor}
+                  />
+                </div>
               </div>
             ) : (
-              <p className="small muted">현재 적용 모드: {permissionModeLabel(effectiveProjectPermission)}</p>
+              <p className="small muted">현재 적용 모드: {permissionModeLabel(effectiveProjectPermission, projectCustomPermissionProfile?.name)}</p>
             )}
             <small className="muted">
               {SESSION_PERMISSION_MODE_OPTIONS.find((o) => o.id === effectiveProjectPermission)?.hint}
             </small>
+            {(onSelectProjectPermissionMode || onSaveProjectPermission) && (
+              <div className="v262-highcost-row" data-testid="high-cost-auto-dispatch-control">
+                <label className="toggle-row">
+                  <span>
+                    <span className="v262-highcost-head">
+                      <strong>고비용 모델 지시서 자동 전달</strong>
+                      {highCostAutoDispatchOn && <span className="pill tone-warn">자동 전달 ON</span>}
+                    </span>
+                    <small>
+                      {effectiveProjectPermission === 'full-access'
+                        ? '전체 권한 모드에서는 고비용 모델 지시서를 별도 확인 없이 자동 전달합니다. 원하면 이 스위치로 차단할 수 있습니다.'
+                        : effectiveProjectPermission === 'custom'
+                          ? '사용자지정 권한의 [고비용 모델 지시서 자동 전달] 항목과 연동됩니다.'
+                          : '기본은 확인 후 전달합니다. 켜면 이 프로젝트에서 고비용 모델 지시서도 바로 전달합니다(긴급 정지·API 종량 경고는 유지).'}
+                    </small>
+                  </span>
+                  <input
+                    type="checkbox"
+                    className="check"
+                    aria-label="고비용 모델 지시서 자동 전달"
+                    checked={highCostAutoDispatchOn}
+                    onChange={(e) => handleToggleHighCostAutoDispatch(e.target.checked)}
+                  />
+                </label>
+              </div>
+            )}
           </div>
           <div className="card">
             <div className="ins-head">
-              <span>자동 체이닝</span>
-              <span className={`pill ${policy?.dryRun === false ? 'tone-warn' : 'tone-run'}`}>{policy?.dryRun === false ? '실제 입력' : 'DRY-RUN 보호'}</span>
+              <span>자동 작업 전달</span>
+              <span className={`pill ${policy?.dryRun === false ? 'tone-warn' : 'tone-run'}`}>
+                {policy?.dryRun === false ? '자동 전달 활성' : '시뮬레이션 모드 (안전)'}
+              </span>
             </div>
             {policy === null ? (
-              <div className="small muted">정책을 읽지 못했습니다. 안전을 위해 DRY-RUN 보호 상태로 간주합니다.</div>
+              <div className="small muted">정책을 읽지 못했습니다. 안전을 위해 시뮬레이션 모드(안전) 상태로 유지합니다.</div>
             ) : (
               <>
+                {policy.dryRun && (
+                  <div className="v262-dryrun-banner" role="status" data-testid="dryrun-warning-banner">
+                    <span className="small">
+                      현재 <strong>시뮬레이션 모드(안전)</strong>가 켜져 있어 AI 간 자동 전달이 기록만 되고 실제로는 입력되지 않습니다.
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-accent"
+                      onClick={() => onPolicy({ dryRun: false })}
+                    >
+                      시뮬레이션 모드 끄고 자동 전달 켜기
+                    </button>
+                  </div>
+                )}
                 <label className="toggle-row">
                   <span>
-                    DRY-RUN(보냈을 문구만 기록)
-                    <small>끄면 A-1 등 자동 규칙이 실제로 입력합니다. 첫 실행 기본값은 켜짐입니다.</small>
+                    시뮬레이션 모드 (보낼 문구만 기록 · 실행 안 함){developerModeEnabled ? ' · DRY-RUN' : ''}
+                    <small>끄면 보고서 확인 요청과 지시서 전달이 실제로 자동 입력됩니다. 첫 실행 기본값은 켜짐입니다.</small>
                   </span>
                   <input type="checkbox" className="check" checked={policy.dryRun} onChange={(e) => onPolicy({ dryRun: e.target.checked })} />
                 </label>
                 <label className="toggle-row">
                   <span>
-                    A-2 자동 발행 전달(선택)
-                    <small>Head가 새 지시서를 발행하면 Body에 &quot;진행해&quot;를 입력합니다. 비크리티컬 모델 전환은 자동 적용되며, 예외적 모델 확인 질문 발생 시 사용자 확인(G-02).</small>
+                    새 지시서 자동 전달 (선택){developerModeEnabled ? ' · A-2' : ''}
+                    <small>기획자(Head)가 새 지시서를 발행하면 담당 AI에게 &quot;진행해&quot;를 자동으로 입력합니다. 중요한 확인 질문이 나오면 사용자에게 직접 확인받습니다.</small>
                   </span>
                   <input type="checkbox" className="check" checked={policy.a2} onChange={(e) => onPolicy({ a2OptIn: e.target.checked })} />
                 </label>
                 <div className="toggle-row">
                   <span>
-                    A-1 보고 확인 자동 전달
-                    <small>기본 자동 규칙. 정책 파일에서만 변경합니다.</small>
+                    보고서 확인 자동 요청{developerModeEnabled ? ' · A-1' : ''}
+                    <small>실무 AI가 완료 보고서를 내면 기획자(Head)에게 확인을 자동 요청합니다. 기본으로 켜져 있습니다.</small>
                   </span>
                   <span className={`pill ${policy.a1 ? 'tone-done' : 'tone-muted'}`}>{policy.a1 ? '켜짐' : '꺼짐'}</span>
                 </div>
@@ -1374,97 +1837,29 @@ export function SettingsView({
         </>
       )}
 
-      {scope === 'project' && tab === 'project-discord' && (
-        <div className="card remote-approval-settings">
-          <div className="ins-head">
-            <span>원격 승인 · 디스코드 컨펌함</span>
-            <span className={`pill ${remoteApproval.enabled ? 'tone-done' : 'tone-muted'}`}>
-              {remoteApproval.enabled ? '켜짐' : '꺼짐'} · 허용 계정 {remoteApproval.allowedUserIds.length}명
-            </span>
-          </div>
-          <div className="remote-status-row" role="status" aria-atomic="true">
-            <span className={`remote-status-label remote-status-${discordStatus.tone}`}>
-              <span className="remote-status-dot" aria-hidden="true" />
-              {discordStatus.label}
-            </span>
-            <span className="small muted">{discordStatus.detail}</span>
-          </div>
-          <label className="toggle-row">
-            <span>원격 승인 사용</span>
-            <input type="checkbox" className="check" checked={remoteApproval.enabled} onChange={(e) => toggleRemoteApproval(e.target.checked)} />
-          </label>
-          <label className="toggle-row">
-            <span>통합 컨펌함 (#컨펌함에 질문·게이트·배정까지 받기)</span>
-            <input type="checkbox" className="check" checked={isUnifiedConfirmEnabled(remoteApproval)}
-              onChange={(e) => saveRemoteApproval({ ...remoteApproval, unifiedConfirm: e.target.checked }, '통합 컨펌함 설정을 저장했습니다.')} />
-          </label>
-          <div className="ins-row">
-            <label htmlFor={`${id}-remote-ids`}>허용 디스코드 사용자 ID</label>
-            <input
-              id={`${id}-remote-ids`}
-              className="input"
-              value={remoteAllowedIds}
-              onChange={(e) => setRemoteAllowedIds(e.target.value)}
-              placeholder="쉼표 또는 공백으로 숫자 ID 여러 개"
-              inputMode="numeric"
-            />
-            <button type="button" className="btn btn-sm" onClick={saveRemoteAccounts}>계정 저장</button>
-          </div>
-          <div className="ins-row">
-            <label htmlFor={`${id}-remote-channel`}>컨펌 채널 ID</label>
-            <input
-              id={`${id}-remote-channel`}
-              className="input"
-              value={remoteChannelId}
-              onChange={(e) => setRemoteChannelId(e.target.value)}
-              placeholder="숫자 17~20자리"
-              inputMode="numeric"
-            />
-            <button type="button" className="btn btn-sm" onClick={saveRemoteChannel}>채널 저장</button>
-          </div>
-          <p className="small muted">
-            승인 카드는 이 채널에 올라가고 허용 계정이 태그됩니다. 반드시 나만 볼 수 있는 비공개 채널을 쓰세요(부서 이름·위험 등급이 채널 참가자에게 보입니다). 디스코드 개발자 모드를 켠 뒤 채널을 우클릭 → 채널 ID 복사. 채널이 비어 있으면 아무것도 보내지 않습니다.
-          </p>
-          <div className="ins-row">
-            <label htmlFor={`${id}-remote-auto-reject`}>자동 거절 시간(분)</label>
-            <input
-              id={`${id}-remote-auto-reject`}
-              className="input select-narrow"
-              type="number"
-              min={5}
-              max={1440}
-              value={remoteAutoReject}
-              onChange={(e) => setRemoteAutoReject(e.target.value)}
-            />
-            <button type="button" className="btn btn-sm" onClick={saveRemoteAutoReject}>시간 저장</button>
-          </div>
-          <RemoteTotpSettings method={remoteApproval.secondFactor ?? 'pc-code'}
-            setMethod={(secondFactor) => saveRemoteApproval({ ...remoteApproval, secondFactor }, '2차 인증 방식을 저장했습니다.')} />
-          <DiscordHeadChatSettings
-            settings={remoteApproval}
-            save={saveRemoteApproval}
-            projectId={projectId}
-            projectName={projectName}
-          />
-          <p className="small muted">봇 토큰은 입력하지 않습니다. 환경 변수 <code>AISTRO_DISCORD_BOT_TOKEN</code>을 설정해 주세요.</p>
-        </div>
-      )}
 
       {tab === 'security' && (
         <div className="card">
           <div className="ins-head">
-            <span>민감 게이트 G-01~G-19</span>
+            <span>{developerModeEnabled ? '민감 게이트 G-01~G-19' : '자동 안전 보호 규칙'}</span>
             <span>🔒 = 설정에서 끌 수 없음</span>
           </div>
           <table className="table">
+            <thead>
+              <tr>
+                <th scope="col">{developerModeEnabled ? '규칙 코드' : '번호'}</th>
+                <th scope="col">보호 내용</th>
+                <th scope="col">상태</th>
+              </tr>
+            </thead>
             <tbody>
-              {(policy?.gates ?? []).map((g) => (
+              {(policy?.gates ?? []).map((g, index) => (
                 <tr key={g.id}>
-                  <td className="mono small">{g.id}</td>
+                  <td className="mono small">{developerModeEnabled ? g.id : `#${index + 1}`}</td>
                   <td className="small">{g.label}</td>
                   <td>
                     <label className="row small">
-                      <input type="checkbox" className="check" checked={g.enabled} disabled aria-label={`${g.id} ${g.enabled ? '켜짐' : '꺼짐'}`} />
+                      <input type="checkbox" className="check" checked={g.enabled} disabled aria-label={`${developerModeEnabled ? g.id : g.label} ${g.enabled ? '켜짐' : '꺼짐'}`} />
                       {g.locked ? <span className="lock">🔒 잠금</span> : <span className="lock">정책 파일에서 편집</span>}
                     </label>
                   </td>
@@ -1475,7 +1870,7 @@ export function SettingsView({
         </div>
       )}
 
-      {scope === 'project' && tab === 'project-mcp' && (
+      {effectiveScope === 'project' && tab === 'project-mcp' && (
         // TASK-287(REQ-1 · DEC-424 · DEC-457): 부서별 외부 MCP 도구함(전원 기본 OFF · API 키 입력란 0건 · OS env boolean 배지만).
         <div className="card mcp-toolbox-settings" data-testid="mcp-toolbox-settings">
           {mcpNotice !== null && (
@@ -1496,53 +1891,43 @@ export function SettingsView({
         </div>
       )}
 
-      {scope === 'project' && tab === 'project-backup' && (
-        <DriveBackupPanel key={projectId} activeProjectId={projectId} settings={settings.driveBackup}
-          save={driveBackup => global.updateSettings({ driveBackup })} />
+      {effectiveScope === 'project' && tab === 'project-plugins' && (
+        <PluginManagerPanel
+          key="project-plugins"
+          plugins={managedPlugins.filter((item) => item.scope === 'project')}
+          activeProjectPath={projectPath ?? null}
+          activeProjectName={projectName ?? null}
+          onScanPcPlugins={handleScanPcPlugins}
+          onImportPcPlugins={handleImportPcPlugins}
+          onInstallPlugin={handleInstallPlugin}
+          onRequestHeadInstall={handleRequestPluginHeadInstall}
+          onTogglePlugin={handleTogglePlugin}
+          onMoveScope={handleMovePluginScope}
+          onRemovePlugin={handleRemovePlugin}
+        />
       )}
 
-      {scope === 'project' && tab === 'project-dev' && (
+      {effectiveScope === 'project' && tab === 'project-dev' && (
         <DeveloperModePanel
           key={projectId}
           section="project"
-          onOpenGlobalSecurity={() => setTab('security')}
+          onOpenGlobalSecurity={() => selectTab('security')}
           {...devModePanelSharedProps}
         />
       )}
 
       {tab === 'system' && (
         <>
-        {/* TASK-287(REQ-1 · DEC-457 · Q-290:2): Claude Code 실험 Code Mode 토글 — 기본 OFF, Claude에만 적용. */}
-        <div className="card" data-testid="claude-code-mode-toggle">
-          <div className="ins-head">
-            <span>Claude Code Mode (실험 · 기본 OFF)</span>
-            <span className={`pill ${claudeCodeMode ? 'tone-done' : 'tone-muted'}`}>{claudeCodeMode ? '켜짐' : '꺼짐'}</span>
-          </div>
-          <p className="small secondary">
-            Claude 도구 호출 토큰을 아끼는 실험 기능입니다. 기본은 꺼짐이며, 켜도 다음에 새로 시작하는 Claude 세션부터 적용됩니다. DeepSeek·Gemini·Codex 등 다른 AI에는 적용되지 않습니다.
-          </p>
-          <label className="toggle-row">
-            <span>
-              Claude Code Mode 켜기 (실험 기능 — 기본 꺼짐)
-              <small>켜면 Claude 자식 프로세스에 실험 플래그(CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1)를 넘깁니다. 문제가 생기면 다시 끄면 됩니다.</small>
-            </span>
-            <input
-              type="checkbox"
-              className="check"
-              aria-label="Claude Code Mode 활성화"
-              checked={claudeCodeMode}
-              onChange={(e) => saveClaudeCodeMode(e.target.checked)}
-            />
-          </label>
-        </div>
           <div className="card">
             <div className="ins-head">
               <span>공식 CLI · MinGit 진단</span>
-              <button type="button" className="link-btn" onClick={onOpenSetup}>
+              {!isRemote && <button type="button" className="link-btn" onClick={onOpenSetup}>
                 첫 실행 진단 다시 열기
-              </button>
+              </button>}
             </div>
-            {diagnose === null ? (
+            {isRemote ? (
+              <div className="small muted">CLI·MinGit 진단은 메인 PC에서 확인해 주세요.</div>
+            ) : diagnose === null ? (
               <div className="small muted">진단 결과가 없습니다.</div>
             ) : (
               <table className="table">
@@ -1608,7 +1993,7 @@ export function SettingsView({
               </button>
             </div>
           </div>
-          <UpdateSettingsCard
+          {!isRemote && <UpdateSettingsCard
             state={global.updateState ?? idleUpdateState()}
             installing={global.updateInstalling}
             onCheck={() => void global.checkForUpdates?.()}
@@ -1618,13 +2003,291 @@ export function SettingsView({
               if (!isAllowedReleaseUrl(url)) return;
               window.open(url, '_blank', 'noopener,noreferrer');
             }}
+          />}
+          <LocalAiPanel
+            settings={settings.localAi}
+            onSave={(localAi) => global.updateSettings({ localAi })}
           />
         </>
       )}
-      {scope === 'project' && tab === 'project-activity' && <ActivityView key={projectId} projectId={projectId} />}
-      {tab === 'guide' && <GuideView embedded />}
+      {isRemote && (tab === 'helper' || tab === 'remote-host' || tab === 'remote-pc') && (
+        <div className="card" role="status">
+          <p className="small secondary">이 항목은 메인 PC에서 설정해 주세요. 이 PC의 설정은 왼쪽 레일의 ⚙ 버튼에서 열 수 있습니다.</p>
+        </div>
+      )}
+      {tab === 'remote-host' && !isRemote && (
+        <>
+          <RemoteHostPanel
+            config={remoteHostConfig}
+            status={remoteHostStatusUi}
+            projectId={projectId}
+            pairingSession={remotePairing}
+            devices={remoteHostDevices}
+            onSaveConfig={handleSaveRemoteHostConfig}
+            onRefreshStatus={refreshRemoteHostStatus}
+            onStartPairing={handleStartRemotePairing}
+            onCancelPairing={() => setRemotePairing(null)}
+            onRevokeDevice={handleRevokeRemoteDevice}
+            onSetDeviceTrustTier={handleSetDeviceTrustTier}
+          />
+          <RemoteTotpSettings />
+          <AndroidDevToolsCard
+            showAndroidDockButton={settings.showAndroidDockButton === true}
+            onToggleAndroidDockButton={(next) => void save({ showAndroidDockButton: next })}
+          />
+        </>
+      )}
+      {tab === 'remote-pc' && !isRemote && (
+        <PcToPcConnectPanel
+          connectionState={remoteConnectionState}
+          hostLabel={remoteHostLabel}
+          remoteProjectCount={remoteProjectCount}
+          submitting={remotePairingSubmitting}
+          errorMessage={remotePairingError}
+          onConnect={onSubmitRemotePairing}
+          onDisconnect={onSwitchToLocal}
+          paired={remotePaired}
+          onReconnect={onReconnectRemote}
+          onOpenHostSettings={() => selectTab('remote-host')}
+        />
+      )}
+      {tab === 'plugins' && (
+        <PluginManagerPanel
+          key="global-plugins"
+          plugins={managedPlugins.filter((item) => item.scope === 'global')}
+          activeProjectPath={projectPath ?? null}
+          activeProjectName={projectName ?? null}
+          onScanPcPlugins={handleScanPcPlugins}
+          onImportPcPlugins={handleImportPcPlugins}
+          onInstallPlugin={handleInstallPlugin}
+          onRequestHeadInstall={handleRequestPluginHeadInstall}
+          onTogglePlugin={handleTogglePlugin}
+          onMoveScope={handleMovePluginScope}
+          onRemovePlugin={handleRemovePlugin}
+        />
+      )}
+      {tab === 'labs' && (
+        <>
+          <div className="card" data-testid="labs-intro-banner">
+            <p className="small secondary">
+              실험 단계 기능들을 한곳에 모아 두었습니다. 충분히 검증되어 정식 기능으로 승격되면 각 정규 설정 목차로 이동합니다.
+            </p>
+          </div>
+          {/* TASK-693(DEC-666): 실험실 — AI 커스텀 테마 스튜디오 (기본 OFF · 1/2/3안 단계별 스위치 · 즉시 복구) */}
+          <div className="card" data-testid="custom-theme-lab-card">
+            <div className="ins-head">
+              <span>🧪 실험실 · AI 커스텀 테마 스튜디오 (기본 OFF)</span>
+              <span className={`pill ${customThemeEnabled ? 'tone-done' : 'tone-muted'}`}>
+                {customThemeEnabled ? (activeCustomTheme ? `켜짐 · ${activeCustomTheme.name}` : '켜짐') : '꺼짐'}
+              </span>
+            </div>
+            <p className="small secondary">
+              느낌 한 줄 또는 6구역 단계별 편집으로 색상·고급 CSS·레이아웃 배치를 커스텀합니다. 시스템 기능과 필수 구성 13종은 항상 유지됩니다.
+            </p>
+            <label className="toggle-row">
+              <span>
+                AI 커스텀 테마 스튜디오 켜기 (실험 기능 — 기본 꺼짐)
+                <small>켜면 스튜디오 상단과 이 카드에서 테마 팝업을 열 수 있으며, Ctrl+Shift+Alt+R로 언제든 기본 테마로 즉시 복구할 수 있습니다.</small>
+              </span>
+              <input
+                type="checkbox"
+                className="check"
+                aria-label="AI 커스텀 테마 스튜디오 활성화"
+                aria-expanded={customThemeEnabled}
+                checked={customThemeEnabled}
+                onChange={(e) => {
+                  const nextEnabled = e.target.checked;
+                  setCustomThemeEnabled(nextEnabled);
+                  setMessage({ tone: 'ok', text: `AI 커스텀 테마 스튜디오를 ${nextEnabled ? '켰습니다' : '껐습니다'}.` });
+                }}
+              />
+            </label>
+            {customThemeEnabled && (
+              <div className="cth-lab-controls" data-testid="custom-theme-lab-controls">
+                <div className="cth-lab-summary">
+                  <span className="small secondary">
+                    {activeCustomTheme
+                      ? `적용 중: ${activeCustomTheme.name} (${activeCustomTheme.scope === 'global' ? '전체 클라이언트' : '현재 프로젝트 전용'})`
+                      : '적용된 커스텀 테마 없음 (기본 테마 유지 중)'}
+                  </span>
+                  <div className="cth-lab-actions">
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-accent"
+                      onClick={() => openThemeStudioModal()}
+                    >
+                      🎨 커스텀 테마 스튜디오 열기
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={customThemeStore.state.history.length === 0}
+                      onClick={() => {
+                        const result = undoCustomThemeChange();
+                        setMessage({
+                          tone: result.ok ? 'ok' : 'err',
+                          text: result.ok ? '커스텀 테마를 이전 단계로 되돌렸습니다.' : result.error,
+                        });
+                      }}
+                    >
+                      1단계 되돌리기
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => {
+                        resetAllCustomThemesNow();
+                        setMessage({ tone: 'ok', text: '기본 테마로 즉시 복구했습니다.' });
+                      }}
+                    >
+                      기본 테마로 즉시 복구
+                    </button>
+                  </div>
+                </div>
+                {!activeCustomTheme && (
+                  <p className="small muted">스튜디오에서 테마를 먼저 적용하면 아래 단계별 스위치를 켤 수 있습니다.</p>
+                )}
+                <div className="cth-lab-tiers" role="group" aria-label="커스텀 테마 단계별 스위치">
+                  <label className="cth-tier-check">
+                    <input
+                      type="checkbox"
+                      className="check"
+                      aria-label="색상 · 글꼴 테마 단계"
+                      disabled={!activeCustomTheme}
+                      checked={activeCustomTheme ? activeCustomTheme.enabledTiers.tokens : false}
+                      onChange={(e) => toggleCustomThemeTier('tokens', e.target.checked)}
+                    />
+                    <span>색상 · 글꼴 테마</span>
+                  </label>
+                  <label className="cth-tier-check">
+                    <input
+                      type="checkbox"
+                      className="check"
+                      aria-label="고급 스타일(CSS) 단계"
+                      disabled={!activeCustomTheme}
+                      checked={activeCustomTheme ? activeCustomTheme.enabledTiers.customCss : false}
+                      onChange={(e) => toggleCustomThemeTier('customCss', e.target.checked)}
+                    />
+                    <span>고급 스타일 (CSS)</span>
+                  </label>
+                  <label className="cth-tier-check">
+                    <input
+                      type="checkbox"
+                      className="check"
+                      aria-label="화면 배치 단계"
+                      disabled={!activeCustomTheme}
+                      checked={activeCustomTheme ? activeCustomTheme.enabledTiers.layout : false}
+                      onChange={(e) => toggleCustomThemeTier('layout', e.target.checked)}
+                    />
+                    <span>화면 배치</span>
+                  </label>
+                </div>
+              </div>
+            )}
+          </div>
+          {/* C-02 3.21.0: 실험실 — 디자인·전문 용어 실시간 도우미 (기본 OFF · 9팩 아코디언) */}
+          <div className="card" data-testid="design-lexicon-lab-card">
+            <div className="ins-head">
+              <span>🧪 실험실 · 디자인·전문 용어 실시간 도우미 (기본 OFF)</span>
+              <span className={`pill ${designLexiconEnabled ? 'tone-done' : 'tone-muted'}`}>
+                {designLexiconEnabled ? `켜짐 · ${designLexiconPacks.length}/${DESIGN_LEXICON_PACK_META.length}팩` : '꺼짐'}
+              </span>
+            </div>
+            <p className="small secondary">
+              채팅 입력 중 &apos;로딩&apos;·&apos;팝업&apos;·&apos;차트&apos; 같은 단어를 감지해 시각 예시와 정확한 전문 용어를 추천합니다. AI 토큰을 쓰지 않고 켠 분야만 기기 안에서 불러옵니다.
+            </p>
+            <label className="toggle-row">
+              <span>
+                디자인·전문 용어 실시간 도우미 켜기 (실험 기능 — 기본 꺼짐)
+                <small>켜면 아래에서 사용할 분야 팩(최대 {DESIGN_LEXICON_PACK_META.length}팩 · {totalLexiconTerms}종)을 선택할 수 있으며 PC·태블릿·모바일에서 동기화됩니다.</small>
+              </span>
+              <input
+                type="checkbox"
+                className="check"
+                aria-label="디자인·전문 용어 실시간 도우미 활성화"
+                aria-expanded={designLexiconEnabled}
+                aria-controls="pc-dlx-pack-accordion"
+                checked={designLexiconEnabled}
+                onChange={(e) => saveDesignLexiconEnabled(e.target.checked)}
+              />
+            </label>
+            <DesignLexiconPackPicker
+              id="pc-dlx-pack-accordion"
+              open={designLexiconEnabled}
+              selectedPacks={designLexiconPacks}
+              variant="desktop"
+              onChange={saveDesignLexiconPacks}
+            />
+          </div>
+          {/* TASK-661(DEC-646): 실험실 — 대용량 파일 드라이브 백업 (기본 OFF · 켜면 상세 패널 펼침) */}
+          <div className="card" data-testid="drive-backup-lab-card">
+            <div className="ins-head">
+              <span>🧪 실험실 · 대용량 파일 드라이브 백업 (기본 OFF)</span>
+              <span className={`pill ${driveBackupEnabled ? 'tone-done' : 'tone-muted'}`}>{driveBackupEnabled ? '켜짐' : '꺼짐'}</span>
+            </div>
+            <p className="small secondary">
+              프로젝트의 큰 파일을 PC 드라이브 폴더나 Google Drive로 백업·복원합니다. 꺼도 저장한 폴더·최소 크기·토큰 설정은 그대로 남습니다.
+            </p>
+            <label className="toggle-row">
+              <span>대용량 파일 드라이브 백업 켜기 (실험 기능 — 기본 꺼짐)</span>
+              <input
+                type="checkbox"
+                className="check"
+                aria-label="대용량 파일 드라이브 백업 활성화"
+                aria-expanded={driveBackupEnabled}
+                checked={driveBackupEnabled}
+                onChange={(e) => saveDriveBackupEnabled(e.target.checked)}
+              />
+            </label>
+            {driveBackupEnabled && (
+              <DriveBackupPanel embedded key={projectId} activeProjectId={projectId} settings={settings.driveBackup}
+                save={driveBackup => global.updateSettings({ driveBackup })} />
+            )}
+          </div>
+          {/* TASK-287(REQ-1 · DEC-457 · Q-290:2): Claude Code 실험 Code Mode 토글 — 기본 OFF, Claude에만 적용. */}
+          <div className="card" data-testid="claude-code-mode-toggle">
+            <div className="ins-head">
+              <span>🧪 실험실 · Claude Code Mode (기본 OFF)</span>
+              <span className={`pill ${claudeCodeMode ? 'tone-done' : 'tone-muted'}`}>{claudeCodeMode ? '켜짐' : '꺼짐'}</span>
+            </div>
+            <p className="small secondary">
+              Claude 도구 호출 토큰을 아끼는 실험 기능입니다. 기본은 꺼짐이며, 켜도 다음에 새로 시작하는 Claude 세션부터 적용됩니다. DeepSeek·Gemini·Codex 등 다른 AI에는 적용되지 않습니다.
+            </p>
+            <label className="toggle-row">
+              <span>
+                Claude Code Mode 켜기 (실험 기능 — 기본 꺼짐)
+                <small>켜면 Claude 자식 프로세스에 실험 플래그(CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1)를 넘깁니다. 문제가 생기면 다시 끄면 됩니다.</small>
+              </span>
+              <input
+                type="checkbox"
+                className="check"
+                aria-label="Claude Code Mode 활성화"
+                checked={claudeCodeMode}
+                onChange={(e) => saveClaudeCodeMode(e.target.checked)}
+              />
+            </label>
+          </div>
+        </>
+      )}
+      {effectiveScope === 'project' && tab === 'project-activity' && <ActivityView key={projectId} projectId={projectId} />}
+      <Suspense key={tab} fallback={<p className="small muted" role="status">사용 가이드를 불러오는 중입니다.</p>}>
+        {tab === 'guide' && <GuideView embedded />}
+      </Suspense>
         </section>
       </div>
+      {localCustomPermModalOpen && (
+        <CustomPermissionModal
+          profile={projectCustomPermissionProfile}
+          onCancel={() => setLocalCustomPermModalOpen(false)}
+          onSave={(profile) => {
+            setLocalCustomPermModalOpen(false);
+            commitProjectPermission('custom', {
+              customPermissionProfile: profile,
+              allowHighCostAutoDispatch: profile.grants['ai-high-cost-dispatch'] === true,
+            });
+          }}
+        />
+      )}
     </div>
   );
 }

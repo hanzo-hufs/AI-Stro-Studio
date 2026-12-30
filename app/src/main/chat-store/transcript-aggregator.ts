@@ -4,6 +4,35 @@ import { capTextBytes, MAX_TEXT_FIELD_BYTES, TRUNCATION_SUFFIX } from './validat
 interface Entry {
   item: ChatTranscriptItem;
   ready: boolean;
+  /** 이어 붙이는 글(답변·생각)의 진행 상태. 다른 항목에는 없다. */
+  progress?: TextProgress;
+}
+
+interface TextProgress {
+  /** 지금까지 쌓인 글의 UTF-8 바이트 수. */
+  bytes: number;
+  /** 쌓인 글의 끝부분(생략 표시 길이만큼). */
+  tail: string;
+  /** 생략 표시로 끝나서 더 붙이지 않는다. */
+  closed: boolean;
+}
+
+/**
+ * `capTextBytes(text + delta)`와 같은 결과를 새 조각만 검사해 구한다.
+ * 쌓인 글 자체를 들여다보면 조각마다 전체를 다시 훑게 되므로 길이와 끝부분을 따로 기억한다.
+ */
+function appendCapped(text: string, progress: TextProgress, delta: string): string {
+  if (progress.closed) return text;
+  progress.bytes += Buffer.byteLength(delta, 'utf8');
+  // 조각 경계에서 갈라진 서로게이트 쌍: 따로 세면 3+3바이트, 합치면 4바이트다.
+  if (/[\uD800-\uDBFF]$/.test(progress.tail) && /^[\uDC00-\uDFFF]/.test(delta)) progress.bytes -= 2;
+  if (progress.bytes > MAX_TEXT_FIELD_BYTES) {
+    progress.closed = true;
+    return capTextBytes(text + delta, MAX_TEXT_FIELD_BYTES);
+  }
+  progress.tail = (progress.tail + delta).slice(-TRUNCATION_SUFFIX.length);
+  progress.closed = progress.tail === TRUNCATION_SUFFIX;
+  return text + delta;
 }
 
 function clipped(value: string, limit: number): string {
@@ -42,9 +71,9 @@ export class TranscriptAggregator {
     return work;
   }
 
-  private add(item: ChatTranscriptItem, key?: string): void {
+  private add(item: ChatTranscriptItem, key?: string, progress?: TextProgress): void {
     if (key !== undefined && this.pending.has(key)) return;
-    const entry = { item, ready: key === undefined };
+    const entry: Entry = { item, ready: key === undefined, progress };
     this.ordered.push(entry);
     if (key !== undefined) this.pending.set(key, entry);
   }
@@ -73,22 +102,16 @@ export class TranscriptAggregator {
       case 'thinking.delta': {
         const key = keyFor(event.type, event.messageId);
         const entry = this.pending.get(key);
-        if (event.type === 'text.delta') {
-          if (entry?.item.kind === 'assistant') {
-            if (!entry.item.markdown.endsWith(TRUNCATION_SUFFIX)) {
-              entry.item = { ...entry.item, markdown: capTextBytes(entry.item.markdown + event.delta, MAX_TEXT_FIELD_BYTES) };
-            }
-          } else {
-            this.add({ ...base, turnId: event.turnId, kind: 'assistant', markdown: capTextBytes(event.delta, MAX_TEXT_FIELD_BYTES) }, key);
-          }
+        const progress = entry?.progress ?? { bytes: 0, tail: '', closed: false };
+        if (entry?.item.kind === 'assistant') {
+          entry.item = { ...entry.item, markdown: appendCapped(entry.item.markdown, progress, event.delta) };
+        } else if (entry?.item.kind === 'thinking') {
+          entry.item = { ...entry.item, text: appendCapped(entry.item.text, progress, event.delta) };
         } else {
-          if (entry?.item.kind === 'thinking') {
-            if (!entry.item.text.endsWith(TRUNCATION_SUFFIX)) {
-              entry.item = { ...entry.item, text: capTextBytes(entry.item.text + event.delta, MAX_TEXT_FIELD_BYTES) };
-            }
-          } else {
-            this.add({ ...base, turnId: event.turnId, kind: 'thinking', text: capTextBytes(event.delta, MAX_TEXT_FIELD_BYTES), summarized: event.summarized }, key);
-          }
+          const text = appendCapped('', progress, event.delta);
+          this.add(event.type === 'text.delta'
+            ? { ...base, turnId: event.turnId, kind: 'assistant', markdown: text }
+            : { ...base, turnId: event.turnId, kind: 'thinking', text, summarized: event.summarized }, key, progress);
         }
         break;
       }

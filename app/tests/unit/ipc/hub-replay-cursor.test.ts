@@ -33,6 +33,16 @@ describe('프로젝트별 초기 스캔 처리 시각', () => {
     }
   });
 
+  it('저장 커서가 없는 최초 오픈은 openedAt 이후 파일을 재생한다', async () => {
+    const onError = vi.fn();
+    const cursor = await openHubReplayCursor({ read: async () => null, write: async () => undefined }, 1_000, onError);
+    expect(cursor.shouldReplay(999)).toBe(false);
+    expect(cursor.shouldReplay(1_000)).toBe(false);
+    expect(cursor.shouldReplay(1_001)).toBe(true);
+    expect(cursor.isBeforePreviousCursor(1_001)).toBe(false);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
   it('처리 시각 저장 실패 후 초기 스캔 자동 처리를 중단한다', async () => {
     const failure = new Error('저장 실패');
     const write = vi.fn(async () => { throw failure; });

@@ -11,7 +11,7 @@ vi.mock('react', async () => {
   return {
     ...actual,
     useState: <T,>(initial: T | (() => T)) => {
-      if (stateOverrides.dirPath !== null && initial === 'C:\\Dev\\NEW_PROJECT') {
+      if (stateOverrides.dirPath !== null && initial === 'C:\\Dev\\내_프로젝트') {
         return [stateOverrides.dirPath as unknown as T, () => {}] as const;
       }
       return actual.useState(initial);

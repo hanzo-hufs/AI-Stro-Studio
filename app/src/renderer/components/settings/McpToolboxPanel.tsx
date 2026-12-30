@@ -10,6 +10,7 @@
 
 import { useState } from 'react';
 import type { McpConnectionTestResult } from '../../../../contracts/ipc-channels';
+import { copyTextToClipboard } from '../../logic/clipboard';
 import { formatMcpTestResult, formatRecommendedCliLabels, getMcpCompatibility } from '../../logic/mcp-org-intro';
 
 export interface McpDeptOption {
@@ -306,10 +307,9 @@ export function McpToolboxPanel(props: McpToolboxPanelProps) {
       });
   };
 
-  const copyEnvHint = (serverId: string, hint: string) => {
-    void navigator.clipboard?.writeText(hint).then(() => {
-      setCopiedHintId(serverId);
-    }).catch(() => undefined);
+  const copyEnvHint = async (serverId: string, hint: string) => {
+    const copied = await copyTextToClipboard(hint);
+    setCopiedHintId(copied ? serverId : null);
   };
 
   const renderServerCard = (server: McpToolServer) => {
@@ -571,8 +571,8 @@ export function McpToolboxPanel(props: McpToolboxPanelProps) {
         </ul>
       </div>
 
-      <div className="v18-mcp-quick-section" aria-label="추천 커뮤니티 MCP · 1클릭 추가">
-        <h4 className="v18-mcp-section-title">추천 커뮤니티 MCP · 1클릭 추가</h4>
+      <div className="v18-mcp-quick-section" aria-label="추천 커뮤니티 MCP">
+        <h4 className="v18-mcp-section-title">추천 커뮤니티 MCP</h4>
         <div className="v18-mcp-quick-grid">
           {MCP_QUICK_TEMPLATES.map((tpl) => {
             const added = registeredIds.has(tpl.id);
@@ -591,7 +591,7 @@ export function McpToolboxPanel(props: McpToolboxPanelProps) {
                     disabled={added || !onAddCustom}
                     onClick={() => onAddCustom?.({ id: tpl.id, name: tpl.name, command: tpl.command, args: tpl.args })}
                   >
-                    {added ? '추가됨' : '1클릭 추가'}
+                    {added ? '추가됨' : '바로 추가'}
                   </button>
                 </div>
               </div>

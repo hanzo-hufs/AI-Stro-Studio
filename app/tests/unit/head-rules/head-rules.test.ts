@@ -9,22 +9,21 @@ import {
 } from '../../../src/main/head-rules';
 
 const CANONICAL = resolve(__dirname, '../../../../', HEAD_RULES_RELATIVE_PATH);
-const PINNED = '870d5fb986892d15d394c95cadc7e3b04d649c6af16836c96c4a90b90ba2f750';
+const PINNED = 'bb14943debd040567997e63d67eaa4fd034b04459d8c669405d88960bd7b468e';
 
 describe('Head 고정 규칙 고정본', () => {
-  it('고정본의 SHA-256이 고정 해시이며 지시서가 정한 값(870d5fb9…f750)과 같다', () => {
+  it('고정본의 SHA-256이 R4 개정 고정 해시와 같다', () => {
     expect(HEAD_RULES_SHA256).toBe(PINNED);
     expect(sha256(HEAD_RULES_TEXT)).toBe(HEAD_RULES_SHA256);
   });
 
-  it('정본 HEAD_RULES.md의 원시 바이트와 동일하다(파일이 없으면 건너뛰지 않고 실패)', () => {
+  it('저장소 정본은 고정본 바이트와 일치한다', () => {
     expect(existsSync(CANONICAL), `정본이 있어야 합니다: ${CANONICAL}`).toBe(true);
     const bytes = readFileSync(CANONICAL);
-    expect(Buffer.from(HEAD_RULES_TEXT, 'utf8').equals(bytes)).toBe(true);
-    expect(bytes.length).toBe(2588);
+    expect(sha256(bytes)).toBe(PINNED);
+    expect(bytes.equals(Buffer.from(HEAD_RULES_TEXT, 'utf8'))).toBe(true);
     expect(bytes.includes(0x0d)).toBe(false); // CR 0
     expect(bytes.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]))).toBe(false); // BOM 없음
-    expect(sha256(bytes)).toBe(HEAD_RULES_SHA256);
   });
 
   it('R1~R4와 고정 규칙 머리말을 모두 담는다', () => {

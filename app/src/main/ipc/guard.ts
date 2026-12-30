@@ -71,6 +71,7 @@ export interface RegisterOptions {
 }
 
 export function registerIpcHandlers(ipcMain: IpcMainLike, options: RegisterOptions): void {
+  // 검증 실패 시 채널과 실패 종류만 남긴다. API 키를 포함한 입력값은 전달하지 않는다.
   for (const channel of INVOKE_CHANNELS) {
     const schema = INVOKE_SCHEMAS[channel];
     const handler = options.handlers.invoke[channel] as (request: unknown) => Promise<unknown>;

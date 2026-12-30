@@ -180,10 +180,19 @@ const banner = (state: AppUpdateViewState | null, extra: Record<string, unknown>
 
 describe('UpdateBanner (REQ-2)', () => {
   it('비노출 상태와 null은 아무것도 렌더하지 않는다', () => {
-    for (const status of ['idle', 'checking', 'not-available', 'unsupported', 'error'] as AppUpdateStatus[]) {
+    for (const status of ['idle', 'checking', 'not-available', 'unsupported'] as AppUpdateStatus[]) {
       expect(banner(upd({ status }))).toBe('');
     }
     expect(banner(null)).toBe('');
+  });
+
+  it('error: 오류 배너를 유지하고, 같은 버전을 닫으면 숨긴다', () => {
+    const failed = upd({ status: 'error', latestVersion: '1.5.0' });
+    const out = banner(failed, { onDownload: () => undefined });
+    expect(out).toContain('role="alert"');
+    expect(out).toContain('업데이트를 완료하지 못했습니다');
+    expect(out).toContain('다시 받기');
+    expect(banner(failed, { initialDismissedVersion: '1.5.0' })).toBe('');
   });
 
   it('available: 버전 · 다운로드 · 나중에 · 릴리스 노트 보기(콜백+URL일 때만)', () => {

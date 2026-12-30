@@ -46,6 +46,8 @@ export const PUBLIC_ALLOWLIST = Object.freeze([
   'app/playwright.config.ts',
   'app/resources/fonts/PretendardVariable.woff2',
   'app/resources/fonts/Pretendard-LICENSE.txt',
+  'app/resources/icon.ico',
+  'app/resources/icon.png',
 ]);
 
 /** 공개 저장소 복사·커밋 절대 금지 목록 (Denylist). */
@@ -88,7 +90,7 @@ const SECRET_PATTERNS = [
   { name: 'AWS access key', re: /\bAKIA[0-9A-Z]{16}\b/g },
   { name: 'xAI key', re: /\bxai-[A-Za-z0-9]{20,}\b/g },
   { name: 'Google OAuth secret', re: /\bGOCSPX-[A-Za-z0-9_-]{20,}\b/g },
-  { name: 'Discord bot token', re: /\b[MN][A-Za-z\d]{23,26}\.[A-Za-z\d_-]{6}\.[A-Za-z\d_-]{27,}\b/g },
+  { name: 'Discord token for bots', re: /\b[MN][A-Za-z\d]{23,26}\.[A-Za-z\d_-]{6}\.[A-Za-z\d_-]{27,}\b/g },
   { name: 'Discord webhook', re: /https:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/[A-Za-z0-9_-]+/g },
   { name: 'Private key block', re: /-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----/g },
 ];
@@ -131,6 +133,46 @@ const ALLOWED_TEST_LOCAL_PATH_ACCOUNTS = new Set([
   't',
   'admin',
 ]);
+
+/** Android 실기기 시리얼(삼성 R + 10자리 대문자/숫자, 숫자 1개 이상 포함). 가짜 표식은 제외한다. */
+const ANDROID_SERIAL_RE = /\bR(?=[0-9A-Z]{10}\b)(?=[0-9A-Z]*\d)[0-9A-Z]{10}\b/g;
+const FAKE_SERIAL_MARKER_RE = /(?:FAKE|TEST|DUMMY|EMU|EXAMPLE|SAMPLE|00000)/i;
+
+/** Google Drive 개인 공유 링크. */
+const GOOGLE_DRIVE_SHARE_RE = /https?:\/\/(?:www\.)?drive\.google\.com\/file\/d\/[A-Za-z0-9_-]+/i;
+
+/** Windows D 드라이브 로컬 개발 절대 경로. C 드라이브 예시 경로와 아래 가상 프로젝트명은 허용한다. */
+const LOCAL_DEV_PATH_RE = /(?<![A-Za-z0-9])D:(?:\\{1,2}|\/)Dev(?:\\{1,2}|\/)([A-Za-z0-9._<>-]*)/gi;
+const ALLOWED_DEV_PATH_SEGMENTS = new Set([
+  '',
+  'example',
+  'sample',
+  'demo',
+  'proj-main',
+  'project',
+  'my-project',
+  'your-project',
+]);
+
+function hasDisallowedLocalDevPath(line) {
+  LOCAL_DEV_PATH_RE.lastIndex = 0;
+  let match;
+  while ((match = LOCAL_DEV_PATH_RE.exec(line)) !== null) {
+    const segment = (match[1] ?? '').toLowerCase();
+    if (ALLOWED_DEV_PATH_SEGMENTS.has(segment)) continue;
+    return true;
+  }
+  return false;
+}
+
+function hasAndroidDeviceSerial(line) {
+  ANDROID_SERIAL_RE.lastIndex = 0;
+  let match;
+  while ((match = ANDROID_SERIAL_RE.exec(line)) !== null) {
+    if (!FAKE_SERIAL_MARKER_RE.test(match[0])) return true;
+  }
+  return false;
+}
 
 function hasDisallowedLocalUserPath(line, testFile = false) {
   LOCAL_USER_PATH_RE.lastIndex = 0;
@@ -226,6 +268,18 @@ export function verifyPublicHygiene(repoRoot = REPO_ROOT, includedFiles) {
         violations.push(`[LOCAL-PATH] 로컬 개인 경로 발견: ${rel}:${lineNo}`);
       }
 
+      if (hasAndroidDeviceSerial(line)) {
+        violations.push(`[SERIAL] Android 실기기 시리얼 패턴 발견: ${rel}:${lineNo}`);
+      }
+
+      if (GOOGLE_DRIVE_SHARE_RE.test(line)) {
+        violations.push(`[DRIVE-LINK] Google Drive 개인 공유 링크 발견: ${rel}:${lineNo}`);
+      }
+
+      if (hasDisallowedLocalDevPath(line)) {
+        violations.push(`[LOCAL-DEV-PATH] 로컬 개발 절대 경로 발견: ${rel}:${lineNo}`);
+      }
+
       if (!testFile) {
         for (const { name, re } of SECRET_PATTERNS) {
           re.lastIndex = 0;
@@ -290,8 +344,59 @@ export function verifyPublicHygiene(repoRoot = REPO_ROOT, includedFiles) {
 const isDirectRun = process.argv[1] !== undefined
   && path.resolve(process.argv[1]) === path.resolve(__filename);
 
+function scanReleaseDir(dir) {
+  const violations = [];
+  let scannedFiles = 0;
+  function visit(current) {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const abs = path.join(current, entry.name);
+      const relative = toPosix(path.relative(dir, abs));
+      const name = entry.name.toLowerCase();
+      if (entry.isSymbolicLink()) {
+        violations.push(`[RELEASE-LINK] 검사할 수 없는 심볼릭 링크: ${relative}`);
+        continue;
+      }
+      if (entry.isFile()) scannedFiles++;
+      if (/^\.env(?:\.|$)/.test(name)
+        || /^(?:\.npmrc|\.netrc|\.pypirc|id_(?:rsa|dsa|ecdsa|ed25519)(?:_|$))/.test(name)
+        || /^(?:secrets?|credentials?)(?:[.-]|$)/.test(name)
+        || /\.(?:pem|key|p12|pfx|jks)$/.test(name)) {
+        violations.push(`[RELEASE-SECRET-FILE] 비밀 파일명: ${relative}`);
+      }
+      if ((entry.isDirectory() && /^(?:__tests__|test|tests|__mocks__|__snapshots__)$/.test(name))
+        || /\.(?:test|spec)\.[^.]+$/.test(name) || name.endsWith('.snap')) {
+        violations.push(`[RELEASE-TEST] 테스트 산출물: ${relative}`);
+      }
+      if (name.endsWith('.map')) violations.push(`[RELEASE-SOURCEMAP] 소스맵: ${relative}`);
+      if (entry.isDirectory()) visit(abs);
+    }
+  }
+  try {
+    if (!fs.lstatSync(dir).isDirectory()) throw new Error();
+    visit(dir);
+  } catch {
+    violations.push(`[RELEASE-DIR] 산출물 디렉터리를 검사하지 못했습니다: ${dir}`);
+  }
+  return { scannedFiles, violations };
+}
+
 if (isDirectRun) {
   const result = verifyPublicHygiene(REPO_ROOT);
+  const args = process.argv.slice(2);
+  for (let i = 0; i < args.length; i += 1) {
+    let releaseDir;
+    if (args[i] === '--include-dist') releaseDir = path.join(REPO_ROOT, 'app', 'dist');
+    else if (args[i] === '--check-release-dir' && args[i + 1] && !args[i + 1].startsWith('--')) {
+      releaseDir = path.resolve(args[++i]);
+    } else {
+      result.violations.push('[USAGE] --check-release-dir <dir> 또는 --include-dist를 사용하세요.');
+      break;
+    }
+    const scanned = scanReleaseDir(releaseDir);
+    result.scannedFiles += scanned.scannedFiles;
+    result.violations.push(...scanned.violations);
+  }
+  result.ok = result.violations.length === 0;
   if (result.ok) {
     console.log(`[verify-public-hygiene] PASS (${result.scannedFiles} files scanned, 0 violations)`);
     process.exit(0);

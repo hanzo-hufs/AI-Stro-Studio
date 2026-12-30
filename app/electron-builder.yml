@@ -5,6 +5,10 @@ directories:
   buildResources: resources
 files:
   - dist/**
+  - "!dist/mobile/**"
+  - "!dist/tablet/**"
+  - "!dist/main/**"
+  - resources/icon.png
   - src/renderer/content/guide-product-manual.md
   - package.json
   - "!**/*.map"
@@ -15,6 +19,10 @@ files:
   - "!node_modules/scheduler/**"
   - "!node_modules/node-pty/**/*.vcxproj*"
   - "!node_modules/node-pty/deps/**"
+  - "!node_modules/node-pty/prebuilds/darwin-*/**"
+  - "!node_modules/node-pty/prebuilds/win32-arm64/**"
+  - "!node_modules/node-pty/{lib,src}/**/*.test.{js,ts}"
+  - "!node_modules/zod/src/**/tests/**"
 electronFuses:
   runAsNode: true
   enableCookieEncryption: true
@@ -28,12 +36,22 @@ npmRebuild: false
 asarUnpack:
   - node_modules/node-pty/**
   - dist/src/main/computer-use/**
-  - dist/src/main/mcp-toolbox/local-verify-entry.js
+  - dist/src/main/local-ai/**
+  - dist/src/main/mcp-toolbox/**
 # DEC-32/34: 비개발자용 경량 MinGit 동봉 (process.resourcesPath/mingit/cmd/git.exe)
 extraResources:
   - from: resources/mingit
     to: mingit
+    filter:
+      - "**/*"
+      - "!ucrt64/etc/ssl/cert.pem"
+  - from: resources/client-apks
+    to: client-apks
+    filter:
+      - "AI-Stro-Mobile-*.apk"
+      - "AI-Stro-Tablet-*.apk"
 win:
+  icon: resources/icon.ico
   target:
     - nsis
     - portable

@@ -78,17 +78,34 @@
   border-radius: var(--radius-pill);
   pointer-events: none;
   z-index: 0;
-  filter: blur(48px);
-  opacity: 0.34;
-  background: radial-gradient(circle, color-mix(in srgb, var(--accent) 32%, transparent) 0%, transparent 70%);
+  opacity: 0.42;
+  background: radial-gradient(
+    ellipse 60% 60% at 50% 50%,
+    color-mix(in srgb, var(--accent) 32%, transparent) 0%,
+    color-mix(in srgb, var(--accent) 16%, transparent) 38%,
+    color-mix(in srgb, var(--accent) 5%, transparent) 66%,
+    transparent 100%
+  );
 }
 
 .away-ss-root[data-time-bucket="day"] .away-ss-ambient-glow {
-  background: radial-gradient(circle, color-mix(in srgb, var(--st-run) 38%, transparent) 0%, transparent 70%);
+  background: radial-gradient(
+    ellipse 60% 60% at 50% 50%,
+    color-mix(in srgb, var(--st-run) 38%, transparent) 0%,
+    color-mix(in srgb, var(--st-run) 18%, transparent) 38%,
+    color-mix(in srgb, var(--st-run) 6%, transparent) 66%,
+    transparent 100%
+  );
 }
 
 .away-ss-root[data-time-bucket="sunset"] .away-ss-ambient-glow {
-  background: radial-gradient(circle, color-mix(in srgb, var(--st-warn) 42%, transparent) 0%, transparent 70%);
+  background: radial-gradient(
+    ellipse 60% 60% at 50% 50%,
+    color-mix(in srgb, var(--st-warn) 42%, transparent) 0%,
+    color-mix(in srgb, var(--st-warn) 20%, transparent) 38%,
+    color-mix(in srgb, var(--st-warn) 7%, transparent) 66%,
+    transparent 100%
+  );
 }
 
 .away-ss-stage-frame {
@@ -244,9 +261,7 @@
   padding: 0 12px;
   border-radius: var(--radius-pill);
   border: 1px solid color-mix(in srgb, var(--text-primary) 16%, transparent);
-  background: color-mix(in srgb, var(--bg-shell) 72%, transparent);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: color-mix(in srgb, var(--bg-shell) 86%, transparent);
   color: var(--text-primary);
   font-family: inherit;
   font-size: var(--fs-md);
@@ -524,6 +539,260 @@
   line-height: var(--lh-body);
 }
 
+/* TASK-598: 화면보호기 위 통합 컨펌함 팝업 모달 */
+.away-ss-approval-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  background: color-mix(in srgb, var(--bg-shell) 62%, transparent);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.away-ss-approval-modal {
+  display: flex;
+  flex-direction: column;
+  width: min(960px, 100%);
+  max-height: 100%;
+  background: var(--bg-sidebar);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg, 12px);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+  overflow: hidden;
+  user-select: text;
+}
+
+.away-ss-approval-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line-hair);
+  background: color-mix(in srgb, var(--bg-shell) 60%, transparent);
+}
+
+.away-ss-approval-title {
+  font-size: var(--fs-lg, var(--fs-md));
+  color: var(--text-primary);
+}
+
+.away-ss-approval-count {
+  min-width: 20px;
+  padding: 0 7px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  color: var(--bg-shell);
+  font-size: var(--fs-sm, var(--fs-md));
+  font-weight: var(--fw-semibold);
+  text-align: center;
+  line-height: 20px;
+}
+
+.away-ss-approval-close {
+  margin-left: auto;
+}
+
+.away-ss-approval-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* TASK-613: 화면보호기 봇 클릭 시 간략 정보 팝업 */
+.away-ss-bot-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 55;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: color-mix(in srgb, var(--bg-shell) 36%, transparent);
+}
+
+.away-ss-bot-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(340px, 100%);
+  max-width: 340px;
+  padding: 16px;
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--bg-sidebar) 88%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.48);
+  user-select: text;
+}
+
+.away-ss-bot-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.away-ss-bot-id {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.away-ss-bot-dept {
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-bold);
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.away-ss-bot-meta {
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.away-ss-bot-status {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.away-ss-bot-status.tone-work {
+  background: var(--st-run-bg);
+  color: var(--st-run);
+}
+
+.away-ss-bot-status.tone-ready {
+  background: var(--st-done-bg);
+  color: var(--st-done);
+}
+
+.away-ss-bot-status.tone-warn {
+  background: var(--st-warn-bg);
+  color: var(--st-warn);
+}
+
+.away-ss-bot-status.tone-err {
+  background: var(--st-err-bg);
+  color: var(--st-err);
+}
+
+.away-ss-bot-status.tone-muted {
+  background: var(--sem-neutral-bg);
+  color: var(--text-muted);
+}
+
+.away-ss-bot-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--bg-card) 72%, transparent);
+  border: 1px solid var(--line-hair);
+}
+
+.away-ss-bot-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: var(--fs-sm);
+}
+
+.away-ss-bot-label {
+  flex-shrink: 0;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.away-ss-bot-val {
+  color: var(--text-primary);
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.away-ss-bot-mono {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+}
+
+.away-ss-bot-acting {
+  align-self: flex-start;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+}
+
+.away-ss-bot-task {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.away-ss-bot-task-text {
+  margin: 0;
+  font-size: var(--fs-md);
+  line-height: var(--lh-body);
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.away-ss-bot-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.away-ss-bot-btn {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+
+.away-ss-bot-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--accent);
+}
+
+.away-ss-bot-btn--primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+.away-ss-bot-btn--primary:hover {
+  background: color-mix(in srgb, var(--accent) 88%, var(--text-primary));
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .away-ss-stage-area,
   .away-ss-stage-frame,
@@ -532,12 +801,14 @@
   .away-ss-btn,
   .away-ss-edge-tab,
   .away-ss-head-drawer,
-  .away-ss-panel-btn {
+  .away-ss-panel-btn,
+  .away-ss-bot-btn {
     transition: none;
   }
 
+  .away-ss-root *,
   .away-ss-clock-colon,
   .away-ss-edge-dot {
-    animation: none;
+    animation: none !important;
   }
 }

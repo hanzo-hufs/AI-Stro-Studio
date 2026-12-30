@@ -1,14 +1,14 @@
 /**
  * TASK-167(DEC-249): 100% 오프라인 순수 TypeScript QR 코드 SVG 생성기.
- * - ISO/IEC 18004 QR Code, Byte Mode, Error Correction Level M, Version 1~10 자동 선택.
+ * - ISO/IEC 18004 QR Code, Byte Mode, Error Correction Level M, Version 1~20 자동 선택.
  * - 외부 npm 패키지·네트워크 호출 0건. DOM 비의존(테스트·SSR 가능).
- * - UTF-8 바이트 인코딩 · 모드 지시자 0100 · 길이 필드(v1~9 8비트, v10 16비트) · 종단 0000 · 패딩 0xEC/0x11 ·
+ * - UTF-8 바이트 인코딩 · 모드 지시자 0100 · 길이 필드(v1~9 8비트, v10~20 16비트) · 종단 0000 · 패딩 0xEC/0x11 ·
  *   멀티 블록 인터리빙 · GF(256)(primitive 0x11d) Reed-Solomon · 파인더/구분선/타이밍/정렬 패턴 · 다크 모듈 ·
- *   포맷 정보(BCH ^ 0x5412) · 버전 정보(v7~10) · 지그재그 배치 · 8종 마스크 페널티 최소 선택.
+ *   포맷 정보(BCH ^ 0x5412) · 버전 정보(v7~20) · 지그재그 배치 · 8종 마스크 페널티 최소 선택.
  */
 
 export interface QrSvgModel {
-  /** QR 버전(1~10). */
+  /** QR 버전(1~20). */
   readonly version: number;
   /** Quiet Zone을 제외한 모듈 수(17 + 4 * version). */
   readonly modules: number;
@@ -22,7 +22,7 @@ export interface QrSvgModel {
 
 export const QR_QUIET_ZONE = 4;
 export const QR_MIN_VERSION = 1;
-export const QR_MAX_VERSION = 10;
+export const QR_MAX_VERSION = 20;
 
 interface EcBlockSpec {
   /** 블록당 데이터 코드워드 수 그룹1. */
@@ -34,7 +34,7 @@ interface EcBlockSpec {
   readonly ecCodewords: number;
 }
 
-/** Error Correction Level M — Version 1~10 블록 표(ISO/IEC 18004 Table 9). */
+/** Error Correction Level M — Version 1~20 블록 표(ISO/IEC 18004 Table 9). */
 const EC_M_TABLE: Readonly<Record<number, EcBlockSpec>> = {
   1: { group1Blocks: 1, group1Data: 16, group2Blocks: 0, group2Data: 0, ecCodewords: 10 },
   2: { group1Blocks: 1, group1Data: 28, group2Blocks: 0, group2Data: 0, ecCodewords: 16 },
@@ -46,9 +46,19 @@ const EC_M_TABLE: Readonly<Record<number, EcBlockSpec>> = {
   8: { group1Blocks: 2, group1Data: 38, group2Blocks: 2, group2Data: 39, ecCodewords: 22 },
   9: { group1Blocks: 3, group1Data: 36, group2Blocks: 2, group2Data: 37, ecCodewords: 22 },
   10: { group1Blocks: 4, group1Data: 43, group2Blocks: 1, group2Data: 44, ecCodewords: 26 },
+  11: { group1Blocks: 1, group1Data: 50, group2Blocks: 4, group2Data: 51, ecCodewords: 30 },
+  12: { group1Blocks: 6, group1Data: 36, group2Blocks: 2, group2Data: 37, ecCodewords: 22 },
+  13: { group1Blocks: 8, group1Data: 37, group2Blocks: 1, group2Data: 38, ecCodewords: 22 },
+  14: { group1Blocks: 4, group1Data: 40, group2Blocks: 5, group2Data: 41, ecCodewords: 24 },
+  15: { group1Blocks: 5, group1Data: 41, group2Blocks: 5, group2Data: 42, ecCodewords: 24 },
+  16: { group1Blocks: 7, group1Data: 45, group2Blocks: 3, group2Data: 46, ecCodewords: 28 },
+  17: { group1Blocks: 10, group1Data: 46, group2Blocks: 1, group2Data: 47, ecCodewords: 28 },
+  18: { group1Blocks: 9, group1Data: 43, group2Blocks: 4, group2Data: 44, ecCodewords: 26 },
+  19: { group1Blocks: 3, group1Data: 44, group2Blocks: 11, group2Data: 45, ecCodewords: 26 },
+  20: { group1Blocks: 3, group1Data: 41, group2Blocks: 13, group2Data: 42, ecCodewords: 26 },
 };
 
-/** 정렬 패턴 중심 좌표(Version 2~10). */
+/** 정렬 패턴 중심 좌표(Version 2~20). */
 const ALIGNMENT_CENTERS: Readonly<Record<number, readonly number[]>> = {
   1: [],
   2: [6, 18],
@@ -60,6 +70,16 @@ const ALIGNMENT_CENTERS: Readonly<Record<number, readonly number[]>> = {
   8: [6, 24, 42],
   9: [6, 26, 46],
   10: [6, 28, 50],
+  11: [6, 30, 54],
+  12: [6, 32, 58],
+  13: [6, 34, 62],
+  14: [6, 26, 46, 66],
+  15: [6, 26, 48, 70],
+  16: [6, 26, 50, 74],
+  17: [6, 30, 54, 78],
+  18: [6, 30, 56, 82],
+  19: [6, 30, 58, 86],
+  20: [6, 34, 62, 90],
 };
 
 function totalDataCodewords(version: number): number {
@@ -221,7 +241,7 @@ export function formatBitsForMask(mask: number): number {
   return ((data << 10) | rem) ^ 0x5412;
 }
 
-/** 18비트 버전 정보(v7~10, BCH(18,6), 생성 다항식 0x1f25). */
+/** 18비트 버전 정보(v7~20, BCH(18,6), 생성 다항식 0x1f25). */
 export function versionBitsFor(version: number): number {
   let rem = version;
   for (let i = 0; i < 12; i += 1) rem = (rem << 1) ^ ((rem >>> 11) * 0x1f25);
@@ -281,7 +301,7 @@ function drawFunctionPatterns(state: MatrixState, version: number): void {
   drawFinder(state, size - 4, 3);
   drawFinder(state, 3, size - 4);
 
-  // 정렬 패턴(Version 2~10) — 파인더와 겹치는 위치 제외
+  // 정렬 패턴(Version 2~20) — 파인더와 겹치는 위치 제외
   const centers = ALIGNMENT_CENTERS[version] ?? [];
   for (const cy of centers) {
     for (const cx of centers) {
@@ -290,7 +310,7 @@ function drawFunctionPatterns(state: MatrixState, version: number): void {
     }
   }
 
-  // 버전 정보(v7~10)
+  // 버전 정보(v7~20)
   if (version >= 7) {
     const bits = versionBitsFor(version);
     for (let i = 0; i < 18; i += 1) {
@@ -447,14 +467,14 @@ function cloneMatrix(matrix: readonly (readonly boolean[])[]): boolean[][] {
 }
 
 /**
- * 문자열을 QR SVG 모델로 인코딩한다(Byte Mode · ECC M · Version 1~10 자동).
- * 빈 문자열·Version 10 용량 초과는 예외를 던진다 — 안전하게 쓰려면 `buildQrSvgSafe`를 사용한다.
+ * 문자열을 QR SVG 모델로 인코딩한다(Byte Mode · ECC M · Version 1~20 자동).
+ * 빈 문자열·Version 20 용량 초과는 예외를 던진다 — 안전하게 쓰려면 `buildQrSvgSafe`를 사용한다.
  */
 export function encodeQrSvg(text: string): QrSvgModel {
   if (typeof text !== 'string' || text.length === 0) throw new Error('QR 코드로 인코딩할 문자열이 비어 있습니다.');
   const bytes = utf8Bytes(text);
   const version = chooseVersion(bytes.length);
-  if (version < 0) throw new Error('QR 코드 Version 1~10 용량을 넘는 문자열입니다.');
+  if (version < 0) throw new Error('QR 코드 Version 1~20 용량을 넘는 문자열입니다.');
   const size = 17 + 4 * version;
 
   // 1) 데이터 코드워드 + ECC 인터리빙

@@ -66,7 +66,6 @@ describe('REQ-1 거부 경고 문구', () => {
   it.each([
     ['C-02 2.20.0 → 2.21.0', '`C-02 2.20.0 → 2.21.0`'],
     ['C-02 읽기 전용', '`C-02 읽기 전용`'],
-    ['없음 (읽기 전용)', '`없음 (읽기 전용)`'],
   ])('실제 거부 사례 %s: 경로·필드·읽힌 값·허용 형식 예시를 담는다', (label, refs) => {
     const result = parseTaskResult(taskText({ refs }), 'codex', TASK_ID);
     expect(result.task?.contractRefsValid).toBe(false);
@@ -143,6 +142,8 @@ describe('REQ-3 정상 통과·회귀 보존', () => {
     ['빈 값', ''],
     ['없음', '`없음`'],
     ['해당 없음', '`해당 없음`'],
+    ['없음 부연', '`없음` *(신규 모듈)*'],
+    ['없음 괄호', '`없음 (읽기 전용)`'],
   ])('%s 참조 계약은 계속 통과한다', (_label, refs) => {
     const parsed = parseTask(taskText({ refs }), 'codex', TASK_ID);
     expect(parsed?.contractRefsValid).toBe(true);

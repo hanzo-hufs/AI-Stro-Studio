@@ -26,7 +26,7 @@ export function resolveProvider(options: {
     kind, apiKey,
     transport: kind === 'deepseek' ? 'anthropic' : 'bridge',
     baseUrl: options.baseUrl ?? (kind === 'deepseek' ? DEEPSEEK_BASE_URL : DEPLOY_BASE_URL),
-    model: options.model ?? (kind === 'deepseek' ? 'deepseek-v4.1-flash' : DEPLOY_MODEL),
+    model: options.model ?? (kind === 'deepseek' ? 'deepseek-flash' : DEPLOY_MODEL),
   };
 }
 

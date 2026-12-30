@@ -1,8 +1,12 @@
 /**
  * C-07 프로토콜 엔진 계약 (AI-Stro v1.7.0)
- * 버전: 1.9.0 · 상태: `DEC-319`·`DEC-478`·`DEC-481` v1.7.0 가산 개정(CONTRACTS.md rev-42 고정)
+ * 버전: 1.10.0 · 상태: `DEC-677`·`DEC-678` v2.6.2 가산 개정
  * 근거: DEC-37~DEC-42, DEC-47, DEC-50~DEC-56(동일 세션 인플레이스 핫스왑 · 메시지별 Undo), DEC-133 · DEC-139(임시 장치 원격 승인), DEC-127 · DEC-128 · DEC-184(파일·폴더 원본 경로 첨부), DEC-319(문맥 압축), DEC-478(full-access 권한), DEC-481(동적 슬래시 명령어)
  * 인코딩: UTF-8(무 BOM) · LF
+ *
+ * 1.10.0 변경 (TASK-715 · `DEC-677`, 가산만):
+ * - 확장: `ChatPermissionMode`에 `'custom'`(사용자지정 권한), `ApprovalOrigin`에 `'custom-permission'`(사용자지정 권한 자동 허용) 가산.
+ * - 추가: `CustomPermissionProfile`(프로젝트별 허용 항목). 드라이버는 `'custom'`을 CLI·OS 수준에서 `'ask'`로 낮춰 실행하고, 허용 판정은 메인이 전담한다.
  *
  * 1.9.0 변경 (`DEC-319` · `DEC-478` · `DEC-481`, 가산만):
  * - 확장: `ChatPermissionMode`에 `'full-access'`(전체 권한·위험, 자리비움 시 `proactive` 자동 강등) 및 `ApprovalOrigin`에 `'full-access'` 가산.
@@ -55,7 +59,7 @@
 import type { CliId, ModelSelection, SessionRole } from './cli-adapter';
 import type { SessionState } from './hub-events';
 
-export const PROTOCOL_ENGINE_CONTRACT_VERSION = '1.9.0' as const;
+export const PROTOCOL_ENGINE_CONTRACT_VERSION = '1.10.0' as const;
 
 // ---------------------------------------------------------------------------
 // 1. 엔진 식별과 실행 규격
@@ -289,17 +293,25 @@ export const DRIVER_CAPABILITIES: Readonly<Record<ProtocolEngineId, DriverCapabi
 
 /** 앱이 쓰는 권한 모드. 공급자 값과의 대응은 설계서 §3-4 표를 따른다. */
 /**
- * 앱이 노출하는 권한 모드 5종(DEC-51 · DEC-478).
+ * 앱이 노출하는 권한 모드 6종(DEC-51 · DEC-478 · DEC-677).
  * - 'ask': 직접 확인(매번 승인 요청)
  * - 'accept-edits': 편집 자동 · 명령 확인(파일 편집만 자동)
  * - 'proactive': AI 안전 심사(크리티컬 이슈 G-05/G-08/G-09·권한상승·질문·워크스페이스 외부 경로 외 자동 컨펌)
  * - 'plan': 읽기 · 계획 전용(편집·실행 안 함)
  * - 'full-access': 전체 권한(위험 — E-STOP·사용자 클릭 IPC 경계 외 자동 허용, 자리비움 중 `proactive` 자동 강등, 전역 기본값 금지)
+ * - 'custom': 사용자지정 권한(`CustomPermissionProfile.grants`로 항목별 허용, 프로젝트 단위 전용 · 전역 기본값 금지). CLI에는 'ask'로 전달한다.
  */
-export type ChatPermissionMode = 'ask' | 'accept-edits' | 'proactive' | 'plan' | 'full-access';
+export type ChatPermissionMode = 'ask' | 'accept-edits' | 'proactive' | 'plan' | 'full-access' | 'custom';
 
-/** 승인 결정 원천. 'proactive-policy'는 'proactive' 비크리티컬, 'full-access'는 'full-access' 모드(자리비움 OFF) 자동 허용 시 ChatService가 사용한다. */
-export type ApprovalOrigin = 'user-click' | 'proactive-policy' | 'head-delegate' | 'remote-approval' | 'full-access';
+/** 1.10.0 (DEC-677): 프로젝트별 사용자지정 권한. `grants`에 없거나 false인 항목은 사용자 확인으로 처리한다. */
+export interface CustomPermissionProfile {
+  readonly name: string;
+  readonly grants: Readonly<Record<string, boolean>>;
+  readonly updatedAt?: string;
+}
+
+/** 승인 결정 원천. 'proactive-policy'는 'proactive' 비크리티컬, 'full-access'는 'full-access' 모드(자리비움 OFF) 자동 허용, 'custom-permission'은 'custom' 모드 허용 항목 자동 허용 시 ChatService가 사용한다. */
+export type ApprovalOrigin = 'user-click' | 'proactive-policy' | 'head-delegate' | 'remote-approval' | 'full-access' | 'custom-permission';
 
 /**
  * 도구 종류. 공급자 값이 여기에 없으면 'other'로 둔다.

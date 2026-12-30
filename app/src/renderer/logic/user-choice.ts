@@ -53,7 +53,7 @@ function parseBlock(text: string): UserChoice | null {
   return { title, summary, options };
 }
 
-/** Parses one strict USER-CHOICE marker; malformed or fenced examples remain ordinary markdown. */
+/** Parses one strict USER-CHOICE marker (single-line or multi-line outside code fences); malformed or fenced examples remain ordinary markdown. */
 export function parseUserChoice(markdown: string): ParsedUserChoice | null {
   const lines = markdown.split('\n');
   let fenced = false;
@@ -68,11 +68,36 @@ export function parseUserChoice(markdown: string): ParsedUserChoice | null {
     }
     if (fenced || markerStart >= 0) continue;
     const start = line.indexOf('<!-- USER-CHOICE:');
-    const end = line.indexOf('-->', start);
-    if (start < 0 || end < 0 || line.slice(0, start).trim() !== '' || line.slice(end + 3).trim() !== '') continue;
-    markerStart = i;
-    markerEnd = i;
-    json = line.slice(start + '<!-- USER-CHOICE:'.length, end).trim();
+    if (start < 0 || line.slice(0, start).trim() !== '') continue;
+    const endSameLine = line.indexOf('-->', start);
+    if (endSameLine >= 0) {
+      if (line.slice(endSameLine + 3).trim() !== '') continue;
+      markerStart = i;
+      markerEnd = i;
+      json = line.slice(start + '<!-- USER-CHOICE:'.length, endSameLine).trim();
+      continue;
+    }
+    // 여러 줄에 걸친 <!-- USER-CHOICE: { ... } --> 탐색(코드펜스 진입 전까지).
+    const parts = [line.slice(start + '<!-- USER-CHOICE:'.length)];
+    let closeLine = -1;
+    for (let j = i + 1; j < lines.length; j += 1) {
+      const nextLine = lines[j] ?? '';
+      if (/^\s*(```|~~~)/.test(nextLine)) break;
+      const endIdx = nextLine.indexOf('-->');
+      if (endIdx >= 0) {
+        if (nextLine.slice(endIdx + 3).trim() === '') {
+          parts.push(nextLine.slice(0, endIdx));
+          closeLine = j;
+        }
+        break;
+      }
+      parts.push(nextLine);
+    }
+    if (closeLine >= 0) {
+      markerStart = i;
+      markerEnd = closeLine;
+      json = parts.join('\n').trim();
+    }
   }
   if (markerStart < 0) return null;
   const choice = parseBlock(json);

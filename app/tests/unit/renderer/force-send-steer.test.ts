@@ -1,5 +1,5 @@
 /**
- * TASK-345(REQ-4): 예약 강제 전송(`sendQueuedNow`) & 바로 끼어들기(`steerChat`) 재현·회귀 단위 테스트.
+ * TASK-345(REQ-4): 예약 강제 전송(`sendQueuedNow`) & 강제 전송(`steerChat`) 재현·회귀 단위 테스트.
  * 6개 핵심 시나리오를 순수 로직·상태 전이·타이머·SSR/정적 검증으로 고정한다.
  */
 import { readFileSync } from 'node:fs';
@@ -395,7 +395,7 @@ describe('TASK-345 시나리오 5: IDLE_PROMPT + 보류 칩 클릭 → 즉시 ch
 describe('TASK-345 시나리오 6: Composer BUSY 상태 SSR 및 정적 검증', () => {
   const sampleQueue = [makeQueued('q1', '먼저 처리할 예약 작업')];
 
-  it('BUSY 상태에서 예약 칩 버튼(.queue-chip-main)이 클릭 가능하고 툴팁과 [바로 끼어들기] 버튼이 표시된다', () => {
+  it('BUSY 상태에서 예약 칩 버튼(.queue-chip-main)이 클릭 가능하고 툴팁과 [강제 전송] 버튼이 표시된다', () => {
     const html = renderToStaticMarkup(createElement(Composer, {
       target: '프론트팀',
       disabled: false,
@@ -411,7 +411,7 @@ describe('TASK-345 시나리오 6: Composer BUSY 상태 SSR 및 정적 검증', 
     expect(chipMatch).not.toBeNull();
     expect(chipMatch![0]).toContain(`title="${QUEUE_CHIP_MAIN_TITLE}"`);
     expect(chipMatch![0]).not.toContain('disabled');
-    expect(html).toContain('바로 끼어들기');
+    expect(html).toContain('강제 전송');
     expect(html).toContain(`(${STEER_SHORTCUT_HINT})`);
   });
 

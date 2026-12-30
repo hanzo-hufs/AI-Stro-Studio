@@ -3,7 +3,7 @@ import type { SessionState } from '../../../contracts/hub-events';
 import type { ProjectRoleSpec, ProjectSummary, RoleFailoverStatePayload } from '../../../contracts/ipc-channels';
 import type { QueuedMessage, StudioSession } from './useStudio';
 import { saveRoles } from './roles';
-import { getIpc } from './bridge';
+import { useIpc } from './bridge';
 import { canSwitchSurface, type ChatView } from '../logic/chat-stream';
 import { pendingUserChoices } from '../logic/user-choice';
 import { removeRole, type SlotUse } from '../logic/roles';
@@ -70,7 +70,20 @@ function activeForProject(records: Readonly<Record<string, RoleRetirement>>, pro
   return Object.values(records).filter((record) => record.projectId === projectId && isRetirementActive(record));
 }
 
+/** TASK-731(GM15): 이미 판정한 Head 턴 키의 보관 상한. 이보다 오래된 턴은 다시 판정하지 않는다. */
+export const PROCESSED_HEAD_TURN_LIMIT = 500;
+
+/** 처리한 키를 더하고 상한을 넘으면 가장 먼저 넣은 키부터 지운다(Set 삽입 순서). */
+export function rememberProcessedHeadTurn(processed: Set<string>, key: string, limit = PROCESSED_HEAD_TURN_LIMIT): void {
+  processed.add(key);
+  for (const oldest of processed) {
+    if (processed.size <= limit) break;
+    processed.delete(oldest);
+  }
+}
+
 export function useRoleRetirement(input: RetirementInput) {
+  const ipc = useIpc();
   const [records, setRecords] = useState<Readonly<Record<string, RoleRetirement>>>({});
   const recordsRef = useRef(records);
   recordsRef.current = records;
@@ -109,6 +122,7 @@ export function useRoleRetirement(input: RetirementInput) {
     clearTimer(request.retireId);
   }, [clearTimer]);
 
+  const eligibilityRef = useRef<Readonly<Record<string, CanRetireRoleResult>>>({});
   const eligibility = useMemo(() => {
     const project = input.project;
     if (!project) return {};
@@ -133,7 +147,9 @@ export function useRoleRetirement(input: RetirementInput) {
         slotUse: slotUseFor(input, index),
       });
     });
-    return out;
+    // TASK-731(GM05): input은 렌더마다 새 객체다. 판정 내용이 같으면 참조를 유지해 사이드바 메모를 지킨다.
+    if (JSON.stringify(out) !== JSON.stringify(eligibilityRef.current)) eligibilityRef.current = out;
+    return eligibilityRef.current;
   }, [input, records]);
 
   const toFallback = useCallback((request: RoleRetirement, reason: string) => {
@@ -299,7 +315,7 @@ export function useRoleRetirement(input: RetirementInput) {
       current.setNotice(`부서 해체 실패: ${result.error}`);
       return;
     }
-    const saved = await saveRoles(getIpc(), project, result.roles);
+    const saved = await saveRoles(ipc, project, result.roles);
     if (!saved.ok || !saved.project) {
       const message = saved.error ?? '저장 결과를 확인하지 못했습니다.';
       changePhase(removing, 'failed', { error: message });
@@ -310,7 +326,7 @@ export function useRoleRetirement(input: RetirementInput) {
     if (done) unlock(done);
     current.onProjectUpdated(saved.project);
     current.setNotice(`${request.role.dept} 부서를 해체했습니다. (Head 승인)`);
-  }, [changePhase, unlock]);
+  }, [changePhase, ipc, unlock]);
 
   const retryDelete = useCallback((retireId: string) => {
     const request = getRequest(retireId);
@@ -355,13 +371,14 @@ export function useRoleRetirement(input: RetirementInput) {
     const headKey = `role-${headIndex}`;
     const view = current.chats[headKey];
     if (!view) return;
-    const ends = view.items.filter((item) => item.kind === 'turn-end');
+    // 상한보다 많은 턴을 훑으면 지워진 키가 매번 다시 처리되므로, 보관 상한만큼의 최근 턴만 본다.
+    const ends = view.items.filter((item) => item.kind === 'turn-end').slice(-PROCESSED_HEAD_TURN_LIMIT);
     for (const end of ends) {
       const assistant = [...view.items].reverse().find((item) => item.kind === 'assistant' && item.turnId === end.turnId);
       if (!assistant || assistant.kind !== 'assistant') continue;
       const processedKey = `${current.project.id}:${assistant.id}`;
       if (processedHeadTurns.current.has(processedKey)) continue;
-      processedHeadTurns.current.add(processedKey);
+      rememberProcessedHeadTurn(processedHeadTurns.current, processedKey);
       const decision = parseRetireDecision(assistant.markdown);
       if (!decision) continue;
       const request = Object.values(recordsRef.current).find((item) =>

@@ -10,7 +10,7 @@ export async function preflightWithContracts(
   locateTask: typeof findTaskFile = findTaskFile,
 ): Promise<boolean> {
   const snapshot = runtime.watcher.snapshot();
-  const task = snapshot?.tasks.find(entry => entry.event.taskId === event.taskId);
+  const task = snapshot?.tasks.find(entry => entry.event.taskId === event.taskId && entry.event.ai === event.ai);
   if (snapshot === undefined || task === undefined || snapshot.status === undefined) return false;
   const supersededBy = snapshot.tasks.find(entry => entry.supersedes === event.taskId)?.event.taskId ?? null;
   let contracts: Awaited<ReturnType<typeof runtime.watcher.checkContracts>> | undefined;

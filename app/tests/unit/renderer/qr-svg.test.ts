@@ -19,10 +19,11 @@ import {
   versionBitsFor,
 } from '../../../src/renderer/logic/qr-svg';
 import { RemoteTotpSettings } from '../../../src/renderer/components/views/SettingsView';
+
+const noop = () => undefined;
 import { PreviewPane } from '../../../src/renderer/components/preview/PreviewPane';
 import { fileSource } from '../../../src/renderer/preview/registry';
 
-const noop = () => undefined;
 const src = (rel: string) => readFileSync(resolve(__dirname, '../../../src/renderer', rel), 'utf8');
 const stripComments = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, '');
 const HEX = /#[0-9a-fA-F]{3,8}\b/;
@@ -44,6 +45,8 @@ function functionCells(version: number, size: number): boolean[][] {
   // 정렬 패턴
   const centers: Readonly<Record<number, readonly number[]>> = {
     1: [], 2: [6, 18], 3: [6, 22], 4: [6, 26], 5: [6, 30], 6: [6, 34], 7: [6, 22, 38], 8: [6, 24, 42], 9: [6, 26, 46], 10: [6, 28, 50],
+    11: [6, 30, 54], 12: [6, 32, 58], 13: [6, 34, 62], 14: [6, 26, 46, 66], 15: [6, 26, 48, 70],
+    16: [6, 26, 50, 74], 17: [6, 30, 54, 78], 18: [6, 30, 56, 82], 19: [6, 30, 58, 86], 20: [6, 34, 62, 90],
   };
   const cs = centers[version] ?? [];
   for (const cy of cs) {
@@ -52,7 +55,7 @@ function functionCells(version: number, size: number): boolean[][] {
       for (let dy = -2; dy <= 2; dy += 1) for (let dx = -2; dx <= 2; dx += 1) mark(cx + dx, cy + dy);
     }
   }
-  // 버전 정보(v7~10)
+  // 버전 정보(v7~20)
   if (version >= 7) {
     for (let i = 0; i < 18; i += 1) {
       const a = size - 11 + (i % 3);
@@ -115,9 +118,19 @@ const EC_M: Readonly<Record<number, { g1: number; g1d: number; g2: number; g2d: 
   4: { g1: 2, g1d: 32, g2: 0, g2d: 0, ec: 18 }, 5: { g1: 2, g1d: 43, g2: 0, g2d: 0, ec: 24 }, 6: { g1: 4, g1d: 27, g2: 0, g2d: 0, ec: 16 },
   7: { g1: 4, g1d: 31, g2: 0, g2d: 0, ec: 18 }, 8: { g1: 2, g1d: 38, g2: 2, g2d: 39, ec: 22 }, 9: { g1: 3, g1d: 36, g2: 2, g2d: 37, ec: 22 },
   10: { g1: 4, g1d: 43, g2: 1, g2d: 44, ec: 26 },
+  11: { g1: 1, g1d: 50, g2: 4, g2d: 51, ec: 30 },
+  12: { g1: 6, g1d: 36, g2: 2, g2d: 37, ec: 22 },
+  13: { g1: 8, g1d: 37, g2: 1, g2d: 38, ec: 22 },
+  14: { g1: 4, g1d: 40, g2: 5, g2d: 41, ec: 24 },
+  15: { g1: 5, g1d: 41, g2: 5, g2d: 42, ec: 24 },
+  16: { g1: 7, g1d: 45, g2: 3, g2d: 46, ec: 28 },
+  17: { g1: 10, g1d: 46, g2: 1, g2d: 47, ec: 28 },
+  18: { g1: 9, g1d: 43, g2: 4, g2d: 44, ec: 26 },
+  19: { g1: 3, g1d: 44, g2: 11, g2d: 45, ec: 26 },
+  20: { g1: 3, g1d: 41, g2: 13, g2d: 42, ec: 26 },
 };
 
-/** 버전 정보(v7~10) 18비트가 위치별로 올바르게 들어갔는지 확인한다(v1~6은 확인 대상 없음 → true). */
+/** 버전 정보(v7~20) 18비트가 위치별로 올바르게 들어갔는지 확인한다(v1~6은 확인 대상 없음 → true). */
 function decodedVersion(matrix: readonly (readonly boolean[])[], version: number): boolean {
   if (version < 7) return true;
   const size = matrix.length;
@@ -283,6 +296,22 @@ describe('REQ-1 qr-svg 구조·경계값', () => {
     expect(sawV10).toBe(true);
   });
 
+  it('Version 11~20: 각 버전 최대 용량에서 버전 정보·RS 신드롬 0·원문 복원이 성립한다', () => {
+    for (let version = 11; version <= 20; version += 1) {
+      const spec = EC_M[version]!;
+      const maxBytes = spec.g1 * spec.g1d + spec.g2 * spec.g2d - 3; // 모드 4 + 길이 16 + 종단 4비트 = 3바이트
+      const text = 'AI-Stro/'.repeat(100).slice(0, maxBytes);
+      const qr = encodeQrSvg(text);
+      expect(qr.version).toBe(version);
+      expect(decodedVersion(qr.matrix, version), `v${version}`).toBe(true);
+      const decoded = decodeMatrix(qr.matrix, version);
+      expect(decoded.formatBitsOk, `v${version}`).toBe(true);
+      expect(decoded.text, `v${version}`).toBe(text);
+    }
+    expect(buildQrSvgSafe('a'.repeat(666))?.version).toBe(20);
+    expect(buildQrSvgSafe('a'.repeat(667))).toBeNull();
+  });
+
   it('penaltyScore는 4개 규칙을 점수화한다', () => {
     const size = 4;
     const empty = Array.from({ length: size }, () => new Array<boolean>(size).fill(false));
@@ -296,7 +325,7 @@ describe('REQ-1 qr-svg 구조·경계값', () => {
 
 describe('REQ-1 SettingsView — Google OTP QR UI', () => {
   const pending = { key: 'JBSWY3DPEHPK3PXP', uri: OTP_URI };
-  const render = () => renderToStaticMarkup(createElement(RemoteTotpSettings, { method: 'pc-code', setMethod: noop, initialPending: pending }));
+  const render = () => renderToStaticMarkup(createElement(RemoteTotpSettings, { initialPending: pending }));
 
   it('QR <svg>·수동 설정 키·복사 버튼·안내 문구가 함께 렌더된다', () => {
     const html = render();
@@ -316,8 +345,8 @@ describe('REQ-1 SettingsView — Google OTP QR UI', () => {
     expect(html).toContain('인증 후 1시간 동안 재입력 없이 유효');
   });
 
-  it('등록 완료 문구에 `1회 인증 시 1시간 유효`가 반영된다', () => {
-    expect(src('components/views/SettingsView.tsx')).toContain('Google OTP 등록됨 · 1회 인증 시 1시간 유효');
+  it('OTP 등록 완료 상태가 표시된다', () => {
+    expect(src('components/views/SettingsView.tsx')).toContain('Google OTP 등록됨');
   });
 
   it('SettingsView 소스는 qr-svg를 사용하며 외부 패키지·네트워크 호출이 없다', () => {

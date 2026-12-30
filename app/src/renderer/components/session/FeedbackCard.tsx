@@ -43,6 +43,7 @@ export function FeedbackCard({ feedback, draftKey, alreadySent = false, disabled
   const [error, setError] = useState<string | null>(null);
   const [staging, setStaging] = useState(false);
   const sendLockRef = useRef(false);
+  const fileInputRefs = useRef<Record<number, HTMLInputElement | null>>({});
   const imeRef = useRef<ImeGuard | null>(null);
   if (imeRef.current === null) imeRef.current = createImeGuard();
 
@@ -183,7 +184,7 @@ export function FeedbackCard({ feedback, draftKey, alreadySent = false, disabled
               rows={2}
               maxLength={FEEDBACK_TEXT_MAX}
               aria-label={`사항 ${item.number} 피드백`}
-              placeholder="이 초안의 해당 사항에 대한 피드백을 입력하세요"
+              placeholder="초안의 이 부분에 피드백을 남겨 주세요."
               value={item.text}
               disabled={locked}
               onChange={(event) => saveItems(items.map((candidate) => candidate.number === item.number ? { ...candidate, text: event.target.value } : candidate))}
@@ -207,20 +208,29 @@ export function FeedbackCard({ feedback, draftKey, alreadySent = false, disabled
                   </button>
                 </span>
               ))}
-              <label className="btn btn-sm btn-ghost feedback-card-image-add" aria-label={`사항 ${item.number} 이미지 첨부`}>
+              <input
+                ref={(el) => { fileInputRefs.current[item.number] = el; }}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                multiple
+                className="sr-only"
+                tabIndex={-1}
+                aria-label={`사항 ${item.number} 이미지 파일 선택`}
+                disabled={locked || staging}
+                onChange={(event) => {
+                  void stageFiles(item.number, [...(event.target.files ?? [])]);
+                  event.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost feedback-card-image-add"
+                aria-label={`사항 ${item.number} 이미지 첨부`}
+                disabled={locked || staging}
+                onClick={() => fileInputRefs.current[item.number]?.click()}
+              >
                 이미지 첨부
-                <input
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp,image/gif"
-                  multiple
-                  className="hidden"
-                  disabled={locked || staging}
-                  onChange={(event) => {
-                    void stageFiles(item.number, [...(event.target.files ?? [])]);
-                    event.target.value = '';
-                  }}
-                />
-              </label>
+              </button>
             </div>
           </div>
         ))}

@@ -58,14 +58,14 @@ describe('IPC 등록 · 공통 가드(zod 요청 스키마)', () => {
   const head = { rank: 'Head', dept: '연구', cli: 'codex', model: 'gpt-6.2-sol', effort: 'high' };
   const body = { ...head, rank: 'Body', dept: '개발' };
 
-  it('invoke 76개는 handle, send 7개는 on으로 정확히 등록하고 이벤트 채널은 등록하지 않는다', () => {
+  it('invoke 143개는 handle, send 7개는 on으로 정확히 등록하고 이벤트 채널은 등록하지 않는다', () => {
     const { main, handles, ons } = fakeIpcMain();
     registerIpcHandlers(main, { isTrusted: () => true, handlers: stubHandlers() });
     expect([...handles.keys()].sort()).toEqual([...INVOKE_CHANNELS].sort());
     expect([...ons.keys()].sort()).toEqual([...SEND_CHANNELS].sort());
-    expect(handles.size).toBe(86);
+    expect(handles.size).toBe(143);
     expect(ons.size).toBe(7);
-    expect(EVENT_CHANNELS).toHaveLength(25);
+    expect(EVENT_CHANNELS).toHaveLength(37);
     for (const c of EVENT_CHANNELS) expect(handles.has(c) || ons.has(c)).toBe(false);
   });
 

@@ -39,6 +39,13 @@ describe('ensureGrokProfile', () => {
     expect(await readdir(path.join(fakeHome, '.grok'))).toEqual([]);
   });
 
+  it('Node 경로는 공백이 있을 때만 따옴표로 감싼다', async () => {
+    const plain = await ensureGrokProfile(profileDir(), { homeDir: fakeHome, nodeCommand: 'C:\\node\\node.exe' });
+    expect(plain.hookCommand).toBe(`C:\\node\\node.exe "${plain.hookScriptPath}"`);
+    const spaced = await ensureGrokProfile(profileDir(), { homeDir: fakeHome, nodeCommand: 'C:\\Program Files\\nodejs\\node.exe' });
+    expect(spaced.hookCommand).toBe(`"C:\\Program Files\\nodejs\\node.exe" "${spaced.hookScriptPath}"`);
+  });
+
   it('주소·토큰은 환경 변수로만 가고 디스크의 어떤 파일에도 쓰이지 않는다', async () => {
     const profile = await ensureGrokProfile(profileDir(), { homeDir: fakeHome });
     const token = 'f'.repeat(64);

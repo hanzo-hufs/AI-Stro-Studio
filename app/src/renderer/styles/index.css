@@ -14,6 +14,74 @@
 @import './v18-guide-slides.css';
 @import './v18-mcp-org.css';
 @import './v19-away-screensaver.css';
+@import './v20-remote-mobile.css';
+@import './v21-skydive.css';
+@import './v262-custom-permission.css';
+
+/* TASK-720(REQ-1·REQ-2): 0프로젝트 빈 화면 CTA · 오피스 첫 대화 배너 · DRY-RUN 안내 · 고비용 자동전달 배지. tokens 변수만 사용(HEX 0건). */
+.v262-empty-studio {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 32px 24px;
+  text-align: center;
+}
+.v262-empty-cta-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+.v262-office-first-chat-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 0 0 10px;
+  padding: 10px 14px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-md);
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+.v262-dryrun-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 8px 0 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--st-warn);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+.v262-highcost-row {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-hair);
+}
+.v262-highcost-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.v262-proj-perm-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.v262-head-more-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
 
 /* TASK-287: @부서명 자동완성 팝업(.v16-mention-popup)을 입력줄(.composer-bar) 기준으로 배치한다. HEX 0건. */
 .composer-bar { position: relative; }

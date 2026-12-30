@@ -21,7 +21,7 @@ const provider = (key: string) => resolveProvider({ env: { DEEPSEEK_API_KEY: key
 
 describe('공급자 조회 및 격리 프로필', () => {
   it('공식/Deploy 공급자를 판별하고 명시적인 공급자 지정이 우선한다', () => {
-    expect(provider('sk-test')).toMatchObject({ kind: 'deepseek', transport: 'anthropic', baseUrl: 'https://api.deepseek.com/anthropic' });
+    expect(provider('sk-test')).toMatchObject({ kind: 'deepseek', transport: 'anthropic', model: 'deepseek-flash', baseUrl: 'https://api.deepseek.com/anthropic' });
     expect(provider('test')).toMatchObject({ kind: 'deploy', transport: 'bridge', model: DEPLOY_MODEL });
     expect(resolveProvider({ env: { DEEPSEEK_API_KEY: 'sk-test' }, provider: 'deploy' })?.kind).toBe('deploy');
     expect(resolveProvider({ env: {} })).toBeNull();

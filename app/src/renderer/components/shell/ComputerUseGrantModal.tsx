@@ -4,9 +4,31 @@
  * - `DEC-33`: 인라인 `style=` 0건 · HEX 0건(스타일은 `styles/v17-ui.css`).
  */
 
+import { useRef, type KeyboardEvent } from 'react';
 import type { ComputerUseStatePayload } from '../../../../contracts/ipc-channels';
 import { CLI_LABEL } from '../../data/bridge';
 import { sanitizeDisplayText } from '../../logic/readable';
+import { useDialog } from '../common/useDialog';
+
+const FOCUSABLE_SELECTOR = 'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+
+function trapDialogFocus(container: HTMLElement | null, event: KeyboardEvent<HTMLElement>): void {
+  if (event.key !== 'Tab' || !container) return;
+  const focusables = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+  if (focusables.length === 0) return;
+  const first = focusables[0]!;
+  const last = focusables[focusables.length - 1]!;
+  const active = document.activeElement as HTMLElement | null;
+  if (event.shiftKey) {
+    if (active === first || active === container || !container.contains(active)) {
+      event.preventDefault();
+      last.focus();
+    }
+  } else if (active === last || !container.contains(active)) {
+    event.preventDefault();
+    first.focus();
+  }
+}
 
 export interface ComputerUseGrantModalProps {
   readonly state: ComputerUseStatePayload;
@@ -40,6 +62,8 @@ export function ComputerUseGrantModal({
   onEmergencyStop,
 }: ComputerUseGrantModalProps) {
   const holder = state.holder;
+  const panelRef = useRef<HTMLElement | null>(null);
+  useDialog(panelRef, holder ? onDismiss : undefined);
   if (!holder) return null;
 
   const dept = sanitizeDisplayText(holder.dept, 80);
@@ -52,10 +76,13 @@ export function ComputerUseGrantModal({
   return (
     <div className="setup-backdrop v17-cu-modal-backdrop" role="presentation">
       <section
+        ref={panelRef}
+        tabIndex={-1}
         className="panel v17-cu-modal"
         role="dialog"
         aria-modal="true"
         aria-labelledby="cu-grant-modal-title"
+        onKeyDown={(event) => trapDialogFocus(panelRef.current, event)}
       >
         <div className="panel-head v17-cu-modal-head">
           <strong id="cu-grant-modal-title" className="v17-cu-modal-title">

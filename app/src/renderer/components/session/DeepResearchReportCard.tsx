@@ -4,15 +4,23 @@
  */
 
 import { useState } from 'react';
+import { copyTextToClipboard } from '../../logic/clipboard';
 import { buildResearchExportMarkdown, type ResearchCitation } from '../../logic/deep-research-viewer';
 
 export interface DeepResearchReportCardProps {
   readonly markdown: string;
   readonly citations: readonly ResearchCitation[];
+  /** 상시 딥리서치 모드 답변에서 출처 목록을 기본 접힘으로 표시한다(1회성 호출은 기본 false로 펼침). */
+  readonly defaultCitationsCollapsed?: boolean;
 }
 
-export function DeepResearchReportCard({ markdown, citations }: DeepResearchReportCardProps) {
+export function DeepResearchReportCard({
+  markdown,
+  citations,
+  defaultCitationsCollapsed = false,
+}: DeepResearchReportCardProps) {
   const [copied, setCopied] = useState(false);
+  const [expanded, setExpanded] = useState(!defaultCitationsCollapsed);
 
   if (citations.length < 2) return null;
 
@@ -20,21 +28,28 @@ export function DeepResearchReportCard({ markdown, citations }: DeepResearchRepo
     e.preventDefault();
     e.stopPropagation();
     const text = buildResearchExportMarkdown(markdown, citations);
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
-    } catch {
-      setCopied(false);
-    }
+    const copied = await copyTextToClipboard(text);
+    setCopied(copied);
+    if (copied) window.setTimeout(() => setCopied(false), 1800);
   };
 
   return (
-    <details className="deep-research-report-card">
-      <summary className="deep-research-report-summary">
-        <span className="deep-research-report-title">
-          📚 딥리서치 출처 요약 ({citations.length}건)
-        </span>
+    <section
+      className="deep-research-report-card"
+      data-citations-collapsed={expanded ? 'false' : 'true'}
+      aria-label={`딥리서치 출처 요약 (${citations.length}건)`}
+    >
+      <div className="deep-research-report-summary">
+        <button
+          type="button"
+          className="link-btn deep-research-report-title"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((prev) => !prev)}
+        >
+          {expanded
+            ? `▾ 딥리서치 출처 요약 (${citations.length}건) 접기`
+            : `▸ 딥리서치 출처 요약 (${citations.length}건) · 출처 ${citations.length}건 보기`}
+        </button>
         <button
           type="button"
           className="btn btn-ghost deep-research-report-copy"
@@ -43,30 +58,32 @@ export function DeepResearchReportCard({ markdown, citations }: DeepResearchRepo
         >
           {copied ? '복사됨' : '보고서 복사'}
         </button>
-      </summary>
-      <ol className="deep-research-report-list">
-        {citations.map((citation) => (
-          <li key={citation.index} className="deep-research-report-item">
-            <span className="deep-research-report-idx">[{citation.index}]</span>
-            {citation.kind === 'url' ? (
-              <a
-                className="deep-research-report-link"
-                href={citation.target}
-                target="_blank"
-                rel="noopener noreferrer"
-                title={citation.target}
-              >
-                {citation.label}
-              </a>
-            ) : (
-              <span className="deep-research-report-file">
-                <span>{citation.label !== citation.target ? `${citation.label} — ` : ''}</span>
-                <code>{citation.target}</code>
-              </span>
-            )}
-          </li>
-        ))}
-      </ol>
-    </details>
+      </div>
+      {expanded && (
+        <ol className="deep-research-report-list">
+          {citations.map((citation) => (
+            <li key={citation.index} className="deep-research-report-item">
+              <span className="deep-research-report-idx">[{citation.index}]</span>
+              {citation.kind === 'url' ? (
+                <a
+                  className="deep-research-report-link"
+                  href={citation.target}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={citation.target}
+                >
+                  {citation.label}
+                </a>
+              ) : (
+                <span className="deep-research-report-file">
+                  <span>{citation.label !== citation.target ? `${citation.label} — ` : ''}</span>
+                  <code>{citation.target}</code>
+                </span>
+              )}
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
   );
 }

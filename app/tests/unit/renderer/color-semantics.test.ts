@@ -155,18 +155,19 @@ describe('REQ-2/5③: 별칭은 원색과 일치한다(가산만)', () => {
     }
   });
 
-  it('새 토큰 12종 × 2테마가 있고 기존 23개 변수는 이름 그대로 남아 있다', () => {
+  it('새 토큰 12종과 조작부 선 색이 2테마에 있고(모두 36개) 기존 23개 변수는 이름 그대로 남아 있다', () => {
     const legacy = [
       '--bg-shell', '--bg-sidebar', '--bg-stage', '--bg-card', '--bg-elevated', '--bg-terminal', '--line-hair', '--line-strong',
       '--text-primary', '--text-secondary', '--text-muted', '--accent', '--accent-text', '--accent-soft',
       '--st-run', '--st-run-bg', '--st-done', '--st-done-bg', '--st-warn', '--st-warn-bg', '--st-err', '--st-err-bg', '--stage-shadow',
     ];
-    const added = ROLES.flatMap((role) => [`--sem-${role}`, `--sem-${role}-bg`]);
-    expect(added).toHaveLength(12);
+    const added = [...ROLES.flatMap((role) => [`--sem-${role}`, `--sem-${role}-bg`]), '--line-control'];
+    expect(added).toHaveLength(13);
     for (const theme of THEME_NAMES) {
       const v = vars(theme);
       for (const name of [...legacy, ...added]) expect(v[name], `${theme} ${name}`).toBeDefined();
-      expect(Object.keys(v)).toHaveLength(legacy.length + added.length);
+      expect(Object.keys(v).sort()).toEqual([...legacy, ...added].sort());
+      expect(Object.keys(v)).toHaveLength(36);
     }
   });
 

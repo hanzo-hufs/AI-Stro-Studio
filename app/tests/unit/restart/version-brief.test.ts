@@ -28,6 +28,157 @@ afterEach(() => {
 });
 
 describe('extractVersionPatchNotes', () => {
+  it('Beta 2.6.1 공식 패치노트를 다음 버전 직전까지 추출한다', () => {
+    const version = '2.6.1';
+    const preview = extractVersionPatchNotes(manual, version);
+    const notes = extractVersionPatchNotes(manual, version, 100_000);
+
+    expect(preview?.split('\n')[0]).toBe('### v2.6.1 (Beta 2.6.1 · 2026-12-30 · PATCH · 기준 정본)');
+    expect(preview).toContain('환경설정 독립 `실험실` 목차 신설 (전역 12탭)');
+    expect(notes).toContain('AI 커스텀 테마 4구역 배경 이미지 · 내장 감성 장면 6종 · AI SVG 배경 생성 · 실사 확장 슬롯');
+    expect(notes).toContain('IPC 계약 `3.25.0` 유지(184채널 · 하위 호환 100%).');
+    expect(notes).not.toMatch(/### v2\.6\.0|(?:TASK|DEC|Q)-\d/);
+  });
+
+  it('Beta 2.6.0 공식 패치노트를 다음 버전 직전까지 추출한다', () => {
+    const version = '2.6.0';
+    const preview = extractVersionPatchNotes(manual, version);
+    const notes = extractVersionPatchNotes(manual, version, 100_000);
+
+    expect(preview?.split('\n')[0]).toBe('### v2.6.0 (Beta 2.6.0 · 2026-12-29 · MINOR)');
+    expect(preview).toContain('실험실 `AI 커스텀 테마 스튜디오` (기본 OFF)');
+    expect(notes).toContain('호스트 ⇄ 보조 PC 양방향 제어 및 원격 휴대폰 1클릭 APK 패치');
+    expect(notes).toContain('PC ↔ PC 버전 일치 게이트 및 메인 PC → 보조 PC 원클릭 Windows 업데이트');
+    expect(notes).toContain('모바일 데이터 원격 접속 끊김 영구 수정');
+    expect(notes).toContain('클립보드 복사 전역 복구 · 도움말 반폭 조절 · 원격 상태 점/예약 메시지 동기화');
+    expect(notes).toContain('IPC 계약 `3.25.0` (184채널');
+    expect(notes).not.toMatch(/### v2\.5\.1|(?:TASK|DEC|Q)-\d/);
+  });
+
+  it('Beta 2.5.1 공식 패치노트를 다음 버전 직전까지 추출한다', () => {
+    const version = '2.5.1';
+    const preview = extractVersionPatchNotes(manual, version);
+    const notes = extractVersionPatchNotes(manual, version, 100_000);
+
+    expect(preview?.split('\n')[0]).toBe('### v2.5.1 (Beta 2.5.1 · 2026-12-29 · PATCH)');
+    expect(preview).toContain('PC ↔ PC 원격 풀 지휘실 · 조건부 모드 전환 · 로컬 동일 UI/UX');
+    expect(notes).toContain('환경설정 우측 `설정 도우미 · 도움말 세션` 전용화');
+    expect(notes).toContain('모바일·태블릿 무선 업데이트 최종 결과 수신 복구');
+    expect(notes).toContain('IPC 계약 `3.24.0` 유지(하위 호환 100%).');
+    expect(notes).not.toMatch(/### v2\.5\.0|(?:TASK|DEC|Q)-\d/);
+  });
+
+  it('Beta 2.5.0 공식 패치노트를 다음 버전 직전까지 추출한다', () => {
+    const version = '2.5.0';
+    const preview = extractVersionPatchNotes(manual, version);
+    const notes = extractVersionPatchNotes(manual, version, 100_000);
+
+    expect(preview?.split('\n')[0]).toBe('### v2.5.0 (Beta 2.5.0 · 2026-12-29 · MINOR)');
+    expect(preview).toContain('클라이언트 설정 도우미 세션 & 첫 실행 우선 진입');
+    expect(notes).toContain('PC ↔ PC 원격 연결 독립 탭 분리');
+    expect(notes).toContain('신규 PC 셋업 · 5종 드라이버 · 지시서 자동배정 · Head 역할 전면 하드닝');
+    expect(notes).toContain('IPC 계약 `3.24.0` (177채널');
+    expect(notes).not.toMatch(/### v2\.4\.3|(?:TASK|DEC|Q)-\d/);
+  });
+
+  it('Beta 2.4.3 공식 패치노트를 다음 버전 직전까지 추출한다', () => {
+    const version = '2.4.3';
+    const preview = extractVersionPatchNotes(manual, version);
+    const notes = extractVersionPatchNotes(manual, version, 100_000);
+
+    expect(preview?.split('\n')[0]).toBe('### v2.4.3 (Beta 2.4.3 · 2026-12-29 · PATCH)');
+    expect(preview).toContain('대용량 파일 드라이브 백업 실험실 이관 (기본 OFF)');
+    expect(notes).toContain('공식 사용가이드 2종 전면 현행화');
+    expect(notes).toContain('실화면 슬라이드 4종 추가 (총 18장)');
+    expect(notes).toContain('계약 · 마이그레이션** — 없음.');
+    expect(notes).not.toMatch(/### v2\.4\.2|(?:TASK|DEC|Q)-\d/);
+  });
+
+  it('Beta 2.4.2 공식 패치노트를 다음 버전 직전까지 추출한다', () => {
+    const version = '2.4.2';
+    const preview = extractVersionPatchNotes(manual, version);
+    const notes = extractVersionPatchNotes(manual, version, 100_000);
+
+    expect(preview?.split('\n')[0]).toBe('### v2.4.2 (Beta 2.4.2 · 2026-12-28 · PATCH · 기준 정본)');
+    expect(preview).toContain('프로젝트 완전 내보내기');
+    expect(notes).toContain('태블릿 세로(Portrait) 전용 2D 오피스 자동 전환');
+    expect(notes).toContain('PackageInstaller');
+    expect(notes).toContain('무선 APK 업데이트 설치기 안정화');
+    expect(notes).toContain('release/mobile');
+    expect(notes).toContain('IPC 계약 3.23.0 (172채널 · 프로젝트 내보내기/불러오기 6채널 추가 · 기존 호환 100%)');
+    expect(notes).not.toMatch(/### v2\.4\.1|(?:TASK|DEC|Q)-\d/);
+  });
+
+  it('Beta 2.4.1 공식 패치노트를 다음 버전 직전까지 추출한다', () => {
+    const version = '2.4.1';
+    const preview = extractVersionPatchNotes(manual, version);
+    const notes = extractVersionPatchNotes(manual, version, 100_000);
+
+    expect(preview?.split('\n')[0]).toBe('### v2.4.1 (Beta 2.4.1 · 2026-12-27 · PATCH · 기준 정본)');
+    expect(preview).toContain('총 349종');
+    expect(notes).toContain('보고서·차트(50종)');
+    expect(notes).toContain('기본 3팩 172종 + 확장 6팩 177종');
+    expect(notes).toContain('계약 · 마이그레이션** — 없음.');
+    expect(notes).not.toMatch(/### v2\.4\.0|(?:TASK|DEC|Q)-\d/);
+  });
+
+  it('Beta 2.4.0 공식 패치노트를 다음 버전 직전까지 추출한다', () => {
+    const version = '2.4.0';
+    const preview = extractVersionPatchNotes(manual, version);
+    const notes = extractVersionPatchNotes(manual, version, 100_000);
+
+    expect(preview?.split('\n')[0]).toBe('### v2.4.0 (Beta 2.4.0 · 2026-12-27 · MINOR · 기준 정본)');
+    expect(preview).toContain('태블릿 PC 동일 UI 프로젝트 개설');
+    expect(notes).toContain('원격 제어 전용 앱 일원화');
+    expect(notes).toContain('아이디어 노트');
+    expect(notes).toContain('계약 · 마이그레이션** — 없음.');
+    expect(notes).not.toMatch(/### v2\.3\.0|(?:TASK|DEC|Q)-\d/);
+  });
+
+  it('Beta 2.3.0 공식 패치노트를 다음 버전 직전까지 추출한다', () => {
+    const version = '2.3.0';
+    const preview = extractVersionPatchNotes(manual, version);
+    const notes = extractVersionPatchNotes(manual, version, 100_000);
+
+    expect(preview?.split('\n')[0]).toBe('### v2.3.0 (Beta 2.3.0 · 2026-12-27 · MINOR · 기준 정본)');
+    expect(preview).toContain('디자인·전문 용어 실시간 도우미');
+    expect(notes).toContain('모바일 음성 브레인스토밍');
+    expect(notes).toContain('계약 · 마이그레이션** — 없음.');
+    expect(notes).not.toMatch(/### v2\.2\.1|(?:TASK|DEC|Q)-\d/);
+  });
+
+  it('Beta 2.2.1 공식 패치노트를 다음 버전 직전까지 추출한다', () => {
+    const version = '2.2.1';
+    const preview = extractVersionPatchNotes(manual, version);
+    const notes = extractVersionPatchNotes(manual, version, 100_000);
+
+    expect(preview?.split('\n')[0]).toBe('### v2.2.1 (Beta 2.2.1 · 2026-12-26 · PATCH · 기준 정본)');
+    expect(preview).toContain('새 AI 모델 자동 감지');
+    expect(notes).toContain('계약 · 마이그레이션** — 없음.');
+    expect(notes).not.toMatch(/### v2\.2\.0|(?:TASK|DEC|Q)-\d/);
+  });
+
+  it('Beta 2.1.0 공식 패치노트를 다음 버전 직전까지 추출한다', () => {
+    const preview = extractVersionPatchNotes(manual, '2.1.0');
+    const notes = extractVersionPatchNotes(manual, '2.1.0', 100_000);
+    expect(preview?.split('\n')[0]).toBe('### v2.1.0 (Beta 2.1.0 · 2026-12-24 · MINOR · 기준 정본)');
+    expect(preview).toContain('Tailscale');
+    expect(notes).toContain('Tailscale');
+    expect(notes).toContain('계약 · 마이그레이션');
+    expect(notes).not.toMatch(/### v2\.0\.2|(?:TASK|DEC|Q)-\d/);
+  });
+
+  it('Beta 2.0.0 패치노트를 다음 버전 직전까지 추출한다', () => {
+    const notes = extractVersionPatchNotes(manual, '2.0.0', 100_000);
+    expect(notes?.split('\n')[0]).toBe('### v2.0.0 (Beta 2.0.0 · 2026-12-21 · MAJOR · 기준 정본)');
+    expect(notes).toContain('원격 호스트 · 랩탑 원격 모드 · Android 모바일 앱');
+    expect(notes).toContain('로컬 AI 어댑터 & Body 보조 MCP');
+    expect(notes).toContain('전역·프로젝트 플러그인 관리 & 첫 실행 PC 불러오기');
+    expect(notes).toContain('선택적 Android 빌드 · 에뮬레이터 · USB 실기기에 바로 설치');
+    expect(notes).toContain('채팅 UX & CLI 안정화');
+    expect(notes).not.toContain('### v1.12.0');
+  });
+
   it('Beta 1.12.0 패치노트를 다음 버전 직전까지 추출한다', () => {
     const notes = extractVersionPatchNotes(manual, '1.12.0', 100_000);
     expect(notes?.split('\n')[0]).toBe('### v1.12.0 (Beta 1.12.0 · 2026-12-21 · MINOR · 기준 정본)');

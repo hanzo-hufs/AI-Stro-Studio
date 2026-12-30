@@ -232,10 +232,16 @@
 }
 .nav-group-tools { display: inline-flex; align-items: center; gap: 6px; }
 .nav-add {
-  width: 18px;
-  height: 18px;
+  min-width: 24px;
+  min-height: 24px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   line-height: 1;
-  border: 1px solid var(--line-hair);
+  border: 1px solid var(--line-control, var(--line-hair));
   border-radius: var(--radius-sm);
   background: var(--bg-card);
   color: var(--text-secondary);
@@ -375,7 +381,8 @@
   align-items: center;
   gap: 4px;
 }
-.quota-toggle-btn:hover, .quota-toggle-btn:focus-visible { color: var(--accent); outline: none; }
+.quota-toggle-btn:hover { color: var(--accent); }
+.quota-toggle-btn:focus-visible { color: var(--accent); outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-xs); }
 
 /* TASK-160(DEC-240): 🌙 자리비움 모드 ON/OFF 스위치 카드(긴급 정지 바로 위, 한도 접힘과 무관하게 항상 노출). */
 .away-row {
@@ -536,6 +543,22 @@
   font-weight: var(--fw-semibold);
   line-height: 1.4;
 }
+/* WCAG 2.2 AA (UX-G14): Paper 라이트 테마 API 종량 배지·배너 고대비 초록 팔레트 (>= 9.0:1, HEX 0건). */
+.theme-paper .balance-row.is-api-zombie,
+[data-theme='paper'] .balance-row.is-api-zombie {
+  background: rgb(240, 253, 244);
+  border-color: rgb(22, 101, 52);
+}
+.theme-paper .balance-api-pill,
+[data-theme='paper'] .balance-api-pill,
+.theme-paper .quota-api-pill,
+[data-theme='paper'] .quota-api-pill,
+.theme-paper .quota-popover-api-banner,
+[data-theme='paper'] .quota-popover-api-banner {
+  border-color: rgb(22, 101, 52);
+  background: rgb(236, 253, 245);
+  color: rgb(15, 72, 36);
+}
 .balance-off { text-align: right; color: var(--text-muted); }
 /* TASK-139: 딥시크(종량제)는 막대 없이 "종량제 · 잔액 …" 한 줄. */
 .balance-line { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; color: var(--text-secondary); font-size: var(--fs-meta); }
@@ -555,8 +578,9 @@
 .balance-track > span.is-secondary { opacity: 0.62; }
 .balance-pct { text-align: right; color: var(--text-secondary); font-size: var(--fs-meta); }
 .quota-balance-tools { gap: 5px; }
-.quota-refresh { border: 0; border-radius: var(--radius-xs); padding: 0 4px; background: var(--bg-card); color: var(--text-secondary); cursor: pointer; line-height: 1.2; }
-.quota-refresh:hover, .quota-refresh:focus-visible { color: var(--accent); outline: 1px solid var(--accent); }
+.quota-refresh { min-width: 24px; min-height: 24px; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: var(--radius-xs); padding: 0 4px; background: var(--bg-card); color: var(--text-secondary); cursor: pointer; line-height: 1.2; }
+.quota-refresh:hover { color: var(--accent); }
+.quota-refresh:focus-visible { color: var(--accent); outline: 2px solid var(--accent); outline-offset: 1px; }
 .quota-popover-wrap { position: relative; }
 .quota-popover {
   position: absolute;
@@ -672,6 +696,7 @@
 
 /* 3. 플로팅 인셋 메인 캔버스 + 4. 오른쪽 인스펙터/프리뷰 */
 .inset-canvas {
+  position: relative;
   background: var(--bg-stage);
   border-radius: var(--radius-lg);
   box-shadow: var(--stage-shadow);
@@ -682,9 +707,68 @@
   overflow: hidden;
 }
 .inset-canvas.with-preview { grid-template-columns: minmax(0, 1fr) minmax(340px, 46%); }
+.inset-canvas.with-helper { grid-template-columns: minmax(320px, 1fr) minmax(320px, 50%); }
+/* TASK-567: 우측 사이드바 ↔ 채팅창 경계면 드래그 리사이즈 스플리터(TASK-685 helper 모드 포함). HEX 0건 · tokens.css 변수만 사용. */
+.inset-canvas.has-resizer {
+  grid-template-columns: minmax(0, 1fr) 6px var(--right-pane-width, 292px);
+}
+.inset-canvas.with-preview.has-resizer {
+  grid-template-columns: minmax(0, 1fr) 6px var(--right-pane-preview-width, clamp(340px, 46%, 720px));
+}
+.inset-canvas.with-helper.has-resizer {
+  grid-template-columns: minmax(0, 1fr) 6px var(--right-pane-helper-width, clamp(340px, 50%, 820px));
+}
+.inset-canvas.is-resizing {
+  user-select: none;
+  cursor: col-resize;
+}
+.inset-canvas.is-resizing * {
+  cursor: col-resize;
+}
+.pane-resizer {
+  position: relative;
+  width: 6px;
+  min-height: 0;
+  background: transparent;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+  z-index: 4;
+}
+.pane-resizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  transform: translateX(-50%);
+  background: var(--line-hair);
+  transition: width 0.12s ease, background-color 0.12s ease;
+}
+.pane-resizer:hover::after,
+.pane-resizer:focus-visible::after,
+.inset-canvas.is-resizing .pane-resizer::after {
+  width: 3px;
+  background: var(--accent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .pane-resizer::after { transition: none; }
+}
+/* 스플리터 중앙선이 경계선을 맡으므로 우측 패널의 이중 border-left를 제거한다. */
+.inset-canvas.has-resizer > .inspector,
+.inset-canvas.has-resizer > .preview-pane,
+.inset-canvas.has-resizer > .pane-resizer + * {
+  border-left: none;
+}
 .inset-canvas.no-side { grid-template-columns: minmax(0, 1fr); }
 /* TASK-172(DEC-254): 작업 트리 화면은 우측 인스펙터를 숨겨 가로 100% 풀와이드 */
 .inset-canvas.full-wide { grid-template-columns: minmax(0, 1fr); }
+.inset-canvas.inspector-collapsed > .pane-resizer,
+.inset-canvas.full-wide > .pane-resizer,
+.inset-canvas.no-side > .pane-resizer {
+  display: none;
+}
 
 .stage-main { display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; }
 .stage-split { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; }
@@ -940,7 +1024,7 @@
   min-width: 120px;
   flex: 1 1 auto;
   height: 30px;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--line-control, var(--line-strong));
   border-radius: var(--radius-sm);
   background: var(--bg-terminal);
   color: var(--text-primary);
@@ -1074,7 +1158,8 @@ mark.session-find-match.current {
 .heat-weekdays { display: grid; grid-template-rows: repeat(7, 13px); gap: 3px; margin-top: 19px; font-size: var(--fs-xs); line-height: 13px; color: var(--text-muted); }
 .heat-months { display: grid; grid-template-columns: repeat(26, 13px); column-gap: 3px; height: 16px; margin-bottom: 3px; font-size: var(--fs-xs); white-space: nowrap; color: var(--text-muted); }
 .heat-grid { display: grid; grid-template-rows: repeat(7, 13px); grid-auto-columns: 13px; grid-auto-flow: column; gap: 3px; }
-.heat-cell { width: 13px; height: 13px; padding: 0; border: none; border-radius: 2px; cursor: pointer; }
+.heat-cell { position: relative; width: 13px; height: 13px; padding: 0; border: none; border-radius: 2px; cursor: pointer; }
+.heat-cell::after { content: ''; position: absolute; inset: -6px; min-width: 24px; min-height: 24px; }
 .heat-cell.is-future { visibility: hidden; }
 .heat-cell.is-selected { outline: 2px solid var(--text-primary); outline-offset: 0; }
 .heat-swatch { display: inline-block; width: 11px; height: 11px; border-radius: 2px; }
@@ -1279,8 +1364,30 @@ mark.session-find-match.current {
 .summary-item strong { display: block; margin-bottom: 3px; }
 
 @media (max-width: 1100px) {
-  .inset-canvas { grid-template-columns: minmax(0, 1fr); }
-  .inspector { display: none; }
+  .inset-canvas,
+  .inset-canvas.with-helper,
+  .inset-canvas.has-resizer,
+  .inset-canvas.with-preview.has-resizer,
+  .inset-canvas.with-helper.has-resizer { grid-template-columns: minmax(0, 1fr) 40px; }
+  .inset-canvas.no-side,
+  .inset-canvas.full-wide { grid-template-columns: minmax(0, 1fr); }
+  .pane-resizer { display: none; }
+  .inspector.is-collapsed {
+    position: static;
+    width: 40px;
+    border-left: 1px solid var(--line-hair);
+  }
+  .inspector:not(.is-collapsed) {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 35;
+    width: min(320px, 85vw);
+    max-width: 100%;
+    border-left: 1px solid var(--line-strong);
+    box-shadow: var(--stage-shadow);
+  }
   .grid-3 { grid-template-columns: minmax(0, 1fr); }
   .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
@@ -1398,12 +1505,17 @@ mark.session-find-match.current {
 .studio-shell.sidebar-collapsed { grid-template-columns: 54px 40px minmax(0, 1fr); }
 .inset-canvas.inspector-collapsed { grid-template-columns: minmax(0, 1fr) 40px; }
 .ws-collapse-btn {
-  border: 1px solid var(--line-hair);
+  border: 1px solid var(--line-control, var(--line-hair));
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-muted);
-  width: 22px;
-  height: 22px;
+  min-width: 24px;
+  min-height: 24px;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   line-height: 1;
   padding: 0;
   cursor: pointer;
@@ -1412,12 +1524,17 @@ mark.session-find-match.current {
 .ws-collapse-btn:hover { border-color: var(--accent); color: var(--text-primary); }
 .insp-collapse-btn {
   margin-left: auto;
-  border: 1px solid var(--line-hair);
+  border: 1px solid var(--line-control, var(--line-hair));
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-muted);
-  width: 22px;
-  height: 22px;
+  min-width: 24px;
+  min-height: 24px;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   line-height: 1;
   padding: 0;
   cursor: pointer;
@@ -1520,7 +1637,7 @@ mark.session-find-match.current {
 .wt-retry { margin-top: 4px; }
 
 /* TASK-258(DEC-443 · Q-285:1): 설정창 좌측 세로 목차 2단 레이아웃 + 7개 카테고리. HEX 0건 · 인라인 style 0건. */
-.settings-page { overflow: hidden; }
+.settings-page { overflow: hidden; container-type: inline-size; container-name: settings-pane; }
 .settings-layout {
   flex: 1;
   min-height: 0;
@@ -1596,8 +1713,17 @@ mark.session-find-match.current {
   .settings-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
+@container settings-pane (max-width: 780px) {
+  .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; overflow-y: auto; }
+  .settings-nav { position: static; flex-direction: row; flex-wrap: wrap; max-height: none; overflow: visible; }
+  .settings-nav-item { width: auto; flex: 1 1 160px; }
+  .settings-nav-item.active { box-shadow: inset 0 -3px 0 var(--accent); }
+  .settings-main { max-height: none; overflow: visible; padding-right: 0; }
+  .settings-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
 /* TASK-262(DEC-444) + TASK-298: 인앱 2트랙 사용 가이드 뷰어(.guide-*). HEX 0건 · 인라인 style 0건. */
-.guide-page { overflow: hidden; }
+.guide-page { overflow: hidden; container-type: inline-size; container-name: guide-pane; }
 .guide-page.is-embedded {
   padding: 0;
   gap: 12px;
@@ -1658,7 +1784,7 @@ mark.session-find-match.current {
   flex: 1 1 auto;
   min-width: 0;
   padding: 8px 12px;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--line-control, var(--line-strong));
   border-radius: var(--radius-md);
   background: var(--bg-stage);
   color: var(--text-primary);
@@ -1799,6 +1925,23 @@ mark.session-find-match.current {
   }
   .guide-toc-heading { width: 100%; }
   .guide-toc-item { width: auto; flex: 1 1 200px; }
+  .guide-toc-item.active { box-shadow: inset 0 -2px 0 var(--accent); }
+  .guide-body { height: auto; max-height: none; overflow: visible; }
+  .guide-search { flex-wrap: wrap; }
+}
+
+@container guide-pane (max-width: 760px) {
+  .guide-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; overflow-y: auto; }
+  .guide-toc {
+    position: static;
+    flex-direction: row;
+    flex-wrap: wrap;
+    height: auto;
+    max-height: none;
+    overflow: visible;
+  }
+  .guide-toc-heading { width: 100%; }
+  .guide-toc-item { width: auto; flex: 1 1 180px; }
   .guide-toc-item.active { box-shadow: inset 0 -2px 0 var(--accent); }
   .guide-body { height: auto; max-height: none; overflow: visible; }
   .guide-search { flex-wrap: wrap; }

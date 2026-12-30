@@ -23,6 +23,20 @@ export function feasibilityLimitText(feasibility: CompletionFeasibility): string
   return `예상 소모 ${feasibility.estimatedPct}% / 잔여 ${Math.floor(feasibility.remainingPct)}%${window}`;
 }
 
+const AI_FRIENDLY_NAME: Readonly<Record<string, string>> = {
+  claude: 'Claude Code',
+  codex: 'Codex (ChatGPT)',
+  gemini: 'Gemini',
+  agy: 'Gemini',
+  copilot: 'GitHub Copilot',
+  deepseek: 'DeepSeek',
+  grok: 'Grok',
+};
+
+function friendlyAiNameOf(ai: string): string {
+  return AI_FRIENDLY_NAME[ai.toLowerCase()] ?? ai;
+}
+
 interface Props {
   readonly task: IssuedTask;
   readonly roles: readonly DispatchRole[];
@@ -33,6 +47,10 @@ interface Props {
   readonly quota?: QuotaSnapshots | null;
   readonly onConfirm: (input: DispatchConfirmInput) => Promise<boolean | DispatchConfirmResult>;
   readonly onDismiss?: () => void;
+  /** 미로그인 상태에서 [로그인] 바로가기 콜백(선택). */
+  readonly onLoginCli?: (cli: CliId) => void;
+  /** 담당 부서 없음 상태에서 [조직도에서 부서 추가] 바로가기 콜백(선택). */
+  readonly onAddDepartment?: (ai: IssuedTask['ai']) => void;
 }
 
 const FEASIBILITY_VIEW = {
@@ -46,7 +64,7 @@ export function isDispatchInProgressMessage(message: string): boolean {
   return message.includes('작업 배정이 진행 중');
 }
 
-export function DispatchConfirmCard({ task, roles, plans, conditions, allowAutoHighCost, quota = null, onConfirm, onDismiss }: Props) {
+export function DispatchConfirmCard({ task, roles, plans, conditions, allowAutoHighCost, quota = null, onConfirm, onDismiss, onLoginCli, onAddDepartment }: Props) {
   const id = useId();
   const target = roleForTask(roles, task.ai);
   const route = useMemo(() => (target ? routeAroundCondition(target, roles, conditions) : null), [target, roles, conditions]);
@@ -81,14 +99,26 @@ export function DispatchConfirmCard({ task, roles, plans, conditions, allowAutoH
   }, [recModel, recEffort, role?.key, cli]);
 
   if (!target || !role || !route || !cli) {
+    const aiFriendlyName = friendlyAiNameOf(task.ai);
     return (
       <div className="dispatch-card">
         <strong>{task.taskId} 배정 컨펌</strong>
         {task.title && <span className="task-title-line" title={task.title}>{task.title}</span>}
-        <span className="muted">이 프로젝트 조직도에 {task.ai} 담당 부서가 없습니다. 조직도를 확인해 주세요.</span>
+        <span className="muted">이 프로젝트 조직도에 {aiFriendlyName} 담당 부서가 없습니다. 조직도에서 부서를 추가해 주세요.</span>
+        {onAddDepartment && (
+          <div className="row">
+            <button type="button" className="btn btn-sm btn-accent" onClick={() => onAddDepartment(task.ai)}>
+              조직도에서 부서 추가
+            </button>
+          </div>
+        )}
       </div>
     );
   }
+
+  const cliQuota = quota?.[cli];
+  const needsLogin = cliQuota?.installed !== false && cliQuota?.loggedIn === false;
+  const notInstalled = cliQuota?.installed === false;
 
   // Astra 포함: 자동 추천 허용 토글로 추천되었어도 실행 동의는 이 카드에서 따로 받는다.
   const highCost = model !== '' && needsHighCostConsent(cli, model, effort);
@@ -129,6 +159,25 @@ export function DispatchConfirmCard({ task, roles, plans, conditions, allowAutoH
       <span className="small secondary">
         담당: {role.dept}{role.actingCli ? ` (${CLI_LABEL[cli]} 대행)` : ` · ${CLI_LABEL[cli]}`} · 지시서 권장 {task.recommendedModel ?? '미지정'}
       </span>
+      {notInstalled && (
+        <div className="alert alert-warn" role="alert">
+          <span className="alert-badge">미설치</span>
+          <span>{CLI_LABEL[cli]}가 이 PC에 설치되지 않았습니다. 설정 도우미에서 먼저 설치해 주세요.</span>
+        </div>
+      )}
+      {needsLogin && (
+        <div className="alert alert-warn" role="alert">
+          <span className="alert-badge">로그인 필요</span>
+          <div className="row-between">
+            <span>{CLI_LABEL[cli]} 로그인이 필요합니다. 로그인한 뒤 배정을 실행해 주세요.</span>
+            {onLoginCli && (
+              <button type="button" className="btn btn-sm btn-accent" onClick={() => onLoginCli(cli)}>
+                로그인
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       {picked === null && route.reason && <span className="route-note">{route.reason}</span>}
       {picked !== null && (
         <span className="small secondary">
@@ -185,7 +234,7 @@ export function DispatchConfirmCard({ task, roles, plans, conditions, allowAutoH
       {highCost && (
         <label className="row small">
           <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
-          <span>G-19 초고비용 조합입니다. 이 배정에 한해 실행에 동의합니다.</span>
+          <span>토큰 소모가 큰 고급 모델 조합입니다. 이 배정에 한해 실행에 동의합니다.</span>
         </label>
       )}
       <button type="button" className="btn btn-accent" aria-busy={busy} disabled={!canRun} onClick={() => void run()}>

@@ -105,7 +105,11 @@ it('Electron Fuse 값과 node-pty 패키징 제외 범위를 고정한다', () =
   const config = readFileSync(new URL('../../electron-builder.yml', import.meta.url), 'utf8');
   expect(config).toMatch(/electronFuses:\r?\n  runAsNode: true\r?\n  enableCookieEncryption: true\r?\n  enableNodeOptionsEnvironmentVariable: false\r?\n  enableNodeCliInspectArguments: false\r?\n  enableEmbeddedAsarIntegrityValidation: true\r?\n  onlyLoadAppFromAsar: true\b/);
   expect(config.match(/^\s*- "!node_modules\/node-pty\/.*"$/gm)?.map((line) => line.trim())).toEqual([
-    '- "!node_modules/node-pty/**/*.vcxproj*"', '- "!node_modules/node-pty/deps/**"',
+    '- "!node_modules/node-pty/**/*.vcxproj*"',
+    '- "!node_modules/node-pty/deps/**"',
+    '- "!node_modules/node-pty/prebuilds/darwin-*/**"',
+    '- "!node_modules/node-pty/prebuilds/win32-arm64/**"',
+    '- "!node_modules/node-pty/{lib,src}/**/*.test.{js,ts}"',
   ]);
 });
 

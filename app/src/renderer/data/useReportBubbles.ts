@@ -6,11 +6,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { EMPTY_BUBBLES, expireBubbles, isReplayedReport, nextExpiry, receiveForProject, type BubbleTarget, type ProjectBubbles, type ReportBubble, type ReportSignal } from '../logic/office-bubbles';
 import { aiToCli } from '../logic/wizard';
-import { getIpc } from './bridge';
+import { useIpc } from './bridge';
 import { activateLedgerProject, getLedger, recordLedgerEvent } from './reportLedger';
 
 export function useReportBubbles(projectId: string, targets: readonly BubbleTarget[]): readonly ReportBubble[] {
-  const ipc = getIpc();
+  const ipc = useIpc();
   const [all, setAll] = useState<ProjectBubbles>({});
   const state = all[projectId] ?? EMPTY_BUBBLES;
   const targetsRef = useRef(targets);

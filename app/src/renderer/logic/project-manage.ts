@@ -16,7 +16,7 @@ export const PROJECT_MANAGE_TABS: readonly { readonly id: ProjectManageTabId; re
   { id: 'danger', label: '위험 구역' },
 ];
 
-export const RULE_FILES: readonly ProjectRuleFileName[] = ['START.md', 'GEMINI.md', 'CLAUDE.md', 'GPT.md', 'DEEPSEEK.md', 'GROK.md'];
+export const RULE_FILES: readonly ProjectRuleFileName[] = ['START.md', 'GEMINI.md', 'CLAUDE.md', 'GPT.md', 'DEEPSEEK.md', 'GROK.md', 'AGENTS.md', 'COPILOT.md'];
 
 export const DELETE_MODES: readonly { readonly id: ProjectDeleteMode; readonly label: string; readonly desc: string }[] = [
   { id: 'unlist', label: '목록에서만 제거', desc: '앱 목록에서만 빠지고 폴더와 파일은 그대로 남습니다.' },

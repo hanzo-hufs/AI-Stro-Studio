@@ -2,14 +2,15 @@
  * 한글 IME 안전 작성창 (P0-0 · P1-6 · P1-7).
  * - compositionstart~end 사이 Enter는 전송하지 않으며, onBlur에서 guard.compositionEnd()로 조합 고착을 방지한다(logic/ime.ts).
  * - Shift+Enter는 줄바꿈.
- * - BUSY(사고 중)에도 입력을 허용하고 [예약 전송] · [바로 끼어들기] 및 예약 칩 취소 제공.
+ * - BUSY(사고 중)에도 입력을 허용하고 [예약 전송] · [강제 전송] 및 예약 칩 취소 제공.
  * - Ctrl+V 클립보드 이미지 붙여넣기 · 드래그&드롭 · [📎 이미지 첨부] + 썸네일 미리보기 칩 지원.
  */
 
-import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
-import type { QueuedMessage, StagedAttachment, StageImageInput } from '../../data/useStudio';
+import { createContext, lazy, Suspense, useContext, useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
+import { useStableHandlers, type QueuedMessage, type StagedAttachment, type StageImageInput } from '../../data/useStudio';
+import type { DesignLexiconPackId } from '../../../../contracts/ipc-channels';
 import { ATTACHMENT_LIMITS, type AttachmentInspection, type ProtocolSlashCommand } from '../../../../contracts/protocol-engine';
-import { droppedAttachmentPath, getIpc, inspectAttachments, pickAttachments } from '../../data/bridge';
+import { droppedAttachmentPath, inspectAttachments, pickAttachments, useIpc, useIsRemoteIpc } from '../../data/bridge';
 import { describeAttachment, inspectedMessage, partitionInspectedAttachments } from '../../logic/attachments';
 import {
   applyMentionCandidate,
@@ -18,6 +19,8 @@ import {
   type DeptMentionCandidate,
   type MentionRange,
 } from '../../logic/dept-mention';
+import type { AppliedLexiconTerm, LexiconTerm } from '../../logic/design-lexicon';
+import { DEFAULT_EXPERIMENTAL_DESIGN_LEXICON_PACKS } from '../../logic/settings';
 import {
   applySlashCommand,
   detectActiveSlashCommand,
@@ -31,7 +34,12 @@ import { createImeGuard } from '../../logic/ime';
 import { formatQuotedMessage, MAX_CHAT_QUOTES, MAX_QUOTE_COMMENT_CHARS, type ChatQuoteDraft } from '../../logic/chat-quotes';
 import { COMPOSER_MIN_HEIGHT, composerHeightForLineCount } from '../../logic/composer-size';
 import { ContextMenu, type ContextMenuAction } from '../common/ContextMenu';
+import { useDesignLexicon } from '../design-lexicon/useDesignLexicon';
 import { SlashCommandPopover } from './SlashCommandPopover';
+
+/** TASK-731(GM16): 디자인 사전 UI는 실험 기능을 켠 화면에서만 내려받는다. */
+const DesignLexiconChipBar = lazy(() => import('../design-lexicon/DesignLexiconChipBar').then((m) => ({ default: m.DesignLexiconChipBar })));
+const DesignLexiconPopover = lazy(() => import('../design-lexicon/DesignLexiconPopover').then((m) => ({ default: m.DesignLexiconPopover })));
 
 export type ComposerMode = 'idle' | 'busy' | 'not-started' | 'awaiting-approval' | 'exited';
 
@@ -78,6 +86,9 @@ interface Props {
   readonly editingScope?: string;
   readonly draftKey?: string;
   readonly autoListFormat?: boolean;
+  readonly designLexiconEnabled?: boolean;
+  readonly designLexiconPacks?: readonly DesignLexiconPackId[];
+  readonly reducedMotion?: boolean;
   readonly disabled: boolean;
   readonly mode?: ComposerMode;
   readonly queued?: readonly QueuedMessage[];
@@ -89,8 +100,10 @@ interface Props {
   readonly onSteer?: (text: string, attachments?: readonly StagedAttachment[]) => boolean;
   readonly onCancelQueued?: (messageId: string) => void;
   readonly onReorderQueued?: (fromIndex: number, toIndex: number) => void;
-  readonly onEditQueuedText?: (messageId: string, text: string) => boolean;
+  readonly onEditQueuedText?: (messageId: string, text: string, attachments?: readonly StagedAttachment[]) => boolean;
   readonly onSetEditingQueued?: (messageId: string | null) => void;
+  /** 테스트·SSR용 초기 수정 대상 예약 메시지 ID(미지정 시 일반 닫힘 상태). */
+  readonly initialEditingQueuedId?: string | null;
   readonly onSendQueuedNow?: (messageId: string) => boolean;
   readonly onStageImage?: (input: StageImageInput) => Promise<{ readonly ok: boolean; readonly path: string | null; readonly error: string | null }>;
   /** 입력칸 하단 좌측 슬롯(Head 모델 전환). */
@@ -131,6 +144,29 @@ function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
+const THUMBNAIL_PX = 84;
+
+/**
+ * 첨부 칩에 쓸 작은 썸네일(가운데 정사각형)을 만든다. 예약 메시지가 원본 전체를 들고 있지 않게 한다.
+ * `blob:` 주소는 화면 CSP(`img-src 'self' data:`)가 막으므로 data URL로 돌려준다. 만들 수 없으면 원본을 쓴다.
+ */
+async function createThumbnail(file: File, original: string): Promise<string> {
+  if (typeof createImageBitmap !== 'function' || typeof document === 'undefined') return original;
+  try {
+    const bitmap = await createImageBitmap(file);
+    const side = Math.min(bitmap.width, bitmap.height);
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = THUMBNAIL_PX;
+    const context = canvas.getContext('2d');
+    context?.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, THUMBNAIL_PX, THUMBNAIL_PX);
+    bitmap.close();
+    const thumbnail = context ? canvas.toDataURL('image/webp') : original;
+    return thumbnail.length < original.length ? thumbnail : original;
+  } catch {
+    return original;
+  }
+}
+
 function normalizeMime(type: string): StageImageInput['mime'] | null {
   const lower = type.toLowerCase();
   if (ALLOWED_MIMES.has(lower)) return lower as StageImageInput['mime'];
@@ -145,10 +181,10 @@ function previewSnippet(m: QueuedMessage): string {
   return full.length > 44 ? `${full.slice(0, 44)}…` : full;
 }
 
-/** TASK-255(DEC-433): BUSY 중 Ctrl+Enter(Cmd+Enter) = 바로 끼어들기. IME 조합·승인 대기·Shift/Alt 조합에서는 쓰지 않는다. */
+/** TASK-255(DEC-433): BUSY 중 Ctrl+Enter(Cmd+Enter) = 강제 전송. IME 조합·승인 대기·Shift/Alt 조합에서는 쓰지 않는다. */
 export const STEER_SHORTCUT_HINT = 'Ctrl+Enter';
-/** TASK-345(REQ-3): 예약 칩 메인 버튼 툴팁. */
-export const QUEUE_CHIP_MAIN_TITLE = '클릭: 현재 응답을 중단하고 바로 강제 전송 · 우클릭: 수정';
+/** TASK-345(REQ-3) · TASK-717(UX-G09): 예약 칩 메인 버튼 툴팁(좌클릭=내용 확인 및 수정). */
+export const QUEUE_CHIP_MAIN_TITLE = '클릭: 예약 내용 확인 및 수정 · 우클릭: 메뉴';
 export function shouldSteerOnKey(
   event: { readonly key: string; readonly ctrlKey: boolean; readonly metaKey: boolean; readonly shiftKey: boolean; readonly altKey: boolean; readonly isComposing?: boolean; readonly keyCode?: number },
   state: { readonly mode: string; readonly hasSteer: boolean; readonly composing: boolean },
@@ -161,7 +197,21 @@ export function shouldSteerOnKey(
 const COMPOSER_DRAFT_STORAGE_KEY = 'aistro:composer-drafts:v1';
 const MAX_COMPOSER_DRAFT_LENGTH = 50_000;
 const MAX_COMPOSER_DRAFTS = 64;
+const COMPOSER_DRAFT_SAVE_DELAY_MS = 400;
 let composerDrafts: Map<string, string> | undefined;
+/** 비밀값이 들어 있어 디스크에 쓰지 않는 초안의 키. */
+const secretDraftKeys = new Set<string>();
+let draftSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let draftPageHideBound = false;
+
+/** 초안 1건을 메모리에 넣고, 방금 바뀐 그 값만 비밀값 검사를 한다. */
+function setDraft(drafts: Map<string, string>, key: string, text: string): void {
+  const value = text.slice(0, MAX_COMPOSER_DRAFT_LENGTH);
+  drafts.delete(key);
+  drafts.set(key, value);
+  if (COMPOSER_DRAFT_SECRET_RE.test(value)) secretDraftKeys.add(key);
+  else secretDraftKeys.delete(key);
+}
 
 function getComposerDrafts(): Map<string, string> {
   if (composerDrafts) return composerDrafts;
@@ -171,7 +221,7 @@ function getComposerDrafts(): Map<string, string> {
     if (Array.isArray(stored)) {
       for (const entry of stored.slice(-MAX_COMPOSER_DRAFTS)) {
         if (Array.isArray(entry) && typeof entry[0] === 'string' && typeof entry[1] === 'string') {
-          composerDrafts.set(entry[0], entry[1].slice(0, MAX_COMPOSER_DRAFT_LENGTH));
+          setDraft(composerDrafts, entry[0], entry[1]);
         }
       }
     }
@@ -184,12 +234,28 @@ function getComposerDrafts(): Map<string, string> {
 const COMPOSER_DRAFT_SECRET_RE = /\b(?:sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|xai-[A-Za-z0-9]{20,}|GOCSPX-[A-Za-z0-9_-]{20,})\b|-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----/;
 
 function persistComposerDrafts(drafts: ReadonlyMap<string, string>): void {
+  if (draftSaveTimer !== null) clearTimeout(draftSaveTimer);
+  draftSaveTimer = null;
   try {
-    const safeEntries = [...drafts].filter(([, value]) => !COMPOSER_DRAFT_SECRET_RE.test(value));
+    const safeEntries = [...drafts].filter(([key]) => !secretDraftKeys.has(key));
     globalThis.window?.localStorage.setItem(COMPOSER_DRAFT_STORAGE_KEY, JSON.stringify(safeEntries));
   } catch {
     // 메모리 복사본은 그대로 유지한다.
   }
+}
+
+/** 미뤄 둔 초안 저장을 지금 끝낸다(작성창이 닫히거나 화면을 떠날 때). */
+export function flushComposerDrafts(): void {
+  if (draftSaveTimer !== null) persistComposerDrafts(getComposerDrafts());
+}
+
+function scheduleComposerDraftSave(): void {
+  if (!draftPageHideBound && typeof globalThis.window?.addEventListener === 'function') {
+    window.addEventListener('pagehide', flushComposerDrafts);
+    draftPageHideBound = true;
+  }
+  if (draftSaveTimer !== null) clearTimeout(draftSaveTimer);
+  draftSaveTimer = setTimeout(flushComposerDrafts, COMPOSER_DRAFT_SAVE_DELAY_MS);
 }
 
 export function loadComposerDraft(key: string): string {
@@ -208,17 +274,23 @@ export function saveComposerDraft(key: string, text: string): void {
     return;
   }
   const drafts = getComposerDrafts();
-  drafts.delete(key);
-  drafts.set(key, text.slice(0, MAX_COMPOSER_DRAFT_LENGTH));
+  const wasSecret = secretDraftKeys.has(key);
+  setDraft(drafts, key, text);
   if (drafts.size > MAX_COMPOSER_DRAFTS) {
     const oldest = drafts.keys().next();
-    if (!oldest.done) drafts.delete(oldest.value);
+    if (!oldest.done) {
+      drafts.delete(oldest.value);
+      secretDraftKeys.delete(oldest.value);
+    }
   }
-  persistComposerDrafts(drafts);
+  // 비밀값이 완성된 순간에는 기다리지 않고, 앞서 저장된 앞부분을 디스크에서 바로 지운다.
+  if (!wasSecret && secretDraftKeys.has(key)) persistComposerDrafts(drafts);
+  else scheduleComposerDraftSave();
 }
 
 export function clearComposerDraft(key: string): void {
   const drafts = getComposerDrafts();
+  secretDraftKeys.delete(key);
   if (drafts.delete(key)) persistComposerDrafts(drafts);
 }
 
@@ -247,15 +319,26 @@ export function applyAutoListContinuation(
   };
 }
 
+/**
+ * TASK-731(GM16): 값이 그대로면 이전 요소를 돌려줘 `React.memo`와 똑같이 다시 그리기를 건너뛴다.
+ * (부모는 인라인 콜백을 넘기므로 콜백은 `useStableHandlers`로 고정한다.)
+ */
 export function Composer(props: Props) {
-  return <ComposerInput key={props.draftKey} {...props} />;
+  const stable = useStableHandlers(props);
+  return useMemo(() => <ComposerInput key={stable.draftKey} {...stable} />, [stable]);
 }
+
+/** 이 글자 수까지의 한 줄 입력은 줄바꿈이 생기지 않으므로 높이를 다시 재지 않는다. */
+const SHORT_LINE_CHARS = 16;
 
 function ComposerInput({
   target,
   editingScope,
   draftKey,
   autoListFormat = true,
+  designLexiconEnabled = false,
+  designLexiconPacks = DEFAULT_EXPERIMENTAL_DESIGN_LEXICON_PACKS,
+  reducedMotion = false,
   disabled,
   mode = 'idle',
   queued = [],
@@ -268,6 +351,7 @@ function ComposerInput({
   onReorderQueued,
   onEditQueuedText,
   onSetEditingQueued,
+  initialEditingQueuedId = null,
   onSendQueuedNow,
   onStageImage,
   footerLeft,
@@ -290,6 +374,7 @@ function ComposerInput({
   const restoreMessage = lastUserMessage !== undefined ? lastUserMessage : contextLastUserMessage;
   const inputId = useId();
   const slashListboxId = useId();
+  const mentionListboxId = useId();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const attachSeqRef = useRef(0);
   const stagingRef = useRef(false);
@@ -322,20 +407,38 @@ function ComposerInput({
   const [draggedQueuedId, setDraggedQueuedId] = useState<string | null>(null);
   const [dragOverQueuedId, setDragOverQueuedId] = useState<string | null>(null);
   const [queueContextMenu, setQueueContextMenu] = useState<{ readonly id: string; readonly x: number; readonly y: number } | null>(null);
-  const [editingQueuedId, setEditingQueuedId] = useState<string | null>(null);
-  const [editingText, setEditingText] = useState('');
+  const initialEditingItem = initialEditingQueuedId !== null ? queued.find((item) => item.id === initialEditingQueuedId) ?? null : null;
+  const [editingQueuedId, setEditingQueuedId] = useState<string | null>(() => initialEditingItem?.id ?? null);
+  const [editingText, setEditingText] = useState(() => initialEditingItem?.text ?? '');
+  const [editingAttachments, setEditingAttachments] = useState<readonly StagedAttachment[]>(() => initialEditingItem ? [...initialEditingItem.attachments] : []);
+  const [editingStaging, setEditingStaging] = useState(false);
+  const editFileInputRef = useRef<HTMLInputElement | null>(null);
+  const editStagingRef = useRef(false);
   const [queueEditError, setQueueEditError] = useState<string | null>(null);
   const [queueEditNotice, setQueueEditNotice] = useState<string | null>(null);
   const [attachError, setAttachError] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<readonly AttachmentInspection[]>([]);
   const [staging, setStaging] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+  const [lexiconCursor, setLexiconCursor] = useState<number>(() => text.length);
+  const [lexiconAnnouncement, setLexiconAnnouncement] = useState<string>('');
   const guard = useMemo(() => createImeGuard(), []);
+  const lexicon = useDesignLexicon({
+    enabled: designLexiconEnabled === true && !disabled,
+    packs: designLexiconPacks ?? DEFAULT_EXPERIMENTAL_DESIGN_LEXICON_PACKS,
+    text,
+    cursor: lexiconCursor,
+    scopeKey: editingScope ?? target,
+    suppressed: slash !== null || mention !== null || disabled,
+    isComposing: () => guard.isComposing(),
+  });
 
   const resizeTextarea = (value: string) => {
     const element = textareaRef.current;
     if (!element) return;
-    element.style.height = `${COMPOSER_MIN_HEIGHT}px`;
+    const minHeight = `${COMPOSER_MIN_HEIGHT}px`;
+    if (value.length <= SHORT_LINE_CHARS && !value.includes('\n') && element.style.height === minHeight) return;
+    element.style.height = minHeight;
     const lineCount = value === '' ? 1 : value.split('\n').length;
     const measured = Math.max(
       composerHeightForLineCount(lineCount),
@@ -344,9 +447,12 @@ function ComposerInput({
     element.style.height = `${Math.min(measured, 160)}px`;
   };
 
+  useEffect(() => flushComposerDrafts, []);
+
   useEffect(() => {
     if (restoredDraft === null) return;
     setTextState(restoredDraft.text);
+    setLexiconCursor(restoredDraft.text.length);
     if (draftKey !== undefined) saveComposerDraft(draftKey, restoredDraft.text);
     onDraftRestored?.();
   }, [draftKey, onDraftRestored, restoredDraft]);
@@ -377,8 +483,12 @@ function ComposerInput({
     setMention(null);
     setEditingQueuedId(null);
     setEditingText('');
+    setEditingAttachments([]);
+    setEditingStaging(false);
+    editStagingRef.current = false;
     setQueueEditError(null);
     setQueueEditNotice(null);
+    setLexiconAnnouncement('');
   }, [editingScope]);
 
   useEffect(() => {
@@ -386,6 +496,9 @@ function ComposerInput({
     if (queued.some((item) => item.id === editingQueuedId)) return;
     setEditingQueuedId(null);
     setEditingText('');
+    setEditingAttachments([]);
+    setEditingStaging(false);
+    editStagingRef.current = false;
     setQueueEditError(null);
     setQueueEditNotice('이미 전송되었거나 취소된 예약입니다');
     onSetEditingQueued?.(null);
@@ -401,7 +514,9 @@ function ComposerInput({
   const hasContent = text.trim() !== '' || attachments.length > 0 || hasQuoteComment;
   const canSubmit = !disabled && !staging && warnings.length === 0 && hasContent;
   const isBusy = mode === 'busy';
-  const pathPickerAvailable = getIpc() !== null;
+  // TASK-679: 파일·폴더 선택과 경로 검사는 이 PC의 경로를 쓰므로 원격 화면에서는 끄고 이미지 붙여넣기·끌어놓기만 받는다.
+  const isRemote = useIsRemoteIpc();
+  const pathPickerAvailable = useIpc() !== null && !isRemote;
 
   const stageFiles = async (files: readonly File[]) => {
     if (!onStageImage || files.length === 0 || stagingRef.current || warnings.length > 0) return;
@@ -428,7 +543,10 @@ function ComposerInput({
         const dataUrl = await readFileAsDataUrl(file);
         const comma = dataUrl.indexOf(',');
         const dataBase64 = comma >= 0 ? dataUrl.slice(comma + 1) : '';
-        const res = await onStageImage({ mime, dataBase64, name: file.name || 'clipboard.png' });
+        const [res, previewUrl] = await Promise.all([
+          onStageImage({ mime, dataBase64, name: file.name || 'clipboard.png' }),
+          createThumbnail(file, dataUrl),
+        ]);
         if (attachmentScope.current !== scope) return;
         if (!res.ok || !res.path) {
           setAttachError(res.error ?? '이미지를 첨부하지 못했습니다.');
@@ -438,7 +556,7 @@ function ComposerInput({
           id: `att-${Date.now().toString(36)}-${(attachSeqRef.current += 1)}`,
           name: file.name || `이미지 ${attachments.length + added.length + 1}`,
           path: res.path,
-          previewUrl: dataUrl,
+          previewUrl,
         });
       }
       if (added.length > 0 && attachmentScope.current === scope) setAttachments((prev) => [...prev, ...added]);
@@ -507,6 +625,7 @@ function ComposerInput({
 
   const clearComposer = () => {
     setTextState('');
+    setLexiconCursor(0);
     if (draftKey !== undefined) clearComposerDraft(draftKey);
     setSlash(null);
     setMention(null);
@@ -598,6 +717,7 @@ function ComposerInput({
     const applied = applySlashCommand(text, slash.range, cmd);
     pendingCaretRef.current = applied.cursor;
     setText(applied.text);
+    setLexiconCursor(applied.cursor);
     setSlash(null);
     setMention(null);
   };
@@ -607,11 +727,31 @@ function ComposerInput({
     const applied = applyMentionCandidate(text, mention.range, candidate);
     pendingCaretRef.current = applied.cursor;
     setText(applied.text);
+    setLexiconCursor(applied.cursor);
     setSlash(null);
     setMention(null);
   };
 
+  const handleApplyLexiconTerm = (result: AppliedLexiconTerm, term: LexiconTerm) => {
+    pendingCaretRef.current = result.cursor;
+    setText(result.text);
+    setLexiconCursor(result.cursor);
+    setLexiconAnnouncement(`${term.labelKo}을(를) 입력창에 넣었습니다.`);
+  };
+
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (lexicon.openCategoryId !== null) {
+      if (
+        e.key === 'Enter' ||
+        e.key === 'Escape' ||
+        e.key === 'ArrowUp' ||
+        e.key === 'ArrowDown' ||
+        e.key === 'ArrowLeft' ||
+        e.key === 'ArrowRight'
+      ) {
+        return;
+      }
+    }
     const isUnmodified = !guard.isComposing() && !e.nativeEvent.isComposing && e.keyCode !== 229 && !e.altKey && !e.ctrlKey && !e.metaKey;
     const isPlainKey = isUnmodified && !e.shiftKey;
     if (autoListFormat && isUnmodified && e.key === 'Enter' && e.shiftKey) {
@@ -621,6 +761,7 @@ function ComposerInput({
         e.preventDefault();
         const { nextText, nextCursor } = continuation;
         setText(nextText);
+        setLexiconCursor(nextCursor);
         syncAutocompletePopups(nextText, nextCursor);
         requestAnimationFrame(() => {
           if (textareaRef.current === field && field.value === nextText) field.setSelectionRange(nextCursor, nextCursor);
@@ -672,7 +813,7 @@ function ComposerInput({
         return;
       }
     }
-    // DEC-433: BUSY 중 Ctrl/Cmd+Enter는 예약이 아니라 바로 끼어들기(승인 대기 모드는 제외).
+    // DEC-433: BUSY 중 Ctrl/Cmd+Enter는 예약이 아니라 강제 전송(승인 대기 모드는 제외).
     if (shouldSteerOnKey(
       { key: e.key, ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey, altKey: e.altKey, isComposing: e.nativeEvent.isComposing, keyCode: e.keyCode },
       { mode, hasSteer: Boolean(onSteer), composing: guard.isComposing() },
@@ -697,6 +838,7 @@ function ComposerInput({
     ) {
       e.preventDefault();
       setText(restoreMessage);
+      setLexiconCursor(restoreMessage.length);
     }
   };
 
@@ -746,13 +888,86 @@ function ComposerInput({
     } catch {
       paths = [];
     }
-    const inspectable = paths.filter((item): item is string => item !== null);
+    const inspectable = isRemote ? [] : paths.filter((item): item is string => item !== null);
     if (pathPickerAvailable && inspectable.length === files.length) {
       void loadPaths(async () => (await inspectAttachments(inspectable)).items);
     } else if (inspectable.length === 0 && onStageImage && files.every(file => normalizeMime(file.type) !== null)) {
       void stageFiles(files);
     } else {
-      setAttachError('드롭한 원본 경로를 확인할 수 없습니다. 파일 첨부 또는 폴더 첨부 버튼으로 선택해 주세요.');
+      setAttachError(isRemote
+        ? '원격 화면에서는 이미지만 끌어다 놓거나 붙여넣을 수 있습니다.'
+        : '드롭한 원본 경로를 확인할 수 없습니다. 파일 첨부 또는 폴더 첨부 버튼으로 선택해 주세요.');
+    }
+  };
+
+  const stageEditImages = async (files: readonly File[]) => {
+    if (!onStageImage || files.length === 0 || editStagingRef.current) return;
+    const scope = attachmentScope.current;
+    setQueueEditError(null);
+    const currentImageCount = editingAttachments.filter((att) => att.kind === undefined || att.kind === 'image').length;
+    const remaining = Math.min(
+      MAX_ATTACHMENTS - currentImageCount,
+      ATTACHMENT_LIMITS.maxPaths - editingAttachments.length,
+    );
+    if (remaining <= 0) {
+      setQueueEditError(`이미지는 한 번에 최대 ${MAX_ATTACHMENTS}장까지 첨부할 수 있습니다.`);
+      return;
+    }
+    editStagingRef.current = true;
+    setEditingStaging(true);
+    try {
+      const added: StagedAttachment[] = [];
+      for (const file of files.slice(0, remaining)) {
+        const mime = normalizeMime(file.type);
+        if (!mime) {
+          if (attachmentScope.current === scope) setQueueEditError('PNG · JPG · WEBP · GIF 이미지만 첨부할 수 있습니다.');
+          continue;
+        }
+        const dataUrl = await readFileAsDataUrl(file);
+        const comma = dataUrl.indexOf(',');
+        const dataBase64 = comma >= 0 ? dataUrl.slice(comma + 1) : '';
+        const [res, previewUrl] = await Promise.all([
+          onStageImage({ mime, dataBase64, name: file.name || 'clipboard.png' }),
+          createThumbnail(file, dataUrl),
+        ]);
+        if (attachmentScope.current !== scope) return;
+        if (!res.ok || !res.path) {
+          setQueueEditError(res.error ?? '이미지를 첨부하지 못했습니다.');
+          continue;
+        }
+        added.push({
+          id: `att-${Date.now().toString(36)}-${(attachSeqRef.current += 1)}`,
+          name: file.name || `이미지 ${editingAttachments.length + added.length + 1}`,
+          path: res.path,
+          previewUrl,
+        });
+      }
+      if (added.length > 0 && attachmentScope.current === scope) {
+        setEditingAttachments((prev) => [...prev, ...added]);
+      }
+    } catch (e) {
+      if (attachmentScope.current === scope) setQueueEditError(e instanceof Error ? e.message : '이미지 첨부에 실패했습니다.');
+    } finally {
+      editStagingRef.current = false;
+      setEditingStaging(false);
+    }
+  };
+
+  const onEditPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    if (!onStageImage || disabled) return;
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const images: File[] = [];
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      if (item && item.kind === 'file' && item.type.startsWith('image/')) {
+        const f = item.getAsFile();
+        if (f) images.push(f);
+      }
+    }
+    if (images.length > 0) {
+      e.preventDefault();
+      void stageEditImages(images);
     }
   };
 
@@ -762,6 +977,9 @@ function ComposerInput({
     if (!message) return;
     setEditingQueuedId(id);
     setEditingText(message.text);
+    setEditingAttachments([...message.attachments]);
+    setEditingStaging(false);
+    editStagingRef.current = false;
     setQueueEditError(null);
     onSetEditingQueued?.(id);
   };
@@ -769,29 +987,53 @@ function ComposerInput({
   const cancelQueueEdit = () => {
     setEditingQueuedId(null);
     setEditingText('');
+    setEditingAttachments([]);
+    setEditingStaging(false);
+    editStagingRef.current = false;
     setQueueEditError(null);
     onSetEditingQueued?.(null);
   };
 
   const saveQueueEdit = () => {
-    if (!editingQueuedId || !onEditQueuedText) return;
+    if (!editingQueuedId || !onEditQueuedText || editStagingRef.current) return;
     const message = queued.find((item) => item.id === editingQueuedId);
     if (!message) {
       cancelQueueEdit();
       return;
     }
-    if (!editingText.trim() && message.attachments.length === 0) {
+    if (!editingText.trim() && editingAttachments.length === 0) {
       setQueueEditError('내용이 비어 있습니다');
       return;
     }
-    if (onEditQueuedText(editingQueuedId, editingText)) cancelQueueEdit();
+    if (onEditQueuedText(editingQueuedId, editingText, editingAttachments)) cancelQueueEdit();
   };
 
   // Head 창(부서 후보가 있을 때)만 `@부서명 직접 전달` 힌트를 보인다.
   const mentionHint = mentionTargets.length > 0 && onSendMention ? ' · @부서명 직접 전달' : '';
+  const directMentionDept = useMemo(() => {
+    if (!onSendMention || mentionTargets.length === 0 || attachments.length > 0) return null;
+    const parsed = parseUserDeptMention(text, mentionTargets);
+    if (parsed !== null) return parsed.candidate.dept;
+    const prefix = /^\s*@(\S+)/.exec(text);
+    if (!prefix) return null;
+    const token = prefix[1]!.toLowerCase();
+    const matched = mentionTargets.find(
+      (candidate) =>
+        candidate.dept.toLowerCase() === token
+        || candidate.aliases.some((alias) => alias.toLowerCase() === token),
+    );
+    return matched?.dept ?? null;
+  }, [onSendMention, mentionTargets, attachments.length, text]);
+  const activeListboxId = slash !== null ? slashListboxId : mention !== null ? mentionListboxId : undefined;
+  const activeOptionId =
+    slash !== null
+      ? `${slashListboxId}-opt-${slash.index}`
+      : mention !== null
+        ? `${mentionListboxId}-opt-${mention.index}`
+        : undefined;
   const placeholder =
     mode === 'busy'
-      ? `${target} 응답 중 · Enter 예약 전송 · ${STEER_SHORTCUT_HINT} 바로 끼어들기 · Ctrl+V 이미지 첨부`
+      ? `${target} 응답 중 · Enter 예약 전송 · ${STEER_SHORTCUT_HINT} 강제 전송 · Ctrl+V 이미지 첨부`
       : mode === 'not-started'
         ? `${target} 메시지 입력 · 전송 시 세션을 자동 시작합니다${mentionHint} · Ctrl+V 이미지 첨부`
         : mode === 'awaiting-approval'
@@ -810,10 +1052,11 @@ function ComposerInput({
       onDragLeave={onDragLeave}
       onDrop={onDrop}
       onBlur={(e) => {
-        // TASK-287 · TASK-321: 작성창 밖으로 포커스가 빠지면 `@부서명`·`/` 자동완성 팝업을 닫는다.
+        // TASK-287 · TASK-321: 작성창 밖으로 포커스가 빠지면 `@부서명`·`/` 자동완성 팝업과 용어 도우미 팝오버를 닫는다.
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
           setMention(null);
           setSlash(null);
+          lexicon.closePicker();
         }
       }}
     >
@@ -881,6 +1124,33 @@ function ComposerInput({
             >
               {editingQueuedId === m.id ? (
                 <div className="queue-edit" role="group" aria-label={`예약 ${index + 1} 내용 수정`}>
+                  {editingAttachments.length > 0 && (
+                    <div className="queue-edit-attachments" aria-label="수정 중인 첨부 목록">
+                      {editingAttachments.map((att) => {
+                        const { icon, label, name } = describeAttachment({ ...att, kind: att.kind ?? 'image' });
+                        return (
+                          <span className="queue-edit-attach-chip" key={att.id}>
+                            {att.previewUrl ? (
+                              <img src={att.previewUrl} alt={name} className="attach-thumb" />
+                            ) : <span role="img" aria-label={label}>{icon}</span>}
+                            <span className="attach-name small" title={name}>{name}</span>
+                            <button
+                              type="button"
+                              className="chip-x"
+                              aria-label={`${name} 첨부 제거`}
+                              disabled={disabled || editingStaging}
+                              onClick={() => {
+                                setEditingAttachments((prev) => prev.filter((x) => x.id !== att.id));
+                                setQueueEditError(null);
+                              }}
+                            >
+                              ×
+                            </button>
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
                   <textarea
                     className="textarea queue-edit-textarea"
                     rows={3}
@@ -889,6 +1159,7 @@ function ComposerInput({
                     autoFocus
                     onFocus={(event) => event.currentTarget.setSelectionRange(editingText.length, editingText.length)}
                     onChange={(event) => setEditingText(event.target.value)}
+                    onPaste={onEditPaste}
                     onCompositionStart={() => guard.compositionStart()}
                     onCompositionEnd={() => guard.compositionEnd()}
                     onKeyDown={(event) => {
@@ -903,22 +1174,66 @@ function ComposerInput({
                       }
                     }}
                   />
-                  <div className="queue-edit-actions">
-                    <button type="button" className="btn btn-sm" onClick={cancelQueueEdit}>취소</button>
-                    <button type="button" className="btn btn-sm btn-accent" onClick={saveQueueEdit}>저장</button>
+                  <div className="queue-edit-actions queue-edit-actions-row">
+                    {onStageImage && (
+                      <>
+                        <input
+                          ref={editFileInputRef}
+                          type="file"
+                          accept="image/*"
+                          multiple
+                          className="sr-only"
+                          aria-label="수정 메시지에 이미지 추가"
+                          onChange={(event) => {
+                            const files = Array.from(event.currentTarget.files ?? []);
+                            event.currentTarget.value = '';
+                            if (files.length > 0) void stageEditImages(files);
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-sm queue-edit-add-image"
+                          disabled={disabled || editingStaging || editingAttachments.filter((att) => att.kind === undefined || att.kind === 'image').length >= MAX_ATTACHMENTS}
+                          onClick={() => editFileInputRef.current?.click()}
+                        >
+                          🖼️ 이미지 추가
+                        </button>
+                      </>
+                    )}
+                    <div className="queue-edit-actions-right">
+                      <button type="button" className="btn btn-sm" onClick={cancelQueueEdit}>취소</button>
+                      <button type="button" className="btn btn-sm btn-accent" disabled={editingStaging} onClick={saveQueueEdit}>저장</button>
+                    </div>
                   </div>
                   {queueEditError && <span className="dispatch-error small" role="alert">{queueEditError}</span>}
                 </div>
               ) : (
-              <button
-                type="button"
-                className="queue-chip-main"
-                title={QUEUE_CHIP_MAIN_TITLE}
-                disabled={disabled || mode === 'not-started' || !onSendQueuedNow}
-                onClick={() => onSendQueuedNow?.(m.id)}
-              >
-                <span className="queue-chip-text">{previewSnippet(m)}</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="queue-chip-main"
+                  title={QUEUE_CHIP_MAIN_TITLE}
+                  disabled={disabled || !onEditQueuedText}
+                  onClick={() => openQueueEdit(m.id)}
+                >
+                  <span className="queue-chip-text">{previewSnippet(m)}</span>
+                </button>
+                {onSendQueuedNow && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost queue-chip-send-now"
+                    title="현재 응답을 중단하고 이 예약 메시지를 지금 바로 전송합니다"
+                    aria-label={`예약 ${index + 1} 지금 전송`}
+                    disabled={disabled || mode === 'not-started'}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onSendQueuedNow(m.id);
+                    }}
+                  >
+                    ⚡ 지금 전송
+                  </button>
+                )}
+              </>
               )}
               {editingQueuedId !== m.id && queued.length > 1 && onReorderQueued && (
                 <span className="queue-reorder-buttons" aria-label={`${previewSnippet(m)} 순서 이동`}>
@@ -1069,7 +1384,7 @@ function ComposerInput({
                     value={quote.comment}
                     maxLength={MAX_QUOTE_COMMENT_CHARS}
                     disabled={disabled}
-                    placeholder="이 부분에 대한 코멘트 (선택)"
+                    placeholder="이 부분에 덧붙일 코멘트 (선택)"
                     aria-label={`${roleLabel} 인용 코멘트`}
                     onChange={(e) => onUpdateQuoteComment?.(quote.id, e.target.value)}
                     onBlur={() => guard.compositionEnd()}
@@ -1107,73 +1422,120 @@ function ComposerInput({
           <button type="button" className="btn btn-sm attach-trigger" disabled={disabled || staging || warnings.length > 0} onClick={() => pickPaths('file')}>📎 파일 첨부</button>
         </div>
       )}
-      <div className="composer-bar">
-        {slash !== null && slash.commands.length > 0 && (
-          <SlashCommandPopover
-            commands={slash.commands}
-            activeIndex={slash.index}
-            query={slash.range.query}
-            listboxId={slashListboxId}
-            onSelect={acceptSlashCommand}
-            onHoverIndex={(index) => setSlash((current) => (current === null ? current : { ...current, index }))}
+      {isRemote && (
+        <p className="small muted composer-remote-note">원격 연결 중에는 파일·폴더 첨부를 쓸 수 없습니다. 이미지는 붙여넣을 수 있습니다.</p>
+      )}
+      {directMentionDept !== null && (
+        <div className="row" role="status" data-testid="composer-direct-mention-chip">
+          <span className="pill tone-accent">↪ Head 거치지 않고 [{directMentionDept}]로 직접 전달</span>
+        </div>
+      )}
+      <div className="dlx-anchor-wrap">
+        {designLexiconEnabled === true && (
+          <Suspense fallback={null}>
+            <DesignLexiconPopover
+              open={lexicon.openCategoryId !== null}
+              matches={lexicon.matches}
+              activeMatch={lexicon.activeMatch}
+              terms={lexicon.activeTerms}
+              reducedMotion={reducedMotion}
+              audioMuted={lexicon.muted}
+              onToggleAudioMute={() => lexicon.setMuted((m) => !m)}
+              onSwitchCategory={lexicon.openCategory}
+              onSelect={(term, insertMode) => lexicon.selectTerm(term, insertMode, handleApplyLexiconTerm)}
+              onClose={lexicon.closePicker}
+            />
+            <DesignLexiconChipBar
+              matches={lexicon.matches}
+              activeCategoryId={lexicon.openCategoryId}
+              getTermCount={lexicon.getCategoryTermCount}
+              onToggleCategory={lexicon.toggleCategory}
+              onDismissCategory={lexicon.dismissCategory}
+              onDismissAll={lexicon.dismissAll}
+            />
+          </Suspense>
+        )}
+        <span className="dlx-sr-only" aria-live="polite">
+          {lexiconAnnouncement}
+        </span>
+        <div className="composer-bar">
+          {slash !== null && slash.commands.length > 0 && (
+            <SlashCommandPopover
+              commands={slash.commands}
+              activeIndex={slash.index}
+              query={slash.range.query}
+              listboxId={slashListboxId}
+              onSelect={acceptSlashCommand}
+              onHoverIndex={(index) => setSlash((current) => (current === null ? current : { ...current, index }))}
+            />
+          )}
+          {slash === null && mention !== null && mention.candidates.length > 0 && (
+            <div id={mentionListboxId} className="v16-mention-popup" role="listbox" aria-label="부서 멘션 자동완성">
+              {mention.candidates.map((candidate, index) => (
+                <button
+                  key={candidate.roleKey}
+                  id={`${mentionListboxId}-opt-${index}`}
+                  type="button"
+                  role="option"
+                  tabIndex={-1}
+                  aria-selected={index === mention.index}
+                  className={`v16-mention-item${index === mention.index ? ' is-active' : ''}`}
+                  // onMouseDown: 입력창 blur로 팝업이 닫히기 전에 완성하도록 클릭 대신 누름 시점에 처리한다.
+                  onMouseDown={(event) => {
+                    event.preventDefault();
+                    acceptMention(candidate);
+                  }}
+                >
+                  <span className="v16-mention-dept">@{candidate.dept}</span>
+                  <span className="v16-mention-alias">{candidate.aliases.slice(0, 3).join(' · ')}</span>
+                  <span className="v16-mention-rank">{candidate.rank}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          <label className="sr-only" htmlFor={inputId}>
+            {target} 세션에 보낼 메시지
+          </label>
+          <textarea
+            ref={textareaRef}
+            id={inputId}
+            data-composer-input="true"
+            className="textarea"
+            rows={1}
+            value={text}
+            disabled={disabled}
+            placeholder={placeholder}
+            aria-autocomplete={activeListboxId !== undefined ? 'list' : undefined}
+            aria-controls={activeListboxId}
+            aria-activedescendant={activeOptionId}
+            onChange={(e) => {
+              const nextCaret = e.target.selectionStart ?? e.target.value.length;
+              setText(e.target.value);
+              setLexiconCursor(nextCaret);
+              syncAutocompletePopups(e.target.value, nextCaret);
+            }}
+            onSelect={(e) => {
+              const nextCaret = e.currentTarget.selectionStart ?? e.currentTarget.value.length;
+              setLexiconCursor(nextCaret);
+              syncAutocompletePopups(e.currentTarget.value, nextCaret);
+            }}
+            onClick={(e) => setLexiconCursor(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
+            onKeyUp={(e) => setLexiconCursor(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
+            onBlur={() => guard.compositionEnd()}
+            onCompositionStart={() => guard.compositionStart()}
+            onCompositionEnd={() => guard.compositionEnd()}
+            onPaste={onPaste}
+            onKeyDown={onKeyDown}
           />
-        )}
-        {slash === null && mention !== null && mention.candidates.length > 0 && (
-          <div className="v16-mention-popup" role="listbox" aria-label="부서 멘션 자동완성">
-            {mention.candidates.map((candidate, index) => (
-              <button
-                key={candidate.roleKey}
-                type="button"
-                role="option"
-                aria-selected={index === mention.index}
-                className={`v16-mention-item${index === mention.index ? ' is-active' : ''}`}
-                // onMouseDown: 입력창 blur로 팝업이 닫히기 전에 완성하도록 클릭 대신 누름 시점에 처리한다.
-                onMouseDown={(event) => {
-                  event.preventDefault();
-                  acceptMention(candidate);
-                }}
-              >
-                <span className="v16-mention-dept">@{candidate.dept}</span>
-                <span className="v16-mention-alias">{candidate.aliases.slice(0, 3).join(' · ')}</span>
-                <span className="v16-mention-rank">{candidate.rank}</span>
-              </button>
-            ))}
-          </div>
-        )}
-        <label className="sr-only" htmlFor={inputId}>
-          {target} 세션에 보낼 메시지
-        </label>
-        <textarea
-          ref={textareaRef}
-          id={inputId}
-          data-composer-input="true"
-          className="textarea"
-          rows={1}
-          value={text}
-          disabled={disabled}
-          placeholder={placeholder}
-          aria-autocomplete={slash !== null ? 'list' : undefined}
-          aria-controls={slash !== null ? slashListboxId : undefined}
-          aria-activedescendant={slash !== null ? `${slashListboxId}-opt-${slash.index}` : undefined}
-          onChange={(e) => {
-            setText(e.target.value);
-            syncAutocompletePopups(e.target.value, e.target.selectionStart ?? e.target.value.length);
-          }}
-          onSelect={(e) => syncAutocompletePopups(e.currentTarget.value, e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
-          onBlur={() => guard.compositionEnd()}
-          onCompositionStart={() => guard.compositionStart()}
-          onCompositionEnd={() => guard.compositionEnd()}
-          onPaste={onPaste}
-          onKeyDown={onKeyDown}
-        />
-        {isBusy && onSteer && (
-          <button className="btn btn-sm" type="button" disabled={!canSubmit} title={`현재 응답을 중단하고 이 메시지를 즉시 전송합니다 (${STEER_SHORTCUT_HINT})`} onClick={steer}>
-            바로 끼어들기
+          {isBusy && onSteer && (
+            <button className="btn btn-sm" type="button" disabled={!canSubmit} title={`현재 응답을 중단하고 이 메시지를 즉시 전송합니다 (${STEER_SHORTCUT_HINT})`} onClick={steer}>
+              강제 전송
+            </button>
+          )}
+          <button className="btn btn-accent" type="button" disabled={!canSubmit} onClick={submit}>
+            {submitLabel}
           </button>
-        )}
-        <button className="btn btn-accent" type="button" disabled={!canSubmit} onClick={submit}>
-          {submitLabel}
-        </button>
+        </div>
       </div>
       {footerLeft ? <div className="composer-foot">{footerLeft}</div> : null}
     </div>

@@ -8,6 +8,7 @@ import {
   isPlanActive, modelsForPlan, planIdOf, type SetupAiKey,
 } from './catalog';
 import type { SetupEfficiencyStage, SetupOrgMode, SetupPlanSummary } from './types';
+import { formatVendorStrengthsBrief, scoreRoleAssignmentByVendorGuideline } from './vendor-guidelines';
 
 const HEAD_PREF: readonly SetupAiKey[] = ['gemini', 'claude', 'codex', 'copilot'];
 const BODY_PREF: readonly SetupAiKey[] = ['claude', 'codex', 'gemini', 'copilot', 'deepseek', 'grok'];
@@ -38,13 +39,36 @@ export function availableAiCount(plans: PersonalPlansConfig): number {
 }
 
 export function tradeoffsNoteFor(plans: PersonalPlansConfig, mode: SetupOrgMode): string {
-  const count = availableAiCount(plans);
-  if (count <= 2 || mode === 'single-ai-split' || mode === 'single-ai-merged') return SINGLE_AI_TRADEOFFS;
-  if (mode === 'custom') return '사용자 지정 역할 목록을 그대로 사용합니다. Head 최소 1명.';
-  return '보유 요금제 기준으로 지휘실(Head) 1 + 활성 AI별 실무 Body를 추천합니다. 완전 커스텀도 가능합니다.';
+  const active = activeSetupAis(plans);
+  const vendorSummary = formatVendorStrengthsBrief(active.map((ai) => AI_TO_CLI[ai]));
+  const withVendor = (base: string): string => (vendorSummary ? `${base}\n${vendorSummary}` : base);
+  const count = active.length;
+  if (count <= 2 || mode === 'single-ai-split' || mode === 'single-ai-merged') return withVendor(SINGLE_AI_TRADEOFFS);
+  if (mode === 'custom') return withVendor('사용자 지정 역할 목록을 그대로 사용합니다. Head 최소 1명.');
+  return withVendor('보유 요금제 기준으로 지휘실(Head) 1 + 활성 AI별 실무 Body를 추천합니다. 완전 커스텀도 가능합니다.');
 }
 
-export function recommendOrgRoles(plans: PersonalPlansConfig, mode: SetupOrgMode = 'recommended'): ProjectRoleSpec[] {
+function bestRecommendedDept(ai: SetupAiKey, usedDepts: ReadonlySet<string>, topic: string): string {
+  const candidates = SPECIALTY_DEPTS[ai].filter((dept) => !usedDepts.has(dept));
+  if (candidates.length === 0) return nextSpecialtyDept(ai, usedDepts);
+  const cli = AI_TO_CLI[ai];
+  let best = candidates[0]!;
+  let bestScore = scoreRoleAssignmentByVendorGuideline(cli, best, topic).score;
+  for (const dept of candidates.slice(1)) {
+    const score = scoreRoleAssignmentByVendorGuideline(cli, dept, topic).score;
+    if (score > bestScore) {
+      best = dept;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
+export function recommendOrgRoles(
+  plans: PersonalPlansConfig,
+  mode: SetupOrgMode = 'recommended',
+  topic = '',
+): ProjectRoleSpec[] {
   const active = activeSetupAis(plans);
   const heads = headCapableAis(plans);
   if (active.length === 0) return [];
@@ -69,14 +93,21 @@ export function recommendOrgRoles(plans: PersonalPlansConfig, mode: SetupOrgMode
   if (headAi === null) return [];
   const roles: ProjectRoleSpec[] = [roleFor(headAi, 'Head', '지휘실 (기획/검수)', plans, true)];
   const used = new Set<SetupAiKey>([headAi]);
-  for (const ai of BODY_PREF) {
-    if (!active.includes(ai) || used.has(ai)) continue;
-    const dept = ai === 'deepseek' ? '코드 보조팀 (DeepSeek)'
-      : ai === 'grok' ? '실무 지원팀 (Grok)'
-        : ai === 'copilot' ? '테스트·문서 보조팀'
-          : roles.length === 1 ? '코어 구현팀' : 'UI · 검증팀';
+  const usedDepts = new Set<string>(['지휘실 (기획/검수)']);
+  const bodyCandidates = BODY_PREF.filter((ai) => active.includes(ai) && !used.has(ai));
+  const orderedBodies = topic.trim() === ''
+    ? bodyCandidates
+    : bodyCandidates.slice().sort((a, b) => {
+      const scoreA = scoreRoleAssignmentByVendorGuideline(AI_TO_CLI[a], SPECIALTY_DEPTS[a][0], topic).score;
+      const scoreB = scoreRoleAssignmentByVendorGuideline(AI_TO_CLI[b], SPECIALTY_DEPTS[b][0], topic).score;
+      return scoreB - scoreA || BODY_PREF.indexOf(a) - BODY_PREF.indexOf(b);
+    });
+  for (const ai of orderedBodies) {
+    if (used.has(ai)) continue;
+    const dept = bestRecommendedDept(ai, usedDepts, topic);
     roles.push(roleFor(ai, 'Body', dept, plans, ai === 'claude' || ai === 'codex'));
     used.add(ai);
+    usedDepts.add(dept);
   }
   return roles;
 }
@@ -106,7 +137,8 @@ export function formatRosterBrief(roles: readonly ProjectRoleSpec[]): string {
   if (roles.length === 0) return '(역할 없음)';
   return roles.map((role) => {
     const tag = role.rank === 'Head' ? 'Head' : 'Body';
-    return `- **${role.dept}** (${tag} · ${CLI_LABEL[role.cli]}): ${role.model} + ${role.effort}`;
+    const scope = role.scope?.replace(/\s+/g, ' ').trim();
+    return `- **${role.dept}** (${tag} · ${CLI_LABEL[role.cli]}): ${role.model} + ${role.effort}${scope ? ` · 담당 범위: ${scope}` : ''}`;
   }).join('\n');
 }
 
@@ -265,7 +297,7 @@ function byCapacityThenPref(plans: PersonalPlansConfig): (a: SetupAiKey, b: Setu
 export function buildOrgForEfficiencyStage(
   plans: PersonalPlansConfig,
   stage: SetupEfficiencyStage,
-  _planDraft?: SetupPlanSummary,
+  planDraft?: SetupPlanSummary,
 ): { readonly roles: ProjectRoleSpec[]; readonly tradeoffsNote: string } {
   const active = activeSetupAis(plans);
   const heads = headCapableAis(plans);
@@ -274,6 +306,9 @@ export function buildOrgForEfficiencyStage(
     return { roles: [], tradeoffsNote: '사용 가능한 Head 역할 AI가 없어 편성을 만들 수 없습니다.' };
   }
 
+  const topicText = planDraft
+    ? `${planDraft.topic} ${planDraft.goal} ${planDraft.stackAndConstraints} ${planDraft.mvpFeatures.join(' ')}`.trim()
+    : '';
   const roles: ProjectRoleSpec[] = [roleFor(headAi, 'Head', HEAD_DEPT, plans, true)];
   const usedDepts = new Set<string>([HEAD_DEPT]);
   const sessionCount = new Map<SetupAiKey, number>([[headAi, 1]]);
@@ -284,7 +319,7 @@ export function buildOrgForEfficiencyStage(
   const addBody = (ai: SetupAiKey): boolean => {
     const current = sessionCount.get(ai) ?? 0;
     if (current >= hardMax(ai)) return false;
-    const dept = nextSpecialtyDept(ai, usedDepts);
+    const dept = topicText ? bestRecommendedDept(ai, usedDepts, topicText) : nextSpecialtyDept(ai, usedDepts);
     if (usedDepts.has(dept)) return false;
     const wantHigh = ai === 'claude' || ai === 'codex' || capOf(ai) !== 'tight';
     roles.push(roleFor(ai, 'Body', dept, plans, wantHigh));
@@ -322,9 +357,11 @@ export function buildOrgForEfficiencyStage(
       const plan = planIdOf(ai, plans);
       return `${CLI_LABEL[AI_TO_CLI[ai]]} ${plan}는 토큰 한도가 타이트해 1세션으로 보호합니다.`;
     });
+  const vendorSummary = formatVendorStrengthsBrief(roles.map((role) => role.cli));
   const countNote = availableAiCount(plans) <= 2 || stage === 1 || stage === 5 ? SINGLE_AI_TRADEOFFS : '';
   const tradeoffsNote = [
     `${STAGE_TITLE[stage]} 편성: Head 1명, 활성 AI는 요금제 토큰 여유량·특장점 부서로 배정합니다.`,
+    vendorSummary,
     ...tightNotes,
     countNote,
   ].filter((line) => line !== '').join('\n');

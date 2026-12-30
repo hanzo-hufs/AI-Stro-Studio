@@ -20,6 +20,7 @@ import {
   extractJourneyStepLabel,
 } from '../../../src/renderer/components/views/GuideView';
 import {
+  GUIDE_SLIDES,
   getSlidesForGuideSection,
 } from '../../../src/renderer/logic/guide-slides';
 import {
@@ -51,10 +52,11 @@ describe('TASK-262 REQ-1 — 오프라인 가이드 콘텐츠 사본 일치', ()
       ['docs/guides/v1.5/GUIDE_02_PRODUCT_MANUAL.md', 'app/src/renderer/content/guide-product-manual.md'],
     ];
     for (const [canonical, copy] of pairs) {
-      const a = readFileSync(resolve(repoRoot, canonical), 'utf8');
-      const b = readFileSync(resolve(repoRoot, copy), 'utf8');
+      const a = readFileSync(resolve(repoRoot, canonical));
+      const b = readFileSync(resolve(repoRoot, copy));
       expect(a.length, canonical).toBeGreaterThan(1000);
-      expect(b, copy).toBe(a);
+      expect(b.equals(a), copy).toBe(true);
+      expect(a.toString('utf8').split('\n').slice(0, 8).join('\n'), canonical).toContain('Beta 2.6.1');
     }
   });
 
@@ -92,6 +94,7 @@ describe('TASK-262 REQ-1 — parseGuideSections · filterGuideSections', () => {
     expect(sections.filter((s) => s.id.startsWith('m-'))).toHaveLength(14);
     const pn = sections.find((s) => s.id === 'pn');
     expect(pn?.title).toContain('패치노트 이력');
+    expect(pn?.body.match(/^### v\d.*$/m)?.[0]).toBe('### v2.6.1 (Beta 2.6.1 · 2026-12-30 · PATCH · 기준 정본)');
     expect(pn?.body).toContain('v1.5.0');
     for (const s of sections) {
       expect(s.body.length, s.title).toBeGreaterThan(0);
@@ -315,17 +318,17 @@ describe('TASK-298 REQ-3 — OrgSidebar 단독 사용 가이드 버튼 제거 ·
   it('Studio: 옛 guide 뷰는 설정으로 리다이렉트하고(단독 GuideView 마운트 없음) 인스펙터를 숨긴다(full-wide)', () => {
     const studio = src('components/shell/Studio.tsx');
     expect(studio).not.toContain('<GuideView');
-    expect(studio).toContain("if (view === 'guide') openSettings('global', 'guide');");
+    expect(studio).toMatch(/if \(view === 'guide'\) openSettings\([^,]+,\s*'guide'\);/);
     expect(studio).toMatch(/\) : view === 'worktree' \? \([\s\S]*?null[\s\S]*?\) : view === 'guide' \? \([\s\S]*?null[\s\S]*?\) : botSession \? \(/);
     expect(studio).toContain("view === 'worktree' || view === 'guide' || botSession !== null");
-    expect(studio).toContain("${rightPane === null ? ' full-wide' : ''}");
+    expect(studio).toContain("${dockedPane === null ? ' full-wide' : ''}");
   });
 });
 
 describe('TASK-348(DEC-492) — 챕터 상단 슬라이드 캐러셀 · SVG 콜아웃 핀 · 라이트박스 · DEC-33', () => {
   it('슬라이드 존재 챕터 SSR: 이미지·컨트롤(←/→·크게 보기)·페이지 표시·도트·SVG 핀·범례가 출력된다', () => {
     const slides = getSlidesForGuideSection('how-to-use', 'chapter-2');
-    expect(slides.length).toBe(3);
+    expect(slides.length).toBe(4);
 
     const html = renderToStaticMarkup(createElement(GuideSlideCarousel, {
       slides,
@@ -340,8 +343,8 @@ describe('TASK-348(DEC-492) — 챕터 상단 슬라이드 캐러셀 · SVG 콜�
     expect(html).toContain('← 이전');
     expect(html).toContain('다음 →');
     expect(html).toContain('크게 보기');
-    expect(html).toContain('1 / 3');
-    expect((html.match(/class="guide-slide-dot(?:\s|")/g) ?? []).length).toBe(3);
+    expect(html).toContain('1 / 4');
+    expect((html.match(/class="guide-slide-dot(?:\s|")/g) ?? []).length).toBe(4);
     expect(html).toContain('viewBox="0 0 100 100"');
     expect(html).toContain('<circle class="guide-pin-circle"');
     expect(html).toContain('<text class="guide-pin-text"');
@@ -358,6 +361,22 @@ describe('TASK-348(DEC-492) — 챕터 상단 슬라이드 캐러셀 · SVG 콜�
     expect(html).toContain('viewBox="0 0 100 100"');
     expect(html).toContain('보안·권한 설정');
     expect(html).not.toMatch(/\sstyle="/);
+  });
+
+  it('Beta 2.4.2 실화면 4장을 두 가이드에 매핑하고 6장은 모바일 연결 화면부터 보여 준다', () => {
+    expect(GUIDE_SLIDES).toHaveLength(18);
+    for (const [slideId, chapter, manual] of [
+      ['15-remote-mobile-pair', 'chapter-6', 'm-09'],
+      ['16-project-import-export', 'chapter-2', 'm-02'],
+      ['17-tablet-portrait-office', 'chapter-4', 'm-11'],
+      ['18-settings-labs', 'chapter-5', 'm-13'],
+    ] as const) {
+      const slide = GUIDE_SLIDES.find(({ id }) => id === slideId);
+      expect(slide?.pins.map(({ num }) => num)).toEqual([1, 2, 3, 4]);
+      expect(getSlidesForGuideSection('how-to-use', chapter)).toContain(slide);
+      expect(getSlidesForGuideSection('product-manual', manual)).toContain(slide);
+    }
+    expect(getSlidesForGuideSection('how-to-use', 'chapter-6')[0]?.id).toBe('15-remote-mobile-pair');
   });
 
   it('슬라이드 없는 챕터 graceful fallback: 빈 배열이면 아무것도 렌더하지 않는다', () => {
@@ -386,7 +405,7 @@ describe('TASK-348(DEC-492) — 챕터 상단 슬라이드 캐러셀 · SVG 콜�
       onChangeIndex: noop,
       onOpenLightbox: noop,
     }));
-    expect(second).toContain('2 / 3');
+    expect(second).toContain('2 / 4');
 
     const resetToZero = renderToStaticMarkup(createElement(GuideSlideCarousel, {
       slides,
@@ -395,7 +414,7 @@ describe('TASK-348(DEC-492) — 챕터 상단 슬라이드 캐러셀 · SVG 콜�
       onChangeIndex: noop,
       onOpenLightbox: noop,
     }));
-    expect(resetToZero).toContain('1 / 3');
+    expect(resetToZero).toContain('1 / 4');
   });
 
   it('라이트박스 열림/닫힘 SSR 및 Escape·닫기 버튼·배경 클릭 계약을 확인한다', () => {

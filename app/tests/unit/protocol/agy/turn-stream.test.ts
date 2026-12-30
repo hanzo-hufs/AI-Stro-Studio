@@ -58,7 +58,7 @@ describe('agy-acp 첫 입력에서 대화 만들기(DEC-38)', () => {
     expect(types(h.events)).toEqual(['session.bound', 'session.notice', 'session.bound', 'user.message', 'turn.started']);
     const bound = ofType(h.events, 'session.bound');
     expect(bound[0]?.providerSessionId).toBeNull();
-    expect(bound[1]).toMatchObject({ providerSessionId: SESSION_A, resumed: false, model: 'gemini-4-hydrogen-low' });
+    expect(bound[1]).toMatchObject({ providerSessionId: SESSION_A, resumed: false, model: 'gemini-4-hydrogen', effort: 'low' });
     expect(ofType(h.events, 'user.message')[0]).toMatchObject({ turnId, text: '안녕', origin: 'user', attachments: [] });
     expect(ofType(h.events, 'turn.started')[0]).toMatchObject({ turnId, origin: 'user' });
   });

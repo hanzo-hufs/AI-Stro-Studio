@@ -348,7 +348,9 @@ describe('전역 설정 영속화', () => {
     const expected = { ...defaults, theme: 'paper', officeAnimation: 'static' };
     expect(await createGlobalSettings({ userDataDir: testDir }).read()).toMatchObject({ settings: expected });
     expect(JSON.parse(await readFile(settingsFile, 'utf8'))).toMatchObject(expected);
-    expect(await readdir(testDir)).toEqual(['settings.json']);
+    const files = await readdir(testDir);
+    expect(files.filter((name) => !name.startsWith('settings.json.corrupt-'))).toEqual(['settings.json']);
+    expect(files.some((name) => name.startsWith('settings.json.corrupt-') && name.endsWith('.bak'))).toBe(true);
   });
 
   it('구버전 설정에서 시즌만 기본값으로 읽고, 변경한 시즌을 이후 패치와 재시작에도 유지한다', async () => {

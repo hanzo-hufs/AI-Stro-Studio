@@ -1,0 +1,530 @@
+/* TASK-672 (DEC-650 · DEC-33): 클라이언트 설정 도우미 세션 UI 전용 스타일.
+ * HEX 리터럴 0건 — tokens.css CSS 변수만 사용해 Nocturne(다크)·Paper(라이트) 양쪽 가독성을 유지한다. */
+
+.helper-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  color: var(--text-primary);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.helper-shell.is-first-run {
+  height: 100%;
+  max-width: 980px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 18px 20px 20px;
+  box-sizing: border-box;
+}
+
+.helper-shell.is-embedded {
+  min-height: 540px;
+  max-height: calc(100vh - 150px);
+}
+
+/* ── 상단 상태 헤더 ── */
+.helper-header {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-lg);
+  background: var(--bg-card);
+  flex: none;
+}
+
+.helper-header-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.helper-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.helper-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.helper-title {
+  margin: 0;
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-bold);
+  color: var(--text-primary);
+}
+
+.helper-subtitle {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+}
+
+.helper-first-run-cta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.helper-controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-hair);
+}
+
+.helper-brain-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.helper-brain-label {
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+  color: var(--text-secondary);
+}
+
+.select.helper-brain-select {
+  width: auto;
+  min-width: 190px;
+  max-width: 280px;
+}
+
+.helper-mode-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+  border: 1px solid var(--line-strong);
+  white-space: nowrap;
+}
+
+.helper-mode-badge.is-ai {
+  background: var(--st-done-bg);
+  color: var(--st-done);
+  border-color: var(--st-done);
+}
+
+.helper-mode-badge.is-builtin {
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  border-color: var(--line-strong);
+}
+
+.helper-summary-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.helper-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  border: 1px solid var(--line-hair);
+  white-space: nowrap;
+}
+
+.helper-chip.is-ready {
+  background: var(--st-done-bg);
+  color: var(--st-done);
+  border-color: var(--st-done);
+}
+
+.helper-chip.is-warn {
+  background: var(--st-warn-bg);
+  color: var(--st-warn);
+  border-color: var(--st-warn);
+}
+
+/* ── 상태 알림 ── */
+.helper-notice {
+  flex: none;
+  margin: 0;
+}
+
+/* ── 비밀키 차단 가드 + 인라인 보안 입력 패널 ── */
+.helper-secret-guard {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--st-err);
+  border-radius: var(--radius-lg);
+  background: var(--st-err-bg);
+  flex: none;
+}
+
+.helper-secret-guard-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.helper-secret-guard-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-bold);
+  color: var(--st-err);
+}
+
+.helper-secret-guard-reason {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-primary);
+}
+
+.helper-secret-provider-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ── 대화 스레드 ── */
+.helper-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex: 1 1 auto;
+  min-height: 220px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 14px 16px;
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-lg);
+  background: var(--bg-stage);
+}
+
+.helper-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 88%;
+}
+
+.helper-turn.is-user {
+  align-self: flex-end;
+  align-items: flex-end;
+}
+
+.helper-turn.is-assistant {
+  align-self: flex-start;
+  align-items: flex-start;
+  width: 100%;
+  max-width: 92%;
+}
+
+.helper-turn-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.helper-bubble {
+  padding: 10px 14px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--line-hair);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+}
+
+.helper-turn.is-user .helper-bubble {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.helper-turn.is-assistant .helper-bubble {
+  background: var(--bg-card);
+  border-color: var(--line-hair);
+  color: var(--text-primary);
+}
+
+.helper-streaming-dot {
+  display: inline-block;
+  margin-left: 6px;
+  font-size: var(--fs-xs);
+  color: var(--st-run);
+}
+
+/* ── 원클릭 확인 카드 5종 ── */
+.helper-action-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 8px;
+  width: 100%;
+}
+
+.helper-action-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 13px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+}
+
+.helper-action-card.is-api-key {
+  border-color: var(--accent);
+  background: var(--bg-card);
+}
+
+.helper-action-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.helper-action-title {
+  font-size: var(--fs-md);
+  font-weight: var(--fw-semibold);
+  color: var(--text-primary);
+}
+
+.helper-action-desc {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.helper-action-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.helper-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.helper-apikey-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.helper-apikey-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.helper-apikey-input-row .input {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--font-mono);
+}
+
+.helper-apikey-env {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.helper-apikey-status {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+}
+
+.helper-apikey-status.is-ok {
+  color: var(--st-done);
+}
+
+.helper-apikey-status.is-err {
+  color: var(--st-err);
+}
+
+/* ── 하단 작성창 + 빠른 질문 칩 ── */
+.helper-composer-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  background: var(--bg-card);
+  flex: none;
+}
+
+.helper-quick-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.helper-quick-chip {
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line-strong);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+
+.helper-quick-chip:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.helper-quick-chip:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.helper-input-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.textarea.helper-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 44px;
+  max-height: 140px;
+  resize: vertical;
+  font-size: var(--fs-body);
+  border-color: var(--line-control, var(--line-strong));
+}
+
+.helper-input-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.helper-composer-hint {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+@media (max-width: 720px) {
+  .helper-shell.is-first-run {
+    padding: 12px;
+  }
+  .helper-action-list {
+    grid-template-columns: 1fr;
+  }
+  .helper-input-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .helper-input-actions {
+    justify-content: flex-end;
+  }
+}
+
+/* ── TASK-680(DEC-657): 설정 화면 우측 도움말 사이드바 ── */
+.inspector.helper-sidebar {
+  padding: 8px;
+  overflow: hidden;
+}
+
+.helper-shell.is-sidebar {
+  flex: 1 1 0;
+  gap: 8px;
+  overflow-y: auto;
+}
+
+.helper-shell.is-sidebar .helper-header {
+  gap: 8px;
+  padding: 10px;
+}
+
+.helper-shell.is-sidebar .helper-title {
+  font-size: var(--fs-body);
+}
+
+.helper-shell.is-sidebar .helper-resize-hint {
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.helper-shell.is-sidebar .helper-thread {
+  flex: 1 1 0;
+  min-height: 200px;
+  padding: 10px;
+}
+
+.helper-shell.is-sidebar .helper-turn,
+.helper-shell.is-sidebar .helper-turn.is-assistant {
+  max-width: 100%;
+}
+
+.helper-shell.is-sidebar .helper-action-list {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.helper-shell.is-sidebar .helper-composer-wrap {
+  padding: 8px;
+}
+
+.helper-shell.is-sidebar .helper-quick-chips {
+  flex-wrap: wrap;
+  overflow-x: visible;
+}
+
+.helper-shell.is-sidebar .helper-quick-chip {
+  flex: none;
+}
+
+.helper-shell.is-sidebar .textarea.helper-input {
+  min-height: 56px;
+  max-height: 240px;
+  resize: vertical;
+}
+
+.helper-shell.is-sidebar .helper-composer-hint {
+  display: none;
+}

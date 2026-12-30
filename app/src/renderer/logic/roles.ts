@@ -6,8 +6,10 @@
 
 import type { CliId } from '../../../contracts/cli-adapter';
 import type { IpcInvokeMap, PersonalPlansConfig, ProjectRoleSpec, RestructureProposalKind, RoleProposalPayload } from '../../../contracts/ipc-channels';
+import { filterDynamicModelsForCli, mergeDynamicModelOptions, splitModelEffortSuffix } from './dynamic-models';
 import { AI_KEYS, PLAN_CATALOG, activeAis, aiToCli, cliToAi, effortsFor, modelsFor } from './wizard';
 
+export type RoleModelsByCli = Readonly<Partial<Record<CliId, readonly string[]>>>;
 export type RoleDraft = Omit<ProjectRoleSpec, 'rank'>;
 
 export type RolesResult = { readonly ok: true; readonly roles: readonly ProjectRoleSpec[] } | { readonly ok: false; readonly error: string };
@@ -46,46 +48,61 @@ export function cliChoices(plans: PersonalPlansConfig): CliChoice[] {
   return AI_KEYS.map((ai) => ({ cli: aiToCli(ai), label: PLAN_CATALOG[ai].label, enabled: active.includes(ai) }));
 }
 
-/** 요금제의 모델 목록. 이미 쓰고 있는 모델(current)은 목록에 없어도 유지한다. */
-export function modelChoices(cli: CliId, plans: PersonalPlansConfig, current?: string): string[] {
+/**
+ * 요금제의 모델 목록. 이미 쓰고 있는 모델(current)은 목록에 없어도 유지한다.
+ * TASK-612: agy는 추론 접미사를 뗀 모델명만 돌려준다. 결합 ID였던 current의 모델명은 맨 앞에 둔다
+ * (선택값이 옵션에 없으면 `<select>`가 첫 옵션을 보여 주므로, 다른 모델이 보이지 않게 한다).
+ */
+export function modelChoices(cli: CliId, plans: PersonalPlansConfig, current?: string, dynamicModelsByCli?: RoleModelsByCli): string[] {
   const list = [...modelsFor(cliToAi(cli), plans)];
-  return current && !list.includes(current) ? [current, ...list] : list;
+  const live = activeAis(plans).includes(cliToAi(cli)) ? dynamicModelsByCli?.[cli] : undefined;
+  const normalized = cli === 'agy' && current ? splitModelEffortSuffix(current).model : current;
+  const lifted = normalized !== current ? normalized : undefined;
+  const kept = lifted === undefined ? current : undefined;
+  if (live?.some((model) => model.trim() !== '')) {
+    const options = filterDynamicModelsForCli(cli, live);
+    return [...mergeDynamicModelOptions(kept === undefined ? list : [...list, kept], options, lifted)];
+  }
+  const base = kept && !list.includes(kept) ? [kept, ...list] : list;
+  return lifted === undefined ? base : [...mergeDynamicModelOptions(base, [], lifted)];
 }
 
 export function effortChoices(cli: CliId): readonly string[] {
   return effortsFor(cliToAi(cli));
 }
 
-export function withCli(draft: RoleDraft, cli: CliId, plans: PersonalPlansConfig): RoleDraft {
+export function withCli(draft: RoleDraft, cli: CliId, plans: PersonalPlansConfig, dynamicModelsByCli?: RoleModelsByCli): RoleDraft {
   const efforts = effortChoices(cli);
   const effort = efforts.includes(draft.effort) ? draft.effort : efforts.includes('medium') ? 'medium' : (efforts[0] ?? '');
   // TASK-179(DEC-107 · A1): 담당 범위(scope)·팀 그룹(group)은 CLI 변경에서도 보존한다.
   return {
     dept: draft.dept,
     cli,
-    model: modelChoices(cli, plans)[0] ?? '',
+    model: modelChoices(cli, plans, undefined, dynamicModelsByCli)[0] ?? '',
     effort,
     ...(draft.scope === undefined ? {} : { scope: draft.scope }),
     ...(draft.group === undefined ? {} : { group: draft.group }),
   };
 }
 
-export function defaultDraft(plans: PersonalPlansConfig): RoleDraft {
+export function defaultDraft(plans: PersonalPlansConfig, dynamicModelsByCli?: RoleModelsByCli): RoleDraft {
   const cli = cliChoices(plans).find((c) => c.enabled)?.cli ?? 'claude';
-  return withCli({ dept: '', cli, model: '', effort: 'medium' }, cli, plans);
+  return withCli({ dept: '', cli, model: '', effort: 'medium' }, cli, plans, dynamicModelsByCli);
 }
 
 /** 오류 문구를 돌려주고, 문제가 없으면 null. selfIndex는 수정 중인 자리(자기 이름·모델은 허용). */
-export function validateRole(draft: RoleDraft, roles: readonly ProjectRoleSpec[], plans: PersonalPlansConfig, selfIndex: number | null = null): string | null {
+export function validateRole(draft: RoleDraft, roles: readonly ProjectRoleSpec[], plans: PersonalPlansConfig, selfIndex: number | null = null, dynamicModelsByCli?: RoleModelsByCli): string | null {
   const dept = draft.dept.trim();
   if (dept === '') return '부서 이름을 입력해 주세요.';
   if (dept.length > DEPT_MAX_LENGTH) return `부서 이름은 ${DEPT_MAX_LENGTH}자까지 입력할 수 있습니다.`;
   if (roles.some((r, i) => i !== selfIndex && r.dept.trim().toLowerCase() === dept.toLowerCase())) return `'${dept}' 부서가 이미 있습니다.`;
   const choice = cliChoices(plans).find((c) => c.cli === draft.cli);
-  if (!choice?.enabled) return `${choice?.label ?? draft.cli}은(는) 요금제가 비활성화되어 선택할 수 없습니다.`;
+  if (!choice?.enabled) return `요금제가 꺼져 있어 선택할 수 없습니다 (${choice?.label ?? draft.cli}).`;
   const self = selfIndex === null ? undefined : roles[selfIndex];
   const keeps = self !== undefined && self.cli === draft.cli && self.model === draft.model;
-  if (!keeps && !modelChoices(draft.cli, plans).includes(draft.model)) return '요금제에서 쓸 수 있는 모델을 골라 주세요.';
+  // TASK-612: 조직 개편 제안 등에 남은 agy 결합 ID는 모델명이 목록에 있으면 이전처럼 받는다.
+  const listed = draft.cli === 'agy' ? splitModelEffortSuffix(draft.model).model : draft.model;
+  if (!keeps && !modelChoices(draft.cli, plans, undefined, dynamicModelsByCli).includes(listed)) return '요금제에서 쓸 수 있는 모델을 골라 주세요.';
   if (!effortChoices(draft.cli).includes(draft.effort)) return '이 CLI가 지원하는 추론 수준을 골라 주세요.';
   return null;
 }
@@ -106,8 +123,8 @@ const toSpec = (draft: RoleDraft, rank: ProjectRoleSpec['rank']): ProjectRoleSpe
 };
 
 /** 새 부서는 항상 Body이며 맨 뒤에 붙인다(기존 자리의 세션 순번이 밀리지 않는다). */
-export function addRole(roles: readonly ProjectRoleSpec[], draft: RoleDraft, plans: PersonalPlansConfig): RolesResult {
-  const error = validateRole(draft, roles, plans);
+export function addRole(roles: readonly ProjectRoleSpec[], draft: RoleDraft, plans: PersonalPlansConfig, dynamicModelsByCli?: RoleModelsByCli): RolesResult {
+  const error = validateRole(draft, roles, plans, null, dynamicModelsByCli);
   return error === null ? { ok: true, roles: [...roles, toSpec(draft, 'Body')] } : { ok: false, error };
 }
 
@@ -117,11 +134,12 @@ export function updateRole(
   draft: RoleDraft,
   plans: PersonalPlansConfig,
   use: SlotUse | null = IDLE_SLOTS,
+  dynamicModelsByCli?: RoleModelsByCli,
 ): RolesResult {
   const current = roles[index];
   if (!current) return { ok: false, error: '부서를 찾을 수 없습니다.' };
   if (current.rank === 'Head') return { ok: false, error: 'Head 모델은 Head 대화창 입력칸 아래의 Head 모델에서 바꿉니다.' };
-  const error = validateRole(draft, roles, plans, index);
+  const error = validateRole(draft, roles, plans, index, dynamicModelsByCli);
   if (error !== null) return { ok: false, error };
   const next = roles.map((r, i) => (i === index ? toSpec(draft, r.rank) : r));
   const changed = roles.flatMap((role, i) => role.rank !== next[i]?.rank || role.cli !== next[i]?.cli ? [i] : []);
@@ -154,6 +172,7 @@ export function batchUpdateRoles(
   target: BatchRoleTarget,
   plans: PersonalPlansConfig,
   use: SlotUse | null = IDLE_SLOTS,
+  dynamicModelsByCli?: RoleModelsByCli,
 ): RolesResult {
   const unique = [...new Set(indices)].sort((a, b) => a - b);
   if (unique.length === 0) return { ok: false, error: '일괄 변경할 부서를 선택해 주세요.' };
@@ -163,8 +182,8 @@ export function batchUpdateRoles(
     if (role.rank === 'Head') return { ok: false, error: 'Head는 일괄 변경할 수 없습니다.' };
   }
   const choice = cliChoices(plans).find((c) => c.cli === target.cli);
-  if (!choice?.enabled) return { ok: false, error: `${choice?.label ?? target.cli}은(는) 요금제가 비활성화되어 선택할 수 없습니다.` };
-  if (!modelChoices(target.cli, plans).includes(target.model)) return { ok: false, error: '요금제에서 쓸 수 있는 모델을 골라 주세요.' };
+  if (!choice?.enabled) return { ok: false, error: `요금제가 꺼져 있어 선택할 수 없습니다 (${choice?.label ?? target.cli}).` };
+  if (!modelChoices(target.cli, plans, undefined, dynamicModelsByCli).includes(target.model)) return { ok: false, error: '요금제에서 쓸 수 있는 모델을 골라 주세요.' };
   if (!effortChoices(target.cli).includes(target.effort)) return { ok: false, error: '이 CLI가 지원하는 추론 수준을 골라 주세요.' };
 
   const selected = new Set(unique);

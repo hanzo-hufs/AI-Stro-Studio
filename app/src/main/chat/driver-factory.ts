@@ -1,23 +1,38 @@
+import type { ProviderModel } from '../models/provider-probes';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { DEEPSEEK_CLI_ID, GROK_CLI_ID, type AnyCliId, type CliId } from '../../../contracts/cli-adapter';
+import { DEEPSEEK_CLI_ID, GROK_CLI_ID, type AnyCliId, type CliId, type SessionRole } from '../../../contracts/cli-adapter';
 import type { ApiTokenCliId, ApiTokenMode } from '../../../contracts/ipc-channels';
-import type { ProtocolSessionDriver } from '../../../contracts/protocol-engine';
+import type { ProtocolSessionDriver, TurnOrigin, UserInputPart } from '../../../contracts/protocol-engine';
 import type { AiStroCliAdapter } from '../adapters';
-import { parseVersion } from '../adapters/common';
+import { parseVersion, wrapForWindows } from '../adapters/common';
 import type { VersionRunner } from '../adapters/types';
-import { resolveProvider } from '../deepseek';
+import { createDeepSeekTelemetryStore, resolveProvider, startAnthropicOpenAiBridge, type DeepSeekTelemetryEvent } from '../deepseek';
+import { LOCAL_AI_HELPER_NAME } from '../local-ai/body-helper-config';
 import {
   AgyAcpDriver, ClaudeStreamJsonDriver, CodexAppServerDriver, CopilotAcpDriver, DEEPSEEK_CLAUDE_MISSING, DEEPSEEK_KEY_MISSING, GrokAcpDriver, createDeepSeekPrepareLaunch,
-  detectApiKeys, filterDriverEnvForCli, shouldUseApiToken,
+  detectApiKeys, filterDriverEnvForCli, mergeLiveUserApiEnv, shouldUseApiToken,
   type ClaudeStreamJsonDriverDeps, type ProcessTreeKiller,
 } from '../protocol';
+import { headSystemRules } from '../protocol/drivers/head-delegation-guard';
 
 /** TASK-156: Grok Build 실행 파일 이름 후보(Windows). 첫 번째로 찾은 것을 쓴다. */
 export const GROK_EXECUTABLE_NAMES = ['grok.exe', 'grok.cmd'] as const;
+/** 어댑터 기본 이름(`executableName`)이 없을 때 찾아볼 후보(네이티브 `.exe` ↔ npm `.cmd`). */
+const FALLBACK_EXECUTABLE_NAMES: Readonly<Partial<Record<AnyCliId, readonly string[]>>> = {
+  claude: ['claude.exe', 'claude.cmd'],
+  codex: ['codex.cmd', 'codex.exe'],
+  copilot: ['copilot.cmd', 'copilot.exe'],
+};
 /** TASK-156: Grok이 설치되어 있지 않을 때의 안내(드라이버를 만들지 않는다). */
 export const GROK_MISSING = 'Grok Build(grok) 실행 파일을 찾을 수 없습니다. 공식 grok CLI를 설치하고 로그인한 뒤 다시 시도해 주세요.';
 
 interface ProtocolDriverFactoryDeps {
+  readonly onAvailableModels?: (cli: CliId, models: readonly ProviderModel[]) => void;
+  readonly resolvePluginDirs?: (cli: AnyCliId, context?: DriverSessionContext) => readonly string[];
+  readonly localAiHelperMcpServer?: (sessionContext?: DriverSessionContext) => AcpMcpServer | null;
   readonly adapters: ReadonlyMap<CliId, Pick<AiStroCliAdapter, 'executableName' | 'probeVersion'>>;
   readonly resolveExecutable: (name: string) => string | null;
   readonly env: Readonly<Record<string, string | undefined>>;
@@ -30,6 +45,12 @@ interface ProtocolDriverFactoryDeps {
   readonly deepseekProfileDir?: string;
   /** TASK-156: Grok 격리 `GROK_HOME` 위치(앱 데이터 폴더 아래, 보통 `userData/grok-profile`). 없으면 Grok 세션을 만들 수 없다. */
   readonly grokProfileDir?: string;
+  /** TASK-515: Claude API 모드 격리 `CLAUDE_CONFIG_DIR` 위치(기존 `~/.claude/.credentials.json` OAuth 충돌 차단). */
+  readonly claudeApiProfileDir?: string;
+  /** Codex API 모드 격리 `CODEX_HOME`. 없으면 `claudeApiProfileDir`의 형제 폴더 `codex-api-profile`(`~/.codex/auth.json` OAuth 충돌 차단). */
+  readonly codexApiProfileDir?: string;
+  /** TASK-515: 최신 사용자 환경변수 조회기(미주입 시 `mergeLiveUserApiEnv(deps.env, { platform: deps.platform })`). */
+  readonly resolveLiveEnv?: () => Readonly<Record<string, string | undefined>>;
   /** TASK-156: `grok --version` 실행기(없으면 버전을 알 수 없어 G-17로 막힌다). */
   readonly runVersion?: VersionRunner;
   /** TASK-181: CLI별 API 토큰 모드. 없으면 `{ mode: 'off', exhausted: false }`(구독 전용). */
@@ -84,13 +105,23 @@ interface ProtocolDriverFactoryDeps {
 /** TASK-283: Claude Code Mode 실험 플래그. `claude`이고 설정이 켜진 경우에만 `'1'`. */
 export const CLAUDE_CODE_MODE_ENV = 'CLAUDE_CODE_EXPERIMENTAL_CODE_MODE';
 
-function useApiTokenFor(deps: ProtocolDriverFactoryDeps, cli: ApiTokenCliId): boolean {
+function liveEnvFor(deps: ProtocolDriverFactoryDeps): Readonly<Record<string, string | undefined>> {
+  if (deps.resolveLiveEnv !== undefined) return deps.resolveLiveEnv();
+  if (deps.env !== process.env) return deps.env;
+  return mergeLiveUserApiEnv(deps.env, { platform: deps.platform });
+}
+
+function useApiTokenFor(
+  deps: ProtocolDriverFactoryDeps,
+  cli: ApiTokenCliId,
+  liveEnv: Readonly<Record<string, string | undefined>>,
+): boolean {
   const resolved = deps.resolveApiTokenMode?.(cli) ?? { mode: 'off' as const, exhausted: false };
   // Extra Usage(Claude OAuth overage)는 키가 없으면 주입하지 않는다. 기존 OAuth 프로필 그대로 실행한다.
   return shouldUseApiToken({
     mode: resolved.mode,
     exhausted: resolved.exhausted,
-    keyPresent: detectApiKeys(deps.env)[cli],
+    keyPresent: detectApiKeys(liveEnv)[cli],
   });
 }
 
@@ -115,19 +146,61 @@ function driverBaseEnv(
   deps: ProtocolDriverFactoryDeps,
   cli: AnyCliId,
   useApiToken: boolean,
+  liveEnv: Readonly<Record<string, string | undefined>>,
 ): Record<string, string | undefined> {
-  return applyClaudeCodeModeEnv(cli, filterDriverEnvForCli(cli, deps.env, useApiToken), deps.resolveClaudeCodeMode);
+  return applyClaudeCodeModeEnv(cli, filterDriverEnvForCli(cli, liveEnv, useApiToken), deps.resolveClaudeCodeMode);
+}
+
+/** 대소문자만 다른 기존 값을 지우고 `name`을 넣은 사본(Windows 환경 변수는 대소문자를 구분하지 않는다). */
+function withEnvValue(
+  env: Record<string, string | undefined>,
+  name: 'CLAUDE_CONFIG_DIR' | 'CODEX_HOME',
+  value: string,
+): Record<string, string | undefined> {
+  const next: Record<string, string | undefined> = {};
+  for (const [key, current] of Object.entries(env)) {
+    if (key.toUpperCase() === name) continue;
+    next[key] = current;
+  }
+  next[name] = value;
+  return next;
+}
+
+/** 새 격리 프로필의 첫 실행 온보딩 화면은 비대화형 세션을 멈춘다. 파일이 이미 있으면 건드리지 않는다. */
+function seedClaudeOnboarding(profileDir: string): void {
+  try {
+    writeFileSync(path.join(profileDir, '.claude.json'), '{"hasCompletedOnboarding":true}', { flag: 'wx', mode: 0o600 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+  }
+}
+
+function codexApiProfileDirFor(deps: ProtocolDriverFactoryDeps): string | null {
+  const explicit = deps.codexApiProfileDir?.trim();
+  if (explicit) return explicit;
+  const claude = deps.claudeApiProfileDir?.trim();
+  return claude ? path.join(path.dirname(path.resolve(claude)), 'codex-api-profile') : null;
 }
 
 /** TASK-288 · TASK-397: 세션을 열 때 넘기는 부서 MCP·Computer Use 컨텍스트. 생략하면 `resolveRoleMcpContext` 폴백. */
 export interface DriverSessionContext {
+  readonly role?: SessionRole;
+  readonly hasBodyRoles?: boolean;
   readonly projectId?: string;
   readonly roleKey?: string;
   readonly workspaceRoot?: string;
   readonly sessionId?: string;
 }
 
-export type ProtocolDriverFactory = (cli: AnyCliId, sessionContext?: DriverSessionContext) => ProtocolSessionDriver;
+/** 이 턴의 모델 입력 맨 앞에 붙일 안내. 없으면 null. 화면에 보이는 사용자 원문은 바꾸지 않는다. */
+export type TurnPreamble = (parts: readonly UserInputPart[], origin: TurnOrigin) => string | null;
+
+/** 팩토리가 만든 드라이버. 세션이 턴 앞 안내를 등록할 수 있다. */
+export interface PreambleSessionDriver extends ProtocolSessionDriver {
+  setTurnPreamble?(preamble: TurnPreamble): void;
+}
+
+export type ProtocolDriverFactory = (cli: AnyCliId, sessionContext?: DriverSessionContext) => PreambleSessionDriver;
 
 function roleMcpContext(
   deps: ProtocolDriverFactoryDeps,
@@ -141,18 +214,19 @@ function roleMcpContext(
   };
 }
 
-type AcpMcpServer = {
-  readonly name: string;
-  readonly command: string;
-  readonly args: readonly string[];
-  readonly env?: Readonly<Record<string, string>>;
-};
+type AcpMcpServer = CodexMcpSpec & { readonly name: string };
 
 type CodexMcpSpec = {
   readonly command: string;
   readonly args: readonly string[];
   readonly env?: Readonly<Record<string, string>>;
 };
+
+function resolveBodyHelper(deps: ProtocolDriverFactoryDeps, context?: DriverSessionContext): AcpMcpServer | null {
+  if (context?.role !== 'Body') return null;
+  const helper = deps.localAiHelperMcpServer?.(context);
+  return helper?.name === LOCAL_AI_HELPER_NAME ? helper : null;
+}
 
 function acpMergedMcpServers(
   deps: ProtocolDriverFactoryDeps,
@@ -177,6 +251,8 @@ function acpMergedMcpServers(
     const spec = deps.computerUseMcpServer?.(sessionContext);
     if (spec != null) byName.set(spec.name, spec);
   }
+  const helper = resolveBodyHelper(deps, sessionContext);
+  if (helper !== null) byName.set(LOCAL_AI_HELPER_NAME, helper);
   return byName.size === 0 ? undefined : [...byName.values()];
 }
 
@@ -207,7 +283,31 @@ function codexMergedMcpServers(
       };
     }
   }
+  const helper = resolveBodyHelper(deps, sessionContext);
+  if (helper !== null) {
+    const { name, ...spec } = helper;
+    merged[name] = spec;
+  }
   return Object.keys(merged).length === 0 ? undefined : merged;
+}
+
+let claudeHelperConfigDir: string | undefined;
+
+function mergeClaudeHelperConfig(configPath: string | null, helper: AcpMcpServer): string {
+  const config = configPath === null ? {} : JSON.parse(readFileSync(configPath, 'utf8'));
+  const { name, ...spec } = helper;
+  const content = JSON.stringify({ ...config, mcpServers: { ...config.mcpServers, [name]: spec } });
+  if (claudeHelperConfigDir === undefined) {
+    const directory = mkdtempSync(path.join(tmpdir(), 'aistro-local-ai-mcp-'));
+    claudeHelperConfigDir = directory;
+    process.once('exit', () => {
+      try { rmSync(directory, { recursive: true, force: true }); } catch { /* 종료 시 가능한 범위에서 정리한다. */ }
+    });
+  }
+  const digest = createHash('sha256').update(content).digest('hex');
+  const destination = path.join(claudeHelperConfigDir, `${digest}.json`);
+  if (!existsSync(destination)) writeFileSync(destination, content, { flag: 'wx', mode: 0o600 });
+  return destination;
 }
 
 function claudePrepareMcpConfig(
@@ -216,27 +316,25 @@ function claudePrepareMcpConfig(
   sessionContext?: DriverSessionContext,
 ): (() => Promise<string | null>) | undefined {
   if (deps.isEstopActive?.() === true) return undefined;
-  if (deps.prepareRoleMcpConfig !== undefined) {
-    const prepareRole = deps.prepareRoleMcpConfig;
-    const ctx = roleMcpContext(deps, sessionContext);
-    return async () => {
-      if (deps.isEstopActive?.() === true) return null;
-      const filePath = prepareRole({
-        projectId: ctx.projectId,
-        roleKey: ctx.roleKey,
-        workspaceRoot: ctx.workspaceRoot,
-        computerUse,
-      });
-      if (typeof filePath === 'string' && filePath.trim() !== '') return filePath;
-      if (computerUse && deps.prepareClaudeDesktopMcp !== undefined) return deps.prepareClaudeDesktopMcp();
-      return null;
-    };
-  }
-  if (computerUse && deps.prepareClaudeDesktopMcp !== undefined) {
-    const prepareDesktop = deps.prepareClaudeDesktopMcp;
-    return async () => (deps.isEstopActive?.() === true ? null : prepareDesktop());
-  }
-  return undefined;
+  const prepareRole = deps.prepareRoleMcpConfig;
+  const prepareDesktop = computerUse ? deps.prepareClaudeDesktopMcp : undefined;
+  const hasBodyHelper = sessionContext?.role === 'Body' && deps.localAiHelperMcpServer !== undefined;
+  if (prepareRole === undefined && prepareDesktop === undefined && !hasBodyHelper) return undefined;
+  const ctx = prepareRole === undefined ? undefined : roleMcpContext(deps, sessionContext);
+  return async () => {
+    if (deps.isEstopActive?.() === true) return null;
+    const roleConfig = ctx === undefined ? null : prepareRole?.({ ...ctx, computerUse });
+    const baseConfig = roleConfig?.trim() ? roleConfig : (await prepareDesktop?.() ?? null);
+    if (deps.isEstopActive?.() === true) return null;
+    const helper = resolveBodyHelper(deps, sessionContext);
+    if (helper === null) return baseConfig;
+    if (baseConfig !== null && (!path.isAbsolute(baseConfig) || /[\u0000-\u001f\u007f]/.test(baseConfig))) return baseConfig;
+    try {
+      return mergeClaudeHelperConfig(baseConfig, helper);
+    } catch {
+      return baseConfig;
+    }
+  };
 }
 
 function resolveOverrideExecutable(
@@ -247,9 +345,28 @@ function resolveOverrideExecutable(
   return typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : null;
 }
 
+/** 세션이 등록한 안내를 턴 입력 앞에 붙인다. 드라이버 종류와 상관없이 같은 방식으로 적용한다. */
+function withTurnPreamble(driver: PreambleSessionDriver): PreambleSessionDriver {
+  driver.setTurnPreamble = (preamble) => {
+    const send = driver.sendTurn.bind(driver);
+    driver.sendTurn = (parts, origin) => {
+      const text = preamble(parts, origin);
+      return send(text === null ? parts : [{ type: 'text', text }, ...parts], origin);
+    };
+  };
+  return driver;
+}
+
 export function createProtocolDriverFactory(deps: ProtocolDriverFactoryDeps): ProtocolDriverFactory {
+  const create = createDriverOf(deps);
+  return (cli, sessionContext) => withTurnPreamble(create(cli, sessionContext));
+}
+
+function createDriverOf(deps: ProtocolDriverFactoryDeps): ProtocolDriverFactory {
   return (cli, sessionContext) => {
+    const liveEnv = liveEnvFor(deps);
     const overrideCommand = resolveOverrideExecutable(deps, cli);
+    const delegationContext = { sessionRole: sessionContext?.role, hasBodyRoles: sessionContext?.hasBodyRoles };
     // TASK-156(DEC-191·DEC-219): Grok은 어댑터 없이 `GrokAcpDriver`(ACP + failClosed 훅 브리지 + 격리 프로필)로만 구동한다.
     // TASK-181: API 모드면 auth.json이 없는 `grok-api-profile`로 분리하고, 아니면 구독 프로필을 쓴다.
     if (cli === GROK_CLI_ID) {
@@ -259,9 +376,10 @@ export function createProtocolDriverFactory(deps: ProtocolDriverFactoryDeps): Pr
       if (command === null) throw new Error(GROK_MISSING);
       if (deps.grokProfileDir === undefined) throw new Error('Grok 프로필 위치가 정해지지 않았습니다.');
       const runVersion = deps.runVersion;
-      const useApiToken = useApiTokenFor(deps, 'grok');
+      const useApiToken = useApiTokenFor(deps, 'grok', liveEnv);
       const grokMcp = acpMergedMcpServers(deps, 'grok', sessionContext);
       return new GrokAcpDriver({
+        onAvailableModels: deps.onAvailableModels && ((models) => deps.onAvailableModels?.(cli, models)),
         command,
         profileDir: useApiToken ? path.join(path.dirname(path.resolve(deps.grokProfileDir)), 'grok-api-profile') : deps.grokProfileDir,
         probeVersion: async () => {
@@ -269,14 +387,18 @@ export function createProtocolDriverFactory(deps: ProtocolDriverFactoryDeps): Pr
           const result = await runVersion(command, ['--version']);
           return result.exitCode === 0 ? parseVersion(result.output) : null;
         },
-        baseEnv: driverBaseEnv(deps, GROK_CLI_ID, useApiToken), platform: deps.platform, killTree: deps.killTree, comSpec: deps.comSpec,
+        ...delegationContext,
+        baseEnv: driverBaseEnv(deps, GROK_CLI_ID, useApiToken, liveEnv), platform: deps.platform, killTree: deps.killTree, comSpec: deps.comSpec,
         ...(grokMcp === undefined ? {} : { mcpServers: grokMcp }),
       });
     }
     // 딥시크는 claude 실행 파일·어댑터를 그대로 쓴다(공급자만 환경 변수·격리 프로필로 바꾼다). API 토큰 모드는 적용하지 않는다.
     const adapter = deps.adapters.get(cli === DEEPSEEK_CLI_ID ? 'claude' : cli);
     const defaultCommand = adapter === undefined ? null : deps.resolveExecutable(adapter.executableName);
-    const command = overrideCommand ?? defaultCommand;
+    const fallbackCommand = adapter === undefined || defaultCommand !== null || overrideCommand !== null ? null
+      : (FALLBACK_EXECUTABLE_NAMES[cli === DEEPSEEK_CLI_ID ? 'claude' : cli] ?? [])
+        .map((name) => deps.resolveExecutable(name)).find((found): found is string => found !== null) ?? null;
+    const command = overrideCommand ?? defaultCommand ?? fallbackCommand;
     const makeProbeVersion = (targetAdapter: Pick<AiStroCliAdapter, 'probeVersion'>) => {
       if (overrideCommand !== null && deps.runVersion !== undefined) {
         const runVersion = deps.runVersion;
@@ -285,27 +407,49 @@ export function createProtocolDriverFactory(deps: ProtocolDriverFactoryDeps): Pr
           return result.exitCode === 0 ? parseVersion(result.output) : null;
         };
       }
+      // 어댑터의 버전 확인은 기본 이름만 찾는다. 폴백 파일은 직접 확인한다.
+      if (fallbackCommand !== null && deps.runVersion !== undefined) {
+        const runVersion = deps.runVersion;
+        return async () => {
+          const probe = wrapForWindows(fallbackCommand, ['--version'], deps.comSpec ?? deps.env['ComSpec'] ?? 'cmd.exe');
+          const result = await runVersion(probe.command, probe.args);
+          return result.exitCode === 0 ? parseVersion(result.output) : null;
+        };
+      }
       return async () => (await targetAdapter.probeVersion()).version;
     };
     if (cli === DEEPSEEK_CLI_ID) {
       if (adapter === undefined || command === null) throw new Error(DEEPSEEK_CLAUDE_MISSING);
-      if (resolveProvider({ env: deps.env }) === null) throw new Error(DEEPSEEK_KEY_MISSING);
+      if (resolveProvider({ env: liveEnv }) === null) throw new Error(DEEPSEEK_KEY_MISSING);
       if (deps.deepseekProfileDir === undefined) throw new Error('딥시크 프로필 위치가 정해지지 않았습니다.');
       const deepseekPrepareMcpConfig = claudePrepareMcpConfig(deps, false, sessionContext);
+      const diagnosticsDir = path.join(process.env.APPDATA ? path.join(process.env.APPDATA, 'AI-Stro') :
+        path.dirname(deps.deepseekProfileDir), 'deepseek-diagnostics');
+      const store = createDeepSeekTelemetryStore({ dir: diagnosticsDir });
+      const sessionId = randomUUID();
+      const telemetry = (event: DeepSeekTelemetryEvent) => store.record({ ...event, sessionId });
       return new ClaudeStreamJsonDriver({
-        command, probeVersion: makeProbeVersion(adapter), baseEnv: driverBaseEnv(deps, DEEPSEEK_CLI_ID, false), platform: deps.platform, killTree: deps.killTree, comSpec: deps.comSpec,
+        ...delegationContext,
+        command, probeVersion: makeProbeVersion(adapter), baseEnv: driverBaseEnv(deps, DEEPSEEK_CLI_ID, false, liveEnv), platform: deps.platform, killTree: deps.killTree, comSpec: deps.comSpec,
+        pluginDirs: deps.resolvePluginDirs?.(cli, sessionContext),
         // 딥시크 응답에는 Claude 구독 한도 정보가 없으므로 `onRateLimit`(Claude 한도 갱신)을 연결하지 않는다.
-        prepareLaunch: createDeepSeekPrepareLaunch({ env: deps.env, profileDir: deps.deepseekProfileDir }),
+        telemetry,
+        prepareLaunch: createDeepSeekPrepareLaunch({
+          env: liveEnv, profileDir: deps.deepseekProfileDir,
+          sessionRole: sessionContext?.role,
+          startBridge: options => startAnthropicOpenAiBridge({ ...options, onTelemetry: telemetry }),
+        }),
         // TASK-185 · TASK-397: 딥시크는 Computer Use를 항상 끄되(`enabled: false`), 부서 바인딩 외부 MCP 도구함은 `--mcp-config`로 주입한다.
         computerUse: { enabled: false, ...(deepseekPrepareMcpConfig !== undefined ? { prepareMcpConfig: deepseekPrepareMcpConfig } : {}) },
       });
     }
     if (adapter === undefined || command === null) throw new Error(`${cli} 실행 파일을 찾을 수 없습니다.`);
-    const useApiToken = cli === 'claude' || cli === 'codex' ? useApiTokenFor(deps, cli) : false;
+    const useApiToken = cli === 'claude' || cli === 'codex' ? useApiTokenFor(deps, cli, liveEnv) : false;
     const options = {
+      onAvailableModels: deps.onAvailableModels && ((models: readonly ProviderModel[]) => deps.onAvailableModels?.(cli, models)),
       command,
       probeVersion: makeProbeVersion(adapter),
-      baseEnv: driverBaseEnv(deps, cli, useApiToken),
+      baseEnv: driverBaseEnv(deps, cli, useApiToken, liveEnv),
       platform: deps.platform,
       killTree: deps.killTree,
       comSpec: deps.comSpec,
@@ -314,26 +458,52 @@ export function createProtocolDriverFactory(deps: ProtocolDriverFactoryDeps): Pr
       case 'claude': {
         const enabled = deps.resolveComputerUse?.('claude') === true;
         const prepareMcpConfig = claudePrepareMcpConfig(deps, enabled, sessionContext);
+        let claudeBaseEnv = options.baseEnv;
+        const profileDir = deps.claudeApiProfileDir?.trim();
+        if (useApiToken && profileDir !== undefined && profileDir !== '') {
+          mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+          seedClaudeOnboarding(profileDir);
+          claudeBaseEnv = withEnvValue(claudeBaseEnv, 'CLAUDE_CONFIG_DIR', profileDir);
+        }
         return new ClaudeStreamJsonDriver({
-          ...options, ...(useApiToken ? {} : { onRateLimit: deps.onClaudeRateLimit }),
+          ...options, baseEnv: claudeBaseEnv, ...(useApiToken ? {} : { onRateLimit: deps.onClaudeRateLimit }),
+          pluginDirs: deps.resolvePluginDirs?.(cli, sessionContext),
+          ...delegationContext,
+          ...(sessionContext?.role === 'Head' ? {
+            appendSystemPrompt: [
+              ...headSystemRules({ hasBodyRoles: sessionContext.hasBodyRoles === true }),
+              '시각 초안·그림·시안을 사용자에게 보여줄 때는 개별 파일을 <!-- PREVIEW: 상대경로 -->로 최대 3개 제시하라. 필요하면 Body가 제출한 비교 HTML을 표시하라.',
+              '사용자 결정의 배경과 이유를 쉬운 한국어 4~5문장으로 설명하라. 복잡한 사안에 한해 6~7문장까지 허용한다. 1안·2안·n안에 이어 기타(직접 입력)를 두고, 논안 및 기계적 라벨을 쓰지 말라. 같은 메시지에 <!-- USER-CHOICE: {...} --> 선택 카드 1개를 붙여라.',
+              '사용자가 비민감 설정 20종의 변경을 요청하면 코드펜스 밖에 <!-- UI-ACTION: {"showAndroidDockButton":true,"openAndroidDock":true} --> 형식으로 즉시 적용하라.',
+              '허용 키는 theme, defaultStartView, officeTimeMode, officeSeasonMode, officeHideBotNames, officeHideRoomNames, officeAnimation, autoListFormat, showAndroidDockButton, openAndroidDock, language, terminalFontSize, notifications, deepResearchMode, autoDispatch, headFailover, awayMode, quotaPollIntervalSec, quotaTiredMaxPct/quotaOverheatedMaxPct, fallbackPlans/planOverrides, claudeCodeMode이다.',
+              '권한·안전심사·Computer Use·개발자 모드·API 과금 및 고비용 자동 추천·원격/디스코드·드라이브 백업·로컬 AI·기본 프로젝트 폴더는 차단된다.',
+              '프로젝트 진행 중 사용자의 어휘·질문 깊이·피드백에 맞춰 기술 설명 깊이를 유동적으로 조절하라. 초기에는 화면·기능 중심의 쉬운 일상 한국어를 기본으로 하라.',
+            ].join(' '),
+          } : {}),
           computerUse: { enabled, ...(prepareMcpConfig !== undefined ? { prepareMcpConfig } : {}) },
         });
       }
       case 'codex': {
         const codexMcp = codexMergedMcpServers(deps, sessionContext);
+        let codexBaseEnv = options.baseEnv;
+        const codexProfileDir = useApiToken ? codexApiProfileDirFor(deps) : null;
+        if (codexProfileDir !== null) {
+          mkdirSync(codexProfileDir, { recursive: true, mode: 0o700 });
+          codexBaseEnv = withEnvValue(codexBaseEnv, 'CODEX_HOME', codexProfileDir);
+        }
         return new CodexAppServerDriver({
-          ...options,
+          ...options, ...delegationContext, baseEnv: codexBaseEnv,
           computerUse: deps.resolveComputerUse?.('codex') === true,
           ...(codexMcp === undefined ? {} : { mcpServers: codexMcp }),
         });
       }
       case 'agy': {
         const agyMcp = acpMergedMcpServers(deps, 'agy', sessionContext);
-        return new AgyAcpDriver({ ...options, homeDir: deps.homeDir, ...(agyMcp === undefined ? {} : { mcpServers: agyMcp }) });
+        return new AgyAcpDriver({ ...options, ...delegationContext, homeDir: deps.homeDir, ...(agyMcp === undefined ? {} : { mcpServers: agyMcp }) });
       }
       case 'copilot': {
         const copilotMcp = acpMergedMcpServers(deps, 'copilot', sessionContext);
-        return new CopilotAcpDriver({ ...options, ...(copilotMcp === undefined ? {} : { mcpServers: copilotMcp }) });
+        return new CopilotAcpDriver({ ...options, ...delegationContext, ...(copilotMcp === undefined ? {} : { mcpServers: copilotMcp }) });
       }
     }
   };

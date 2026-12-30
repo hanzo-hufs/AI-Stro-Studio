@@ -52,6 +52,8 @@ interface OfficePalette {
   readonly facadeTrim: string;
   readonly fence: string;
   readonly lampGlow: string;
+  readonly corridor: string;
+  readonly corridorTrim: string;
   readonly skyType: TimeOfDay;
 }
 
@@ -86,6 +88,8 @@ function getPalette(tod: TimeOfDay): OfficePalette {
       facadeTrim: 'rgb(203, 213, 225)',
       fence: 'rgb(107, 114, 128)',
       lampGlow: 'rgba(255, 240, 160, 0.14)',
+      corridor: 'rgb(154, 124, 92)',
+      corridorTrim: 'rgb(198, 169, 126)',
       skyType: 'day',
     };
   }
@@ -119,6 +123,8 @@ function getPalette(tod: TimeOfDay): OfficePalette {
       facadeTrim: 'rgb(226, 167, 123)',
       fence: 'rgb(120, 113, 108)',
       lampGlow: 'rgba(254, 215, 102, 0.28)',
+      corridor: 'rgb(89, 57, 48)',
+      corridorTrim: 'rgb(166, 114, 86)',
       skyType: 'sunset',
     };
   }
@@ -151,6 +157,8 @@ function getPalette(tod: TimeOfDay): OfficePalette {
     facadeTrim: 'rgb(100, 116, 139)',
     fence: 'rgb(100, 116, 139)',
     lampGlow: 'rgba(253, 224, 71, 0.34)',
+    corridor: 'rgb(52, 43, 45)',
+    corridorTrim: 'rgb(100, 116, 139)',
     skyType: 'night',
   };
 }
@@ -353,9 +361,80 @@ function paintPlant(px: Px, x: number, y: number): void {
   px(x + 1, y - 2, 6, 3, 'rgb(22, 163, 74)');
 }
 
-/** 테스트·캔버스가 공유하는 C3 / B안 아틀리에 월드 페인터. */
-export function paintOfficeWorld(ctx: CanvasRenderingContext2D, args: PaintOfficeWorldArgs): void {
-  const { scene, timeOfDay, season, tick = 0 } = args;
+function paintPortraitSky(px: Px, scene: OfficeScene, P: OfficePalette, season: ResolvedSeason): void {
+  const { worldW: W, worldH: H, grave } = scene;
+  const parse = (c: string) => c.match(/\d+/g)!.map(Number) as [number, number, number];
+  const top = parse(P.skyTop);
+  const bot = parse(P.skyBot);
+  const mix = (a: number, b: number, t: number) => Math.round(a + (b - a) * t);
+  for (let y = 0; y < H; y += 4) {
+    const t = y / H;
+    px(0, y, W, 4, `rgb(${mix(top[0], bot[0], t)}, ${mix(top[1], bot[1], t)}, ${mix(top[2], bot[2], t)})`);
+  }
+  if (P.skyType === 'night') {
+    px(W - 34, 8, 15, 15, season === 'halloween' ? 'rgb(255, 159, 28)' : 'rgb(255, 244, 194)');
+    if (season !== 'halloween') px(W - 28, 8, 8, 9, P.skyTop);
+    for (let i = 0; i < 26; i += 1) {
+      const sx = (i * 37 + 9) % W;
+      const sy = (i * 17 + 4) % 44;
+      if (i % 3 !== 0) px(sx, sy, 1, 1, 'rgb(253, 230, 138)');
+    }
+    px(grave.x + 28, grave.y + 7, 1, 1, 'rgb(253, 230, 138)');
+    px(grave.x + 68, grave.y + 11, 1, 1, 'rgb(253, 230, 138)');
+    px(grave.x + 98, grave.y + 6, 1, 1, 'rgb(253, 230, 138)');
+  } else {
+    px(
+      W - 36,
+      P.skyType === 'sunset' ? 16 : 8,
+      15,
+      15,
+      season === 'newyear' ? 'rgb(255, 89, 56)' : P.skyType === 'sunset' ? 'rgb(255, 174, 82)' : 'rgb(255, 240, 138)',
+    );
+    const cloud = P.skyType === 'sunset' ? 'rgba(255, 205, 165, 0.52)' : 'rgba(255, 255, 255, 0.76)';
+    px(18, 11, 24, 5, cloud);
+    px(23, 8, 13, 3, cloud);
+    px(W - 92, 16, 20, 4, cloud);
+    px(W - 88, 13, 10, 3, cloud);
+  }
+  if (season !== 'hangul' && season !== 'liberation') {
+    const cityBlds: ReadonlyArray<readonly [number, number, number, number]> = [
+      [grave.x + 12, grave.y + 8, 22, 36],
+      [grave.x + 40, grave.y + 3, 26, 42],
+      [grave.x + 72, grave.y + 10, 24, 34],
+      [grave.x + 100, grave.y + 6, 20, 38],
+    ];
+    for (const [bx, by, bw, bh] of cityBlds) {
+      px(bx, by, bw, bh, P.city);
+      for (let wy = by + 5; wy < by + bh - 8; wy += 8) {
+        for (let wx = bx + 4; wx < bx + bw - 5; wx += 7) {
+          if ((wx + wy) % 3 !== 0) px(wx, wy, 3, 3, P.cityLit);
+        }
+      }
+    }
+  }
+  const ground = (season === 'winter' || season === 'christmas')
+    ? (P.skyType === 'night' ? 'rgb(140, 168, 199)' : 'rgb(228, 242, 255)')
+    : season === 'autumn' ? 'rgb(158, 93, 46)'
+    : season === 'halloween' ? 'rgb(44, 30, 58)'
+    : P.grass;
+  px(0, H - 14, W, 14, ground);
+  px(0, H - 14, W, 2, 'rgba(0, 0, 0, 0.18)');
+}
+
+function paintWinStrip(px: Px, x: number, y: number, w: number, wh: number, step: number, P: OfficePalette): void {
+  px(x, y, w, wh, P.wallTop);
+  px(x, y + wh, w, 1, 'rgba(0, 0, 0, 0.15)');
+  const winSky = P.skyType === 'day' ? 'rgb(154, 213, 255)' : P.skyType === 'sunset' ? 'rgb(238, 145, 89)' : 'rgb(28, 43, 72)';
+  for (let wx = x + 10; wx + 22 < x + w - 8; wx += step) {
+    px(wx - 1, y + 3, 24, wh - 5, P.winFrame);
+    px(wx, y + 4, 22, wh - 7, winSky);
+    px(wx + 2, y + 5, 4, Math.max(1, wh - 9), 'rgba(255, 255, 255, 0.22)');
+  }
+}
+
+/** 정적 오피스 월드 레이어(하늘·건물·방·창문·책상·보건실·묘지·계절 정적 소품)만 그린다. */
+export function paintOfficeStaticWorld(ctx: CanvasRenderingContext2D, args: Omit<PaintOfficeWorldArgs, 'tick'>): void {
+  const { scene, timeOfDay, season } = args;
   const { worldW, worldH } = scene;
   ctx.imageSmoothingEnabled = false;
   const P = getPalette(timeOfDay);
@@ -363,6 +442,58 @@ export function paintOfficeWorld(ctx: CanvasRenderingContext2D, args: PaintOffic
     ctx.fillStyle = c;
     ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
   };
+
+  if (scene.layoutKind === 'portrait') {
+    paintPortraitSky(px, scene, P, season);
+    // L형 사옥 외벽: 상·중 타워(building) + 하좌 보건실 윙(10, 318, 124, 92)
+    const bt = scene.building;
+    const bc: Rect = { x: 10, y: 318, w: 124, h: 92 };
+    px(bt.x - 3, bt.y - 2, bt.w + 6, bt.h + 4, P.facadeDark);
+    px(bc.x - 3, bc.y - 2, bc.w + 6, bc.h + 4, P.facadeDark);
+    px(bt.x - 2, bt.y - 1, bt.w + 4, bt.h + 2, P.facade);
+    px(bc.x - 2, bc.y - 1, bc.w + 4, bc.h + 2, P.facade);
+    px(bt.x - 2, bt.y - 3, bt.w + 4, 3, P.facadeTrim);
+    px(bc.x + bc.w + 2, bt.y + bt.h, bt.x + bt.w - (bc.x + bc.w) + 1, 2, P.facadeTrim);
+
+    // 1) 상단 풀와이드 지휘 브리지 + 우측 벽면 통합 컨펌보드
+    paintRoom(px, scene.warRoom, P.rugTrim, P.rugA);
+    paintWinStrip(px, scene.warRoom.x + 2, scene.warRoom.y + 2, 162, 14, 36, P);
+    px(scene.warRoom.x + 8, scene.warRoom.y + 24, 14, 24, P.deskFront);
+    px(scene.warRoom.x + 9, scene.warRoom.y + 25, 12, 18, P.deskTop);
+    paintPlant(px, scene.warRoom.x + 10, scene.warRoom.y + scene.warRoom.h - 16);
+    px(scene.confirmBoard.x - 3, scene.warRoom.y + 2, scene.confirmBoard.w + 5, scene.warRoom.h - 4, P.boardBorder);
+    px(scene.confirmBoard.x - 1, scene.warRoom.y + 4, scene.confirmBoard.w + 1, scene.warRoom.h - 8, P.boardFloor);
+    paintConfirmChalkboard(px, scene.confirmBoard);
+
+    // 2) 중앙 실무 부서 사무실(중앙 복도 + 좌/우 원목 플랭크 스튜디오)
+    paintRoom(px, scene.office, P.floorLine, P.floorA);
+    paintWinStrip(px, scene.office.x + 2, scene.office.y + 2, scene.office.w - 4, 14, 38, P);
+    paintFloorPlanks(px, scene.office, scene.office.y + 17, P);
+    const corridor: Rect = { x: 120, y: 138, w: 32, h: 178 };
+    px(scene.office.x + 8, scene.office.y + 24, 98, scene.office.h - 32, 'rgba(240, 184, 91, 0.09)');
+    px(corridor.x + corridor.w + 6, scene.office.y + 24, 98, scene.office.h - 32, 'rgba(240, 184, 91, 0.09)');
+    px(corridor.x, corridor.y, corridor.w, corridor.h, P.corridor);
+    px(corridor.x, corridor.y, 1, corridor.h, P.corridorTrim);
+    px(corridor.x + corridor.w - 1, corridor.y, 1, corridor.h, P.corridorTrim);
+    for (let cy = corridor.y + 12; cy < corridor.y + corridor.h - 18; cy += 14) {
+      px(corridor.x + 15, cy, 2, 6, 'rgba(255, 255, 255, 0.14)');
+    }
+    const officeDesksCount = scene.desks.filter((d) => d.y >= scene.office.y && d.y < scene.office.y + scene.office.h).length;
+    if (officeDesksCount <= 8) {
+      px(corridor.x + 10, corridor.y + 4, 12, 16, 'rgb(71, 85, 105)');
+      px(corridor.x + 12, corridor.y + 6, 8, 4, 'rgb(148, 163, 184)');
+      px(corridor.x + 13, corridor.y + 12, 6, 5, 'rgb(30, 41, 59)');
+      paintPlant(px, corridor.x + 12, corridor.y + corridor.h - 16);
+    }
+
+    // 3) 하좌 보건실 + 하우 야외 묘지 + 책상·모니터
+    paintRoom(px, scene.clinic, 'rgb(71, 145, 135)', P.clinicFloor);
+    paintClinicAndGrave(px, scene, P, season, timeOfDay);
+    paintDesks(px, scene, P);
+
+    drawSeason(px, season, scene, timeOfDay);
+    return;
+  }
 
   paintSky(px, P, season, worldW, worldH);
 
@@ -430,13 +561,77 @@ export function paintOfficeWorld(ctx: CanvasRenderingContext2D, args: PaintOffic
   }
 
   drawSeason(px, season, scene, timeOfDay);
-  drawSeasonParticles(px, season, tick, worldW, worldH);
+}
+
+/** 틱에 따라 변하는 계절 파티클 레이어만 덧그린다. */
+export function paintOfficeParticles(ctx: CanvasRenderingContext2D, args: PaintOfficeWorldArgs): void {
+  const { scene, season, tick = 0 } = args;
+  ctx.imageSmoothingEnabled = false;
+  const px: Px = (x, y, w, h, c) => {
+    ctx.fillStyle = c;
+    ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
+  };
+  drawSeasonParticles(px, season, tick, scene.worldW, scene.worldH);
+}
+
+/** 테스트·캔버스가 공유하는 C3 / 아틀리에 / 세로 B안 월드 페인터. */
+export function paintOfficeWorld(ctx: CanvasRenderingContext2D, args: PaintOfficeWorldArgs): void {
+  paintOfficeStaticWorld(ctx, args);
+  paintOfficeParticles(ctx, args);
+}
+
+function serializeRect(r: Rect): string {
+  return `${r.x},${r.y},${r.w},${r.h}`;
+}
+
+export function buildOfficeStaticCacheKey(
+  scene: OfficeScene,
+  timeOfDay: TimeOfDay,
+  theme: string,
+  season: ResolvedSeason,
+): string {
+  const bays = scene.clinicBays
+    .map((b) => `${serializeRect(b.bay)}:${b.curtain ? serializeRect(b.curtain) : ''}:${serializeRect(b.bed)}:${b.bot.size}:${b.bot.scale}`)
+    .join('|');
+  const desks = scene.desks
+    .map((d) => `${d.x},${d.y},${d.w},${d.h},${d.working ? 1 : 0},${d.active ? 1 : 0}`)
+    .join('|');
+  return [
+    timeOfDay,
+    theme,
+    season,
+    scene.layoutKind,
+    scene.worldW,
+    scene.worldH,
+    serializeRect(scene.viewport),
+    serializeRect(scene.building),
+    serializeRect(scene.warRoom),
+    serializeRect(scene.confirmBoard),
+    serializeRect(scene.clinic),
+    serializeRect(scene.office),
+    serializeRect(scene.office2F),
+    serializeRect(scene.office1F),
+    serializeRect(scene.grave),
+    bays,
+    desks,
+  ].join(';');
+}
+
+function createOffscreenCanvas(w: number, h: number): HTMLCanvasElement | null {
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function') return null;
+  const off = document.createElement('canvas');
+  if (!off || typeof off.getContext !== 'function') return null;
+  off.width = w;
+  off.height = h;
+  return off;
 }
 
 export function OfficeCanvas({ scene, timeOfDay, theme, season, animated = false }: Props) {
   const ref = useRef<HTMLCanvasElement | null>(null);
+  const offscreenRef = useRef<{ key: string; canvas: HTMLCanvasElement } | null>(null);
   const [tick, setTick] = useState(0);
   const { viewport } = scene;
+  const staticKey = buildOfficeStaticCacheKey(scene, timeOfDay, theme, season);
 
   useEffect(() => {
     if (!animated) {
@@ -447,17 +642,53 @@ export function OfficeCanvas({ scene, timeOfDay, theme, season, animated = false
     return () => window.clearInterval(id);
   }, [animated]);
 
+  // 정적 월드(배경·건물·책상·보건실·묘지)는 viewport·theme·season·zones·desks가 바뀔 때만 오프스크린에 1회 캐시한다.
+  useEffect(() => {
+    if (offscreenRef.current?.key === staticKey) return;
+    const off = offscreenRef.current?.canvas ?? createOffscreenCanvas(viewport.w, viewport.h);
+    if (!off) {
+      offscreenRef.current = null;
+      return;
+    }
+    if (off.width !== viewport.w) off.width = viewport.w;
+    if (off.height !== viewport.h) off.height = viewport.h;
+    const offCtx = off.getContext('2d');
+    if (!offCtx) {
+      offscreenRef.current = null;
+      return;
+    }
+    offCtx.clearRect(0, 0, viewport.w, viewport.h);
+    offCtx.save();
+    offCtx.translate(-viewport.x, -viewport.y);
+    paintOfficeStaticWorld(offCtx, { scene, timeOfDay, season });
+    offCtx.restore();
+    offscreenRef.current = { key: staticKey, canvas: off };
+  }, [staticKey, scene, timeOfDay, season, viewport.x, viewport.y, viewport.w, viewport.h]);
+
+  // 500ms 파티클 틱에서는 canvas.width/height 재할당 없이 clearRect + drawImage(offscreen) + 파티클만 실행한다.
   useEffect(() => {
     const canvas = ref.current;
     const ctx = canvas?.getContext('2d');
     if (!canvas || !ctx) return;
-    canvas.width = viewport.w;
-    canvas.height = viewport.h;
+    if (canvas.width !== viewport.w) canvas.width = viewport.w;
+    if (canvas.height !== viewport.h) canvas.height = viewport.h;
+    ctx.clearRect(0, 0, viewport.w, viewport.h);
+    const cached = offscreenRef.current;
+    if (cached && cached.key === staticKey && typeof ctx.drawImage === 'function') {
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(cached.canvas, 0, 0);
+      ctx.save();
+      ctx.translate(-viewport.x, -viewport.y);
+      paintOfficeParticles(ctx, { scene, timeOfDay, season, tick: animated ? tick : 0 });
+      ctx.restore();
+      return;
+    }
+    // 오프스크린 미지원 환경 폴백 보존
     ctx.save();
     ctx.translate(-viewport.x, -viewport.y);
     paintOfficeWorld(ctx, { scene, timeOfDay, season, tick: animated ? tick : 0 });
     ctx.restore();
-  }, [scene, timeOfDay, theme, season, viewport, tick, animated]);
+  }, [staticKey, scene, timeOfDay, season, viewport.x, viewport.y, viewport.w, viewport.h, tick, animated]);
 
   return <canvas ref={ref} className="office-canvas" width={viewport.w} height={viewport.h} aria-hidden />;
 }

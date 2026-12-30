@@ -67,7 +67,7 @@ describe('REQ-2 알림 로직', () => {
     h.guard.onTurnCompleted(HEAD, done('t1'));
     await flush();
     expect(h.sent).toEqual([{ sessionId: SESSION, text: CHOICE_REMINDER_TEXT }]);
-    expect(CHOICE_REMINDER_TEXT).toBe('직전 질문에 선택 카드 마커가 없습니다. 같은 질문을 HEAD_PLAYBOOK P5 형식의 USER-CHOICE 마커 한 개(질문 번호 Q-n을 제목과 value에 포함)와 함께 다시 올려 주세요. 내용은 바꾸지 말고 한 문장 사과도 생략합니다.');
+    expect(CHOICE_REMINDER_TEXT).toBe('직전 질문에 선택 카드가 없습니다. 같은 질문을 사용자가 버튼으로 고를 수 있는 선택 카드 한 개(질문 번호를 제목과 선택값에 포함)와 함께 다시 올려 주세요. 내용은 바꾸지 말고 한 문장 사과도 생략합니다.');
     expect(h.audits).toHaveLength(1);
     expect(h.audits[0]).toMatchObject({ kind: 'chat', action: 'choice-marker-missing', reminded: true, reason: 'sent' });
   });

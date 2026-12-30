@@ -114,7 +114,7 @@ export interface GrokProfile {
   readonly profileDir: string;
   readonly settingsPath: string;
   readonly hookScriptPath: string;
-  /** 훅 설정에 들어간 실행 명령(예: `node "C:\...\aistro-pretooluse-hook.cjs"`). 토큰·주소는 들어 있지 않다. */
+  /** 훅 설정에 들어간 실행 명령(예: `"node" "C:\...\aistro-pretooluse-hook.cjs"`). 토큰·주소는 들어 있지 않다. */
   readonly hookCommand: string;
 }
 
@@ -190,7 +190,9 @@ export async function ensureGrokProfile(profileDir: string, options: GrokProfile
 
   const hookScriptPath = path.join(directory, GROK_HOOK_SCRIPT_NAME);
   if (hookScriptPath.includes('"')) throw new Error('격리 프로필 경로에 따옴표를 쓸 수 없습니다.');
-  const hookCommand = `${nodeCommand} "${hookScriptPath}"`;
+  // Node 경로는 공백이 있을 때만 따옴표로 감싼다. `cmd /c`는 맨 앞 따옴표를 벗겨 명령을 깨뜨릴 수 있다.
+  const quotedNode = /\s/.test(nodeCommand) ? `"${nodeCommand}"` : nodeCommand;
+  const hookCommand = `${quotedNode} "${hookScriptPath}"`;
   const settingsPath = path.join(directory, GROK_SETTINGS_NAME);
   const settings = {
     hooks: {

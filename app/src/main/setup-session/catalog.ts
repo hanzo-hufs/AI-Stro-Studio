@@ -45,7 +45,7 @@ export interface SetupPlanModels {
   readonly models: readonly string[];
 }
 
-const CLAUDE_TOP = ['Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5'] as const;
+const CLAUDE_TOP = ['Opus 5.6', 'Sonnet 5.6', 'Haiku 5.5'] as const;
 const CODEX_STD = ['GPT-6.2 Sol', 'GPT-6.2 Astra', 'GPT-6.2 Mini'] as const;
 const GEMINI_ULTRA = ['gemini-4-neon', 'gemini-4-carbon', 'gemini-helium', 'gemini-4-hydrogen'] as const;
 const COPILOT_PRO = ['auto', 'gpt-5-mini', 'gpt-5.1', 'claude-sonnet-4.6'] as const;
@@ -56,7 +56,7 @@ export const SETUP_PLAN_MODELS: Record<SetupAiKey, readonly SetupPlanModels[]> =
   claude: [
     { id: 'ultra', weight: 220, models: CLAUDE_TOP },
     { id: 'max', weight: 95, models: CLAUDE_TOP },
-    { id: 'pro', weight: 22, models: ['Sonnet 5.5', 'Opus 5.5', 'Haiku 5.5'] },
+    { id: 'pro', weight: 22, models: ['Sonnet 5.6', 'Opus 5.6', 'Haiku 5.5'] },
   ],
   codex: [
     { id: 'pro_500', weight: 320, models: ['GPT-6.2 Sol', 'GPT-6.2 Astra (Ultrafast)', 'GPT-6.2 Mini'] },
@@ -114,8 +114,17 @@ export function planEntryOf(ai: SetupAiKey, plans: PersonalPlansConfig): SetupPl
   return SETUP_PLAN_MODELS[ai].find((entry) => entry.id === id) ?? null;
 }
 
-export function modelsForPlan(ai: SetupAiKey, plans: PersonalPlansConfig): readonly string[] {
-  return planEntryOf(ai, plans)?.models ?? [];
+export type SetupModelsByCli = Readonly<Partial<Record<CliId, readonly string[]>>>;
+
+export function modelsForPlan(
+  ai: SetupAiKey,
+  plans: PersonalPlansConfig,
+  dynamicModels?: SetupModelsByCli,
+): readonly string[] {
+  const entry = planEntryOf(ai, plans);
+  if (entry === null) return [];
+  const live = dynamicModels?.[AI_TO_CLI[ai]]?.map((model) => model.trim()).filter(Boolean);
+  return live?.length ? [...new Set(live)] : entry.models;
 }
 
 export function defaultEffortFor(ai: SetupAiKey, plans: PersonalPlansConfig, wantHigh: boolean): string {
@@ -126,24 +135,37 @@ export function defaultEffortFor(ai: SetupAiKey, plans: PersonalPlansConfig, wan
 
 /** 사용 가능 모델의 상대 성능. 제한·무료 표기는 감점. */
 export function setupModelScore(model: string): number {
-  const text = model.toLowerCase();
+  const text = model.toLowerCase().replace(/^gemini-4-helium\b/, 'gemini-helium');
   const limited = /제한|무료/.test(text);
+  const version = /\b(?:opus|fable|sonnet|haiku|gpt|gemini|grok|deepseek)[ -]v?(\d+)(?:[.-](\d{1,2})(?!\d))?/.exec(text);
+  const major = Number(version?.[1] ?? 0);
+  const minor = Number(version?.[2] ?? 0);
+  // 버전 보너스는 패밀리 간 기본 점수 차이보다 작게 유지한다.
+  const release = major + minor / (minor + 1);
   let score = 50;
-  if (text.includes('opus 5.5') || text.includes('claude-opus-4.6')) score = 100;
-  else if (text.includes('gpt-6.2 sol')) score = 96;
-  else if (text.includes('gpt-6.2 astra')) score = 92;
-  else if (text.includes('gemini-4-neon')) score = 94;
-  else if (text.includes('sonnet')) score = 88;
-  else if (text.includes('grok-4.6')) score = 84;
-  else if (text.includes('gemini-4-carbon')) score = 82;
-  else if (text.includes('gemini-helium') || text.includes('gemini-4-helium')) score = 79;
-  else if (text.includes('gemini-4-hydrogen')) score = 76;
-  else if (text.includes('gpt-6.2 mini')) score = 70;
-  else if (text.includes('deepseek-v4-pro')) score = 68;
-  else if (text.includes('gpt-5.1')) score = 66;
+  if (/\b(?:opus|fable)\b/.test(text)) score = 100;
+  else if (/\bgpt\b/.test(text) && major >= 6) {
+    score = /\bmini\b/.test(text) ? 70 : /\bastra\b/.test(text) ? 92 : 96;
+  } else if (/\bgpt[ -]5\b/.test(text)) score = /\bmini\b/.test(text) ? 55 : 66;
+  else if (/\bgemini\b/.test(text)) {
+    if (/\bneon\b/.test(text)) score = 94;
+    else if (/\bcarbon\b/.test(text)) score = 82;
+    else if (/\bhelium\b/.test(text)) score = 79;
+    else if (/\bhydrogen\b/.test(text)) score = 76;
+    else if (/\bpro\b/.test(text)) score = 82;
+    else if (/\bflash\b/.test(text)) score = 76;
+  } else if (/\bsonnet\b/.test(text)) score = 88;
+  else if (/\bgrok\b/.test(text)) score = 84;
+  else if (/\bdeepseek-v\d+(?:\.\d+)?-pro\b/.test(text)) score = 68;
   else if (text.includes('deepseek-flash')) score = 62;
-  else if (text.includes('gpt-5-mini') || text === 'auto') score = 55;
-  else if (text.includes('haiku') || text.includes('luna')) score = 48;
+  else if (text === 'auto') score = 55;
+  else if (/\b(?:haiku|luna)\b/.test(text)) score = 48;
+  const bonus = release / (release + 1);
+  if (/\b(?:opus|fable)\b/.test(text)) {
+    score += (Number(/\bfable\b/.test(text)) + bonus) / 2;
+  } else {
+    score += bonus;
+  }
   return limited ? Math.max(20, score - 30) : score;
 }
 

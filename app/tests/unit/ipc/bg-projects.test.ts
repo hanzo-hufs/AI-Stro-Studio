@@ -18,6 +18,10 @@ import { ChatEventBus } from '../../../src/main/protocol';
 import type { CliQuotaSnapshot } from '../../../src/main/protocol/quota-probe';
 
 vi.mock('../../../src/main/pty/registry-path', () => ({ readRegistryPathDirs: async () => [] }));
+vi.mock('../../../src/main/restart/version-brief', async importOriginal => ({
+  ...await importOriginal<typeof import('../../../src/main/restart/version-brief')>(),
+  checkAppVersionUpgrade: ({ currentVersion }: { currentVersion: string }) => ({ previousVersion: currentVersion, upgraded: false }),
+}));
 vi.mock('../../../src/main/chat', async importOriginal => ({
   ...await importOriginal<typeof import('../../../src/main/chat')>(), createProtocolDriverFactory: vi.fn(),
 }));
@@ -144,12 +148,14 @@ it('프로젝트 전환 후 백그라운드 세션과 허브를 유지하고 삭
       } })).toMatchObject({ ok: true });
       const open = async (project: ProjectSummary, cli: CliId) => {
         expect(await invoke['project:open']({ dirPath: project.dirPath })).toMatchObject({ ok: true, project: { id: project.id } });
+        await vi.advanceTimersByTimeAsync(INITIAL_SCAN_MS);
         const chat = await invoke['chat:open']({ projectId: project.id, roleKey: 'role-0', cli, role: 'Head',
           selection: null, resumeMode: 'auto', start: true });
         expect(chat).toMatchObject({ sessionId: expect.any(String), state: 'IDLE_PROMPT', error: null });
         expect(await invoke['chat:send']({ sessionId: chat.sessionId!, parts: [{ type: 'text', text: '작업 시작' }] }))
           .toMatchObject({ accepted: true });
       };
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       await open(projectA, 'copilot');
       previewHost.close.mockClear();
       const target = { type: 'file', path: 'plan.html' } as const;
@@ -214,6 +220,7 @@ it('프로젝트 전환 후 백그라운드 세션과 허브를 유지하고 삭
       expect(await invoke['project:bg-status']({})).toEqual({ projects: [statusB] });
       await waitForBackground(() => expect(push).toHaveBeenCalledWith('project:bg-status-changed', { projects: [statusB] }));
     } finally {
+      vi.useRealTimers();
       await services.dispose();
     }
 

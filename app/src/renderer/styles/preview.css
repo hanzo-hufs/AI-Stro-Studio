@@ -8,3 +8,5 @@
 .preview-native-overlay strong { color: var(--text-primary); }
 .preview-native-loading { position: absolute; left: 0; right: 0; bottom: 0; padding: 4px 10px; font-size: var(--fs-xs); color: var(--text-muted); border-top: 1px solid var(--line-hair); background: var(--bg-sidebar); }
 .preview-bar .preview-kind { flex-shrink: 0; }
+.library-list .library-filter { flex-wrap: wrap; }
+.library-list .library-filter .select { flex: 1 1 120px; }

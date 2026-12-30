@@ -56,7 +56,7 @@ export async function readPreviewStaticAsset(
   }
   if (relative.length > MAX_PATH_CHARS || /[\\:%]/.test(relative) || CONTROL_CHARS.test(relative)) return fail('not-allowed');
   const parts = relative.split('/');
-  if (parts.some((part) => !part || /[. ]$/.test(part) || SECRET_NAME.test(part))) return fail('not-allowed');
+  if (parts.some((part) => !part || part === '..' || /[. ]$/.test(part) || SECRET_NAME.test(part))) return fail('not-allowed');
   const mime = STATIC_MIME.get(path.extname(relative).toLowerCase());
   if (mime === undefined) return fail('not-found');
   const root = path.dirname(entryPath);

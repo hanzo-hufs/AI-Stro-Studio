@@ -252,7 +252,7 @@ describe('REQ-2 · REQ-3: NativeChatView · Composer · SessionStage SSR 렌더�
     expect(withCommentHtml).toContain('AI 답변');
     expect(withCommentHtml).toContain('내 메시지');
     expect(withCommentHtml).toContain('AI 응답 발췌');
-    expect(withCommentHtml).toContain('placeholder="이 부분에 대한 코멘트 (선택)"');
+    expect(withCommentHtml).toContain('placeholder="이 부분에 덧붙일 코멘트 (선택)"');
     expect(withCommentHtml).toContain('>이 부분 검토 요청</textarea>');
     expect(withCommentHtml.indexOf('composer-quotes')).toBeLessThan(withCommentHtml.indexOf('<textarea'));
     expect(withCommentHtml).toMatch(/class="btn btn-accent" type="button">전송<\/button>/);

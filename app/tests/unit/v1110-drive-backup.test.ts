@@ -32,11 +32,22 @@ vi.mock('electron', async importOriginal => {
 it('설정 화면이 백업 패널을 마운트하고 테마 규칙을 지킨다', () => {
   const view = readFileSync(new URL('../../src/renderer/components/views/SettingsView.tsx', import.meta.url), 'utf8');
   const panel = readFileSync(new URL('../../src/renderer/components/settings/DriveBackupPanel.tsx', import.meta.url), 'utf8');
-  expect(view).toMatch(/tab === 'project-backup' && \(\s*<DriveBackupPanel[^>]*activeProjectId=\{projectId\}/);
+  expect(view).not.toContain("tab === 'project-backup'");
+  expect(view).toMatch(/<DriveBackupPanel\s+embedded[^>]*activeProjectId=\{projectId\}/);
+  // 마스터 토글은 저장된 모드·폴더·최소 크기를 보존한 채 enabled만 바꿔 즉시 저장한다.
+  expect(view).toMatch(/driveBackup: \{ \.\.\.\(settings\.driveBackup \?\? DRIVE_BACKUP_DEFAULTS\), enabled \}/);
   expect(panel).not.toMatch(/\bstyle\s*=|#[0-9a-f]{3,8}\b/i);
   const markup = renderToStaticMarkup(createElement(DriveBackupPanel, { activeProjectId: 'project', save: async () => null }));
   expect(markup).toContain('대용량 파일 스캔');
   expect(markup).toContain('폴더 찾아보기');
+  expect(markup).toContain('백업 활성화');
+  expect(markup).toContain('class="card"');
+  const embedded = renderToStaticMarkup(createElement(DriveBackupPanel, { embedded: true, activeProjectId: 'project', save: async () => null }));
+  expect(embedded).toContain('대용량 파일 스캔');
+  expect(embedded).toContain('백업 설정 저장');
+  expect(embedded).not.toContain('백업 활성화');
+  expect(embedded).not.toContain('class="card"');
+  expect(embedded).not.toContain('<h3>');
 });
 
 it('메인 IPC에서 설정 저장, 스캔, 선택 백업, 이력, 복원, 암호화 토큰 저장 및 삭제를 처리한다', async () => {

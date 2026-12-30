@@ -457,7 +457,7 @@ export function resetDevModeDefaults(): DeveloperModeSettings {
 }
 
 /**
- * 사용자 1클릭 승인 요청으로 개발자 모드 예외 규칙 1건을 추가한다.
+ * 사용자 승인 요청으로 개발자 모드 예외 규칙 1건을 추가한다.
  */
 export function applyDevModeException(
   currentSettings: GlobalAppSettings,
@@ -707,7 +707,7 @@ export function buildDevModeDiagnosePrompt(ctx: DevModeDiagnosePromptContext): s
   }
   lines.push(
     '- 안전 규칙: Electron 샌드박스·CSP·비밀키·치명 명령·계약은 우회할 수 없습니다.',
-    '- 안전한 프로젝트별 예외가 필요하면 아래 형식으로만 제안하세요(사용자 1클릭 승인 후 적용됩니다):',
+    '- 안전한 프로젝트별 예외가 필요하면 아래 형식으로만 제안하세요(사용자 승인 후 바로 적용됩니다):',
     '<!-- DEV-EXCEPTION-PROPOSAL: {"projectId":"<id>","kind":"command-prefix","pattern":"<안전한 접두>","reason":"<사유>"} -->',
   );
   return lines.join('\n');

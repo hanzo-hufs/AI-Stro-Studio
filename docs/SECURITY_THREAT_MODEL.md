@@ -17,10 +17,10 @@
 +---+---------------+---------------+---------------+---------------+---+
     | IPC (preload) | spawn(no shell)| stdio / JSON  | HTTPS / WS    | HTTPS
     v               v               v               v               v
-[ Renderer UI ] [ Official CLIs ] [ MCP Servers ] [ Discord Bot ] [ Drive / GitHub ]
-(Sandboxed,     (Claude/Codex/    (Pinned npx &   (Remote notify  (Backup OAuth &
- No Node,        Gemini/Copilot/   Local Verify,   & approval,     Release SHA-256
- Strict CSP)     DeepSeek/Grok)    Env Stripped)   TOTP guarded)   Updater)
+[ Renderer UI ] [ Official CLIs ] [ MCP Servers ] [ Mobile/Tablet ] [ Drive / GitHub ]
+(Sandboxed,     (Claude/Codex/    (Pinned npx &   (Remote control (Backup OAuth &
+ No Node,        Gemini/Copilot/   Local Verify,   & 6-category    Release SHA-256
+ Strict CSP)     DeepSeek/Grok)    Env Stripped)   push, TOTP)     Updater)
 ```
 
 ---
@@ -34,7 +34,7 @@
 | **R — Repudiation (부인)** | 위험 승인·도구 실행·원격 조작 이력 누락 또는 본문 유출 | `ipc/audit-log.ts` 본문 0바이트 화이트리스트 감사 로그, E-STOP 및 승인 결정 기록 |
 | **I — Information Disclosure (정보 유출)** | 자식 CLI/MCP로 내부 토큰·타 AI API 키 상속, 로그/오류에 비밀 평문 노출, 로컬 디스크 토큰 탈취 | `protocol/core/api-token-env.ts` 교차 CLI 키 제거, `mcp-toolbox/policy.ts` `sanitizeMcpChildEnv` 민감 환경변수 제거, `shutdown/mask.ts` `redactSecrets` 마스킹, Windows DPAPI `safeStorage` 암호화 |
 | **D — Denial of Service (서비스 거부)** | 렌더러 크래시 무한 재로드, 대용량 파일/RPC 프레임 폭주, MCP 핸드셰이크 행(hang) | `index.ts` 30초 내 최대 2회 자동 재로드 제한, `mcp-toolbox/types.ts` 파일·RPC 상한(`MAX_RPC_FRAME_BYTES`), `connection-test.ts` 타임아웃 및 자식 프로세스 트리 정리 |
-| **E — Elevation of Privilege (권한 상승)** | 간접 프롬프트 인젝션으로 자동 쓰기·명령 실행 승격, 렌더러 웹 권한(카메라/마이크) 획득, 셸 명령 주입 | `discord/web-taint.ts` + `failover/web-lookup-guard.ts` 오염 턴 승인 승격, `mcp-toolbox/policy.ts` 외부 MCP 쓰기 fail-closed 승인, `index.ts` `setPermissionRequestHandler`/`setPermissionCheckHandler` 전면 거부, `code-block-runner.ts` `shell: false` |
+| **E — Elevation of Privilege (권한 상승)** | 간접 프롬프트 인젝션으로 자동 쓰기·명령 실행 승격, 렌더러 웹 권한(카메라/마이크) 획득, 셸 명령 주입 | `failover/approval-triage.ts` + `chat/chat-service.ts` 오염 턴 승인 승격(`web-content-tainted`), `failover/web-lookup-guard.ts`, `mcp-toolbox/policy.ts` 외부 MCP 쓰기 fail-closed 승인, `index.ts` `setPermissionRequestHandler`/`setPermissionCheckHandler` 전면 거부, `code-block-runner.ts` `shell: false` |
 
 ---
 

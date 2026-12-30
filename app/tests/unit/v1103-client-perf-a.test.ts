@@ -52,7 +52,7 @@ describe('TASK-441 회귀', () => {
       onSendFeedback: () => true,
       onStageFeedbackImage: async () => ({ ok: true, path: null, error: null }),
     }));
-    expect(html).not.toContain('이전 질문 0');
+    expect(html).not.toContain('data-item-id="u-0"');
     expect(html).toContain('첫 초안');
     expect(html).toContain('둘째 초안');
     expect(html.match(/feedback-card-sent/g) ?? []).toHaveLength(1);
@@ -129,7 +129,7 @@ describe('TASK-435 REQ-1: 채팅 스트리밍·숨김 세션 CPU·장기 DOM 비
     const css = readRenderer('styles/chat-extras.css');
     // 화면 밖 완료 턴의 임시 높이가 실제 높이로 바뀔 때 상향 스크롤이 튀는 회귀를 막는다.
     const settledRule = css.match(/\.stream > \.is-settled-turn\s*\{([^}]+)\}/)?.[1];
-    expect(settledRule).toContain('contain: layout style;');
+    expect(settledRule).toContain('contain: layout style paint;');
     expect(settledRule).not.toMatch(/content-visibility|contain-intrinsic-size/);
     expect(css.match(HEX_LITERAL) ?? []).toHaveLength(0);
   });

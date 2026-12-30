@@ -63,14 +63,30 @@ describe('영속 대화 저장소', () => {
     expect(await store.readPage(...args, 'unknown')).toEqual({ hasMore: false, items: [] });
   });
 
-  it('손상 색인을 백업하고 기록 파일을 보존하며 빈 색인으로 복구한다', async () => {
+  it('손상 색인이 있으면 정상 .bak 백업으로 복구하고 손상 원본과 기록 파일을 보존한다', async () => {
     const session = await store.upsertSession(key);
     await store.appendItem(...args, notice('1'));
     await fs.writeFile(index, '{');
+    const recovered = await store.listByProject(key.projectId);
+    expect(recovered).toMatchObject([{ projectId: 'project', roleKey: 'role-0', cli: 'claude' }]);
+    expect(JSON.parse(await fs.readFile(index, 'utf8'))).toEqual({
+      schemaVersion: 1,
+      sessions: [expect.objectContaining({ projectId: 'project', roleKey: 'role-0', cli: 'claude', historyFile: session.historyFile })],
+    });
+    const corrupt = (await fs.readdir(path.dirname(index))).find((name) => name.startsWith('index.corrupt-'));
+    expect(await fs.readFile(path.join(path.dirname(index), corrupt!), 'utf8')).toBe('{');
+    expect(await fs.readFile(path.join(path.dirname(index), session.historyFile), 'utf8')).toContain('"id":"1"');
+  });
+
+  it('손상 색인과 .bak 백업이 모두 없으면 손상 원본을 백업하고 빈 색인으로 초기화한다', async () => {
+    const session = await store.upsertSession(key);
+    await store.appendItem(...args, notice('1'));
+    await fs.writeFile(index, '{');
+    await fs.rm(`${index}.bak`, { force: true });
     expect(await store.listByProject(key.projectId)).toEqual([]);
     expect(JSON.parse(await fs.readFile(index, 'utf8'))).toEqual({ schemaVersion: 1, sessions: [] });
-    const backup = (await fs.readdir(path.dirname(index))).find((name) => name.startsWith('index.corrupt-'));
-    expect(await fs.readFile(path.join(path.dirname(index), backup!), 'utf8')).toBe('{');
+    const corrupt = (await fs.readdir(path.dirname(index))).find((name) => name.startsWith('index.corrupt-'));
+    expect(await fs.readFile(path.join(path.dirname(index), corrupt!), 'utf8')).toBe('{');
     expect(await fs.readFile(path.join(path.dirname(index), session.historyFile), 'utf8')).toContain('"id":"1"');
   });
 

@@ -36,13 +36,20 @@ async function retry(read: () => Promise<Uint8Array>, clock: HubClock, active: (
   }
 }
 
-export async function readStable(read: () => Promise<Uint8Array>, clock = systemClock, active = () => true): Promise<Buffer> {
+/** 연속 2회 읽기가 같을 때만 내용과 그 해시를 돌려준다. */
+export async function readStableHashed(
+  read: () => Promise<Uint8Array>, clock = systemClock, active = () => true,
+): Promise<{ readonly bytes: Buffer; readonly hash: string }> {
   const deadline = clock.now() + HUB_TIMING.settleForceParseMs;
   do {
     const first = digest(await retry(read, clock, active));
     const second = Buffer.from(await retry(read, clock, active));
-    if (first === digest(second)) return second;
+    if (first === digest(second)) return { bytes: second, hash: first };
     await clock.sleep(HUB_TIMING.settleMs);
   } while (clock.now() < deadline && active());
   throw new Error('No stable pair of reads within the settle window');
+}
+
+export async function readStable(read: () => Promise<Uint8Array>, clock = systemClock, active = () => true): Promise<Buffer> {
+  return (await readStableHashed(read, clock, active)).bytes;
 }

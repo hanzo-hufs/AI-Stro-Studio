@@ -23,10 +23,7 @@ const decisionIdPattern = /^DEC-\d+$/;
 const installerPattern = /AI-Stro-Setup-(\d+\.\d+\.\d+)\.exe/;
 const installerDonePattern = /(?:패키징|빌드|패치)\s*완료/;
 const MAX_DRAFT_DEPTH = 6;
-const MAX_DRAFT_DIRS = 128;
-const MAX_DRAFT_FILES = 200;
-// 초안과 무관한 항목이 한 디렉터리에 몰려 있어도 순회량을 제한한다.
-const MAX_DRAFT_ENTRIES = 8_192;
+const MAX_DRAFT_DIRS = 10_000;
 
 const statuses = new Map<string, WorkTreeNodeStatus>([
   ['검수완료', 'done'], ['발행됨', 'issued'], ['보고수신', 'reported'], ['보완필요', 'needs-revision'],
@@ -78,21 +75,18 @@ async function readText(root: string, relative: string, limit: number, prefix = 
 async function draftPaths(root: string): Promise<string[]> {
   const pending = [{ dir: 'docs/design', depth: 0 }];
   const result: string[] = [];
-  let examined = 0;
-  scan: for (const { dir, depth } of pending) {
+  for (const { dir, depth } of pending) {
     try {
       const checked = await checkedPath(root, dir);
       if (checked === null) continue;
       const entries = await opendir(checked);
       const staged = dir.endsWith('/staged-tasks');
       for await (const entry of entries) {
-        examined += 1;
         const relative = `${dir}/${entry.name}`;
         if (depth < MAX_DRAFT_DEPTH && pending.length < MAX_DRAFT_DIRS && entry.isDirectory()) {
           pending.push({ dir: relative, depth: depth + 1 });
         }
         if (staged && entry.isFile() && entry.name.endsWith('.draft.md')) result.push(relative);
-        if (examined >= MAX_DRAFT_ENTRIES || result.length >= MAX_DRAFT_FILES) break scan;
       }
     } catch {
       // 누락되거나 접근할 수 없는 디렉터리는 이미 모은 결과에 영향을 주지 않는다.

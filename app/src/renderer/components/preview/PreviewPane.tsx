@@ -3,6 +3,7 @@
  * - web·pdf·video·audio·text(TASK-162, DEC-232·DEC-233): 메인 프로세스의 Electron 내장 Chromium `WebContentsView`를 이 칸의 호스트 영역에 도킹한다.
  *   `preview:show-view`로 붙이고, `ResizeObserver`·창 크기 변화로 `preview:set-bounds`를 맞추며, 떠나는 모든 경로(언마운트·목록 전환·뷰어 전환·닫기)에서 `preview:close-view`를 부른다.
  * - image·markdown·model3d: 기존처럼 `preview:read`(허용 경로만, 메인이 판정) → C-06 레지스트리 뷰어 mount/dispose.
+ * - 원격 PC(TASK-679): 도킹·외부 열기는 메인 PC 전용이라 `preview:read`·`preview:parse-office`만 쓴다(web·text는 원문 표시).
  * 크기 상한(PREVIEW_MAX_BYTES)을 넘거나 일치 뷰어가 없으면 "외부에서 열기"만 제안한다. 데모(`ipc === null`)에서는 도킹을 시도하지 않고 안내만 보인다.
  */
 
@@ -10,16 +11,17 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AiStroIpcBridge, PreviewEntry } from '../../../../contracts/ipc-channels';
 import type { PreviewPayload, PreviewSource } from '../../../../contracts/preview-viewer';
 import { DEMO_PREVIEW_BYTES } from '../../data/demo';
-import { errorText } from '../../data/bridge';
+import { errorText, useIsRemoteIpc } from '../../data/bridge';
 import { sanitizeDisplayText } from '../../logic/readable';
 import { previewReadErrorText, previewReadFailureText, sourceLabel } from '../../logic/preview-links';
 import type { ThemeName } from '../../logic/tokens';
 import { createViewDock, toPreviewBounds, toViewTarget, type DockState, type ViewDockController } from '../../preview/native-view';
 import { exceedsMaxBytes, isNativeWebViewKind, previewKindLabel, sourceKind } from '../../preview/registry';
 import type { DispatchRole } from '../../logic/dispatch';
-import { splitPath } from '../../logic/library';
+import { formatLibraryCount, splitPath } from '../../logic/library';
 import type { AiKey } from '../../logic/wizard';
 import '../../styles/preview.css';
+import { ApkPreviewView } from './ApkPreviewView';
 import { LibraryList } from './LibraryList';
 import { createBuiltinRegistry, officePayload, withExtHint } from './viewers';
 
@@ -40,6 +42,8 @@ interface Props {
   readonly onClose: () => void;
   /** TASK-167(TASK-162 §6①): 모달이 열려 있는 동안 true — 네이티브 WebContentsView를 닫아 모달 위를 가리지 않게 한다. false로 돌아오면 다시 표시한다. */
   readonly suspended?: boolean;
+  /** TASK-527: `.apk` 미리보기의 [사이드바 에뮬레이터로 바로 실행]. */
+  readonly onLaunchInEmulatorDock?: (apkPath: string) => void;
 }
 
 const NO_ROLES: readonly DispatchRole[] = [];
@@ -55,6 +59,15 @@ function officeParseErrorText(reason: 'not-allowed' | 'not-found' | 'too-large' 
   return previewReadErrorText(reason);
 }
 
+/** 원격 화면에서 앱 안에 그릴 수 없는 산출물의 안내. 그릴 수 있으면 null. */
+export function remotePreviewNotice(source: PreviewSource): string | null {
+  if (source.type === 'localhost') return '메인 PC의 로컬 서버 화면은 원격에서 볼 수 없습니다.';
+  const kind = sourceKind(source);
+  if (kind === 'apk') return 'APK 검사와 에뮬레이터 실행은 메인 PC에서만 할 수 있습니다.';
+  if (kind === 'pdf' || kind === 'video' || kind === 'audio') return '이 형식은 원격에서 바로 볼 수 없습니다. 메인 PC에서 확인해 주세요.';
+  return null;
+}
+
 /** TASK-194-R1(DEC-275): 표시 헬퍼 2종은 `logic/preview-links.ts`로 이동했고, 기존 import 호환을 위해 여기서 다시 내보낸다. */
 export { sourceLabel, previewReadErrorText } from '../../logic/preview-links';
 
@@ -64,7 +77,12 @@ export function PreviewPane({ listMode = false, roles = NO_ROLES, taskAi = NO_TA
     return (
       <aside className="preview-pane" aria-label="라이브러리">
         <div className="preview-bar">
-          <strong className="grow">라이브러리</strong>
+          <strong className="grow">
+            라이브러리{' '}
+            <span className="pill tone-muted" title={`전체 산출물 ${rest.entries.length}개`} aria-label={`전체 산출물 ${rest.entries.length}개`}>
+              {formatLibraryCount(rest.entries.length)}
+            </span>
+          </strong>
           <button type="button" className="btn btn-ghost btn-sm" onClick={rest.onClose} aria-label="라이브러리 닫기">
             ✕
           </button>
@@ -73,10 +91,10 @@ export function PreviewPane({ listMode = false, roles = NO_ROLES, taskAi = NO_TA
       </aside>
     );
   }
-  return <PreviewViewer selected={rest.selected} ipc={rest.ipc} theme={rest.theme} suspended={rest.suspended === true} onShowList={onShowList} onReadFailure={rest.onReadFailure} onClose={rest.onClose} />;
+  return <PreviewViewer selected={rest.selected} ipc={rest.ipc} theme={rest.theme} suspended={rest.suspended === true} onShowList={onShowList} onReadFailure={rest.onReadFailure} onClose={rest.onClose} onLaunchInEmulatorDock={rest.onLaunchInEmulatorDock} />;
 }
 
-function PreviewViewer({ selected, ipc, theme, onShowList, onReadFailure, onClose, suspended = false }: Pick<Props, 'selected' | 'ipc' | 'theme' | 'onShowList' | 'onReadFailure' | 'onClose' | 'suspended'>) {
+function PreviewViewer({ selected, ipc, theme, onShowList, onReadFailure, onClose, suspended = false, onLaunchInEmulatorDock }: Pick<Props, 'selected' | 'ipc' | 'theme' | 'onShowList' | 'onReadFailure' | 'onClose' | 'suspended' | 'onLaunchInEmulatorDock'>) {
   const registry = useMemo(() => createBuiltinRegistry(), []);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const dockRef = useRef<ViewDockController | null>(null);
@@ -103,7 +121,11 @@ function PreviewViewer({ selected, ipc, theme, onShowList, onReadFailure, onClos
   const viewer = registry.resolve(selected);
   const key = sourceLabel(selected);
   const kind = sourceKind(selected);
-  const native = isNativeWebViewKind(kind);
+  const isRemote = useIsRemoteIpc();
+  const remoteNotice = isRemote ? remotePreviewNotice(selected) : null;
+  /** 원격에서는 도킹 대신 바이트를 읽어 원문으로 보여 준다. */
+  const remoteSource = isRemote && remoteNotice === null && isNativeWebViewKind(kind);
+  const native = !isRemote && isNativeWebViewKind(kind);
   const nativeTooLarge = native && exceedsMaxBytes(selected);
   /** 실제로 Chromium 뷰를 붙이는 경우: 도킹 종류 + 앱 IPC 연결 + 크기 상한 이내. */
   const dockActive = native && ipc !== null && !nativeTooLarge;
@@ -128,7 +150,12 @@ function PreviewViewer({ selected, ipc, theme, onShowList, onReadFailure, onClos
       onReadFailure?.(selected, safeText);
     };
     setActionError(null);
-    if (isNativeWebViewKind(sourceKind(selected))) return;
+    // APK는 바이트를 읽지 않는다(최대 512MB) — ApkPreviewView가 메인의 검사 결과만 받는다.
+    if (sourceKind(selected) === 'apk') return;
+    // 원격은 도킹이 없어 web·text도 바이트로 읽고, 볼 수 없는 종류만 건너뛴다.
+    if (isRemote) {
+      if (remotePreviewNotice(selected) !== null) return;
+    } else if (isNativeWebViewKind(sourceKind(selected))) return;
     if (selected.type === 'localhost') {
       ok({ type: 'localhostUrl', url: selected.url });
       return;
@@ -169,7 +196,7 @@ function PreviewViewer({ selected, ipc, theme, onShowList, onReadFailure, onClos
     return () => {
       alive = false;
     };
-  }, [ipc, onReadFailure, selected]);
+  }, [ipc, isRemote, onReadFailure, selected]);
 
   // 모달이 열리거나 창이 숨겨져 중단된 동안에는 이전 'shown' 상태를 보여 주지 않는다(해제되면 다시 show-view).
   useEffect(() => {
@@ -236,7 +263,7 @@ function PreviewViewer({ selected, ipc, theme, onShowList, onReadFailure, onClos
   }, [dockActive, ipc, selected, effectiveSuspended]);
 
   const openExternal = () => {
-    if (ipc && selected.type === 'file') void ipc.invoke('preview:open-external', { path: selected.path }).catch((e: unknown) => setActionError(`외부 열기 실패: ${errorText(e)}`));
+    if (ipc && !isRemote && selected.type === 'file') void ipc.invoke('preview:open-external', { path: selected.path }).catch((e: unknown) => setActionError(`외부 열기 실패: ${errorText(e)}`));
   };
 
   const closePane = () => {
@@ -263,7 +290,7 @@ function PreviewViewer({ selected, ipc, theme, onShowList, onReadFailure, onClos
             ↻ 새로고침
           </button>
         )}
-        <button type="button" className="btn btn-sm" disabled={ipc === null || selected.type !== 'file'} onClick={openExternal} title={ipc === null ? '데모 모드에서는 사용할 수 없습니다' : undefined}>
+        <button type="button" className="btn btn-sm" disabled={ipc === null || isRemote || selected.type !== 'file'} onClick={openExternal} title={ipc === null ? '데모 모드에서는 사용할 수 없습니다' : isRemote ? '메인 PC에서만 열 수 있습니다' : undefined}>
           외부에서 열기
         </button>
         <button type="button" className="btn btn-ghost btn-sm" onClick={closePane} aria-label="라이브러리 닫기">
@@ -302,12 +329,26 @@ function PreviewViewer({ selected, ipc, theme, onShowList, onReadFailure, onClos
               <div className="preview-native-loading muted">불러오는 중…</div>
             ) : null}
           </>
+        ) : remoteNotice !== null ? (
+          <div className="slot" role="status">{remoteNotice}</div>
+        ) : remoteSource ? (
+          errorText_ !== null ? (
+            <div className="slot" role="alert"><strong>{errorText_}</strong></div>
+          ) : payload?.type === 'bytes' ? (
+            <div className="viewer">
+              <div className="viewer-body"><pre className="md-source">{new TextDecoder().decode(payload.data)}</pre></div>
+            </div>
+          ) : (
+            <div className="slot muted">불러오는 중…</div>
+          )
+        ) : selected.type === 'file' && selected.kind === 'apk' ? (
+          <ApkPreviewView ipc={ipc} apkPath={selected.path} onLaunchInEmulatorDock={onLaunchInEmulatorDock} />
         ) : (
           <>
             {errorText_ !== null ? (
               <div className="slot">
                 <strong>{errorText_}</strong>
-                <span className="muted">"외부에서 열기"로 기본 앱에서 확인할 수 있습니다.</span>
+                <span className="muted">{isRemote ? '메인 PC에서 확인해 주세요.' : '"외부에서 열기"로 기본 앱에서 확인할 수 있습니다.'}</span>
               </div>
             ) : viewer === null ? (
               <div className="slot">이 산출물에 맞는 뷰어가 없습니다.</div>

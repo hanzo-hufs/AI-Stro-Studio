@@ -46,9 +46,13 @@ export async function openHubReplayCursor(storage: CursorStorage, openedAt: numb
     onError(error);
   }
   return {
+    isBeforePreviousCursor(modifiedAt: number): boolean {
+      return replayAfter !== null && Number.isFinite(modifiedAt) && modifiedAt <= replayAfter;
+    },
     shouldReplay(modifiedAt: number): boolean {
-      // 초기 스캔 중에는 이전 실행의 기준을 고정한다. 파일 탐색 순서는 mtime 순서가 아니다.
-      return writable && replayAfter !== null && Number.isFinite(modifiedAt) && modifiedAt > replayAfter;
+      // 저장 커서가 없으면(신규 프로젝트 최초 오픈) openedAt을 기준선으로 쓴다. 오픈 직후 생성된 지시서·보고서가 10초 창에서 무음 드롭되지 않게 한다.
+      const baseline = replayAfter ?? openedAt;
+      return writable && Number.isFinite(modifiedAt) && modifiedAt > baseline;
     },
     async advance(modifiedAt: number): Promise<void> {
       if (!writable || !Number.isFinite(modifiedAt) || modifiedAt <= lastProcessedAt) return;

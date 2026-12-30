@@ -3,12 +3,6 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import type { RemoteApprovalSettings } from '../../contracts/ipc-channels';
-import {
-  createHeadChatBridge,
-  parseDiscordCallMarker,
-  type HeadChatAuditRecord,
-} from '../../src/main/remote-approval/discord/head-chat-bridge';
 import {
   buildResearchExportMarkdown,
   extractResearchCitations,
@@ -24,103 +18,6 @@ import {
 import { SettingsView } from '../../src/renderer/components/views/SettingsView';
 import type { GlobalData } from '../../src/renderer/data/useGlobal';
 import { DEFAULT_REMOTE_APPROVAL_SETTINGS } from '../../src/renderer/logic/remote-approval';
-
-const SNOWFLAKE_1 = '111111111111111111';
-const SNOWFLAKE_2 = '222222222222222222';
-const CHANNEL_ID = '333333333333333333';
-
-function createCallBridge(opts?: {
-  settings?: Partial<RemoteApprovalSettings>;
-  estop?: boolean;
-  startNow?: number;
-}) {
-  let now = opts?.startNow ?? 1_000_000;
-  const audits: HeadChatAuditRecord[] = [];
-  const createMessage = vi.fn(async (channelId: string, _body: { content: string; allowed_mentions?: unknown }) => ({
-    id: '999999999999999999',
-    channelId,
-  }));
-  const settings: RemoteApprovalSettings = {
-    ...DEFAULT_REMOTE_APPROVAL_SETTINGS,
-    enabled: true,
-    chatBridgeEnabled: true,
-    channelId: CHANNEL_ID,
-    allowedUserIds: [SNOWFLAKE_1],
-    ...opts?.settings,
-  };
-  const bridge = createHeadChatBridge({
-    settings: () => settings,
-    botUserId: () => '444444444444444444',
-    isEstopActive: () => opts?.estop === true,
-    isAwayActive: () => false,
-    askHead: async () => 'ok',
-    rest: { createMessage },
-    now: () => now,
-    audit: (record) => audits.push(record),
-    onError: () => undefined,
-  });
-  return {
-    bridge,
-    createMessage,
-    audits,
-    advance: (ms: number) => { now += ms; },
-  };
-}
-
-describe('TASK-468 DEC-552: Discord @tag 본인 호출 알림', () => {
-  it('parseDiscordCallMarker는 DISCORD-CALL을 우선하고 없으면 USER-CHOICE를 감지한다', () => {
-    expect(parseDiscordCallMarker('완료했습니다.')).toBeNull();
-    expect(parseDiscordCallMarker('안내 <!-- DISCORD-CALL: {"reason":"긴급 승인 필요"} -->')).toEqual({
-      reason: '긴급 승인 필요',
-      kind: 'explicit',
-    });
-    expect(parseDiscordCallMarker('선택 <!-- USER-CHOICE: {"title":"배포 방식 결정"} -->')).toEqual({
-      reason: '배포 방식 결정',
-      kind: 'user-choice',
-    });
-    expect(
-      parseDiscordCallMarker('<!-- USER-CHOICE: {"title":"선택"} --> <!-- DISCORD-CALL: {"reason":"직접 호출"} -->'),
-    ).toEqual({
-      reason: '직접 호출',
-      kind: 'explicit',
-    });
-    expect(parseDiscordCallMarker('<!-- DISCORD-CALL: {broken} -->')).toBeNull();
-  });
-
-  it('callUser는 allowed_mentions.users로 본인만 멘션하고 @everyone/@here를 무력화한다', async () => {
-    const { bridge, createMessage, audits } = createCallBridge({
-      settings: { allowedUserIds: [SNOWFLAKE_1, 'not-a-snowflake', SNOWFLAKE_2, SNOWFLAKE_1] },
-    });
-    const ok = await bridge.callUser('@everyone 확인 필요', '상세 @here 내용');
-    expect(ok).toBe(true);
-    expect(createMessage).toHaveBeenCalledTimes(1);
-    const firstCall = createMessage.mock.calls[0];
-    expect(firstCall).toBeDefined();
-    const [targetChannel, body] = firstCall!;
-    expect(targetChannel).toBe(CHANNEL_ID);
-    expect(body.allowed_mentions).toEqual({ parse: [], users: [SNOWFLAKE_1, SNOWFLAKE_2] });
-    expect(body.content).toContain(`<@${SNOWFLAKE_1}>`);
-    expect(body.content).toContain(`<@${SNOWFLAKE_2}>`);
-    expect(body.content).not.toMatch(/@everyone\b/i);
-    expect(body.content).not.toMatch(/@here\b/i);
-    expect(audits.some((a) => a.action === 'discord-call-out' && a.reason === 'sent')).toBe(true);
-  });
-
-  it('callUser는 60초 쿨다운 및 E-STOP 시 발송을 차단한다', async () => {
-    const normal = createCallBridge();
-    expect(await normal.bridge.callUser('첫 호출')).toBe(true);
-    expect(await normal.bridge.callUser('중복 호출')).toBe(false);
-    expect(normal.createMessage).toHaveBeenCalledTimes(1);
-    normal.advance(60_001);
-    expect(await normal.bridge.callUser('재호출')).toBe(true);
-    expect(normal.createMessage).toHaveBeenCalledTimes(2);
-
-    const estop = createCallBridge({ estop: true });
-    expect(await estop.bridge.callUser('E-STOP 중 호출')).toBe(false);
-    expect(estop.createMessage).toHaveBeenCalledTimes(0);
-    expect(estop.audits.some((a) => a.action === 'discord-call-out' && a.reason === 'estop')).toBe(true);
-  });
-});
 
 describe('TASK-468 축 C-1: 딥리서치 출처 추출 및 보고서 카드', () => {
   it('안전한 http/https URL 및 로컬 파일 경로만 추출하고 위험 스킴은 차단한다', () => {

@@ -5,14 +5,16 @@ import { hasCompleteMarker, type SessionState } from '../../../contracts/hub-eve
 import type { IpcInvokeMap, ProjectSummary } from '../../../contracts/ipc-channels';
 import type { IpcV2ChatInvokeMap, ModelChangeApproval } from '../../../contracts/protocol-engine';
 import { normalizeSelection } from './model-ids';
+import { shouldAutoAllowHighCostDispatch, type HighCostDispatchPolicy } from '../failover/custom-permission';
 
 type Dispatch = IpcInvokeMap['task:dispatch-confirm'];
-export type DispatchRequest = Dispatch['request'];
+/** 자동 승인 설정은 메인 프로세스의 배정 호출자가 제공한다. */
+export type DispatchRequest = Dispatch['request'] & HighCostDispatchPolicy;
 export type DispatchResponse = Dispatch['response'];
 type Open = IpcV2ChatInvokeMap['chat:open'];
 type Send = IpcV2ChatInvokeMap['chat:send'];
-const TASK_ID = /^TASK-\d{3}(?:-(?:R|H)\d+)?$/;
-export const INDEPENDENT_TASK_ID = /^TASK-\d{3}$/;
+const TASK_ID = /^TASK-\d{3,}(?:-(?:R|H)\d+)?$/;
+export const INDEPENDENT_TASK_ID = /^TASK-\d{3,}$/;
 export function isIndependentBodyTask(taskId: string): boolean {
   return INDEPENDENT_TASK_ID.test(taskId);
 }
@@ -142,9 +144,29 @@ export function createDispatchRunner(deps: DispatchDeps) {
     for (const [key, owner] of accepted) if (owner === session) accepted.delete(key);
   }
 
+  function releaseChecking(projectId: string, roleKey: string): void {
+    const lock = dispatchRoleKey(projectId, roleKey);
+    const attempt = pending.get(lock);
+    if (attempt?.state !== 'checking') return;
+    clearTimeout(attempt.timer);
+    if (pending.get(lock) === attempt) pending.delete(lock);
+    for (const [key, owner] of [...tasks]) if (owner === attempt) tasks.delete(key);
+    deps.onRoleAvailable?.(projectId, roleKey);
+  }
+
+  function revokeAccepted(projectId: string, taskId: string): boolean {
+    const key = dispatchTaskKey(projectId, taskId);
+    const owner = accepted.get(key);
+    if (owner === undefined) return false;
+    accepted.delete(key);
+    return true;
+  }
+
   function onSessionState(projectId: string, roleKey: string, sessionId: string, state: SessionState): void {
     const existing = sessions.get(sessionId);
     if (state === 'EXITED') {
+      const slot = existing?.projectId === projectId ? existing.roleKey : roleKey;
+      releaseChecking(projectId, slot);
       if (existing?.projectId === projectId) removeSession(existing);
     } else if (state === 'STARTING') {
       // 인플레이스 교체는 앱 세션 ID를 재사용하므로 새 드라이버가 시작될 때 소유권도 갱신한다.
@@ -191,7 +213,7 @@ export function createDispatchRunner(deps: DispatchDeps) {
     }
     const selection = normalizeSelection(cli, request.selection);
     if (!selection) return { error: '배정 모델을 지정하세요.' } as const;
-    if (deps.isHighCost(cli, selection) && request.allowHighCost !== true) {
+    if (deps.isHighCost(cli, selection) && request.allowHighCost !== true && !shouldAutoAllowHighCostDispatch(request)) {
       return { error: 'G-19: 초고비용 모델은 사용자 승인이 필요합니다.' } as const;
     }
     const source = await findTaskFile(project.dirPath, role.cli, request.taskId);
@@ -254,10 +276,10 @@ export function createDispatchRunner(deps: DispatchDeps) {
       }
       aiName = CLI_NAME[cli];
       if (isIndependentBodyTask(request.taskId) && deps.prepareIndependentTask !== undefined) {
-        const prepared = await deps.prepareIndependentTask({
+        const prepared = await withTimeout(deps.prepareIndependentTask({
           projectId: request.projectId, roleKey: request.roleKey, taskId: request.taskId,
-        });
-        if (prepared.error) return fail(prepared.error, 'busy');
+        }), DISPATCH_TIMEOUTS.openMs);
+        if (prepared.error) return fail(prepared.error, classifyPrepareError(prepared.error));
       }
       const opened = await withTimeout(deps.open({ projectId: request.projectId, roleKey: request.roleKey, cli: configuredCli, role: 'Body',
         selection: null, start: true, resumeMode: 'auto' }), DISPATCH_TIMEOUTS.openMs);
@@ -267,7 +289,11 @@ export function createDispatchRunner(deps: DispatchDeps) {
       if (opened.state !== null && BUSY_STATES.has(opened.state)) {
         return fail(`${aiName}가 이전 작업을 아직 진행 중입니다. 끝난 뒤 다시 배정해 주세요.`, 'busy');
       }
-      if (!await withTimeout(deps.setModel(sessionId, selection, request.allowHighCost ? 'user-click' : 'not-high-cost'), DISPATCH_TIMEOUTS.setModelMs)) {
+      if (deps.isStopped?.() === true) return fail('긴급 정지(E-STOP) 중이라 모델을 변경하지 않았습니다.', 'stopped');
+      // 현 계약의 승인 값은 직접 확인과 메인에서 검증한 사용자 자동 승인 설정을 전달한다.
+      const approval = request.allowHighCost === true
+        || (deps.isHighCost(cli, selection) && shouldAutoAllowHighCostDispatch(request));
+      if (!await withTimeout(deps.setModel(sessionId, selection, approval ? 'user-click' : 'not-high-cost'), DISPATCH_TIMEOUTS.setModelMs)) {
         return fail('배정 모델로 전환하지 못했습니다.', canSend() ? 'rejected' : 'busy');
       }
       const current = await validate(request, cli, validated.stableRole, readLiveRole);
@@ -283,13 +309,22 @@ export function createDispatchRunner(deps: DispatchDeps) {
       const session = sessions.get(sessionId) ?? { projectId: request.projectId, roleKey: request.roleKey, id: sessionId };
       sessions.set(sessionId, session);
       sending = true;
-      const sent = await withTimeout(deps.sendInternal(sessionId, [{ type: 'text', text: prompt }], 'chain')
-        .then(result => observe(result, session)), DISPATCH_TIMEOUTS.sendMs);
+      const sendWork = deps.sendInternal(sessionId, [{ type: 'text', text: prompt }], 'chain').then(
+        result => observe(result, session),
+        error => {
+          if (attempt.state === 'checking' && pending.get(roleKey) === attempt) {
+            release();
+            deps.onRoleAvailable?.(request.projectId, request.roleKey);
+          }
+          return Promise.reject(error);
+        },
+      );
+      const sent = await withTimeout(sendWork, DISPATCH_TIMEOUTS.sendMs);
       if (sent.accepted) {
         outcome = 'ok';
         return { response: { ok: true, sessionId, error: null }, outcome };
       }
-      return sent.reason === 'busy' || sent.reason === 'awaiting-approval' || sent.reason === 'not-started'
+      return sent.reason === 'busy' || sent.reason === 'awaiting-approval'
         ? fail(`${aiName}가 이전 작업을 아직 진행 중입니다. 끝난 뒤 다시 배정해 주세요.`, 'busy')
         : fail('지시서 착수 요청이 거부됐습니다.');
     } catch (error) {
@@ -312,11 +347,19 @@ export function createDispatchRunner(deps: DispatchDeps) {
       }
     }
   }
-  return { run, validate, taskError, onSessionState, forgetProject,
+  return { run, validate, taskError, onSessionState, forgetProject, revokeAccepted,
     rolePending: (projectId: string, roleKey: string) => pending.has(dispatchRoleKey(projectId, roleKey)) };
+}
+
+function classifyPrepareError(error: string): DispatchOutcome {
+  if (/E-STOP|긴급 정지/.test(error)) return 'stopped';
+  if (/G-17|실행 파일/.test(error)) return 'rejected';
+  if (/이전 작업|진행 중/.test(error)) return 'busy';
+  return 'rejected';
 }
 
 export function createDispatchConfirm(deps: DispatchDeps) {
   const runner = createDispatchRunner(deps);
-  return async (request: Dispatch['request']): Promise<Dispatch['response']> => (await runner.run(request)).response;
+  return async ({ projectId, taskId, roleKey, selection, allowHighCost }: Dispatch['request']): Promise<Dispatch['response']> =>
+    (await runner.run({ projectId, taskId, roleKey, selection, allowHighCost })).response;
 }

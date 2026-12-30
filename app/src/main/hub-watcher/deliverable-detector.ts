@@ -1,18 +1,52 @@
+import { lstat, readdir, realpath } from 'node:fs/promises';
+import path from 'node:path';
 import type { HubEvent } from '../../../contracts/hub-events';
 import { isAllowedLocalhostUrl, previewKindFromPath } from '../../../contracts/preview-viewer';
 import type { ParsedReport } from './report-parser';
-import { workspaceFile, workspaceRelativePath } from './workspace-path';
+import { inside, workspaceFile, workspaceRelativePath } from './workspace-path';
 
 type DeliverableEvent = Extract<HubEvent, { type: 'deliverable.detected' }>;
 
+const MAX_REPORT_FOLDER_FILES = 24;
+
+/** 드라이브 절대 경로는 실제 위치가 워크스페이스 안일 때만 상대 경로로 바꾼다. 그 외는 기존 상대 경로 규칙 그대로. */
+async function toWorkspaceRelative(root: string, candidate: string): Promise<string | null> {
+  if (!/^[a-z]:[\\/]/i.test(candidate)) return workspaceRelativePath(candidate);
+  if (!workspaceRelativePath(candidate.slice(3))) return null; // `..`·제어 문자·대체 스트림 거부
+  try {
+    const base = await realpath(root);
+    const resolved = await realpath(candidate);
+    return inside(base, resolved) ? workspaceRelativePath(path.relative(base, resolved)) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** `_ai_hub/<ai>/reports/<taskId>/` 직계의 프리뷰 지원 파일. 폴더·파일 심볼릭링크는 제외한다. */
+async function reportFolderFiles(root: string, { ai, taskId }: ParsedReport['event']): Promise<string[]> {
+  const folder = `_ai_hub/${ai}/reports/${taskId}`;
+  const absolute = path.join(root, folder);
+  try {
+    if (!(await lstat(absolute)).isDirectory()) return [];
+    return (await readdir(absolute, { withFileTypes: true }))
+      .filter((entry) => entry.isFile() && previewKindFromPath(entry.name))
+      .map((entry) => `${folder}/${entry.name}`)
+      .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
+      .slice(0, MAX_REPORT_FOLDER_FILES);
+  } catch {
+    return []; // 하위 폴더가 없는 보고서가 일반적이다.
+  }
+}
+
 export async function detectDeliverables(root: string, report: ParsedReport, now = Date.now): Promise<DeliverableEvent[]> {
-  if (report.event.state !== 'COMPLETE') return [];
+  if (report.event.state !== 'COMPLETE' && report.hasExactCompleteMarker !== true) return [];
   const detectedAt = new Date(now()).toISOString();
   const sourceTaskId = report.event.taskId;
   const events: DeliverableEvent[] = [];
   const seenFiles = new Set<string>();
-  for (const candidate of report.event.declaredPaths ?? []) {
-    const relative = workspaceRelativePath(candidate);
+  const candidates = [...(report.section3Paths ?? report.event.declaredPaths ?? []), ...await reportFolderFiles(root, report.event)];
+  for (const candidate of candidates) {
+    const relative = await toWorkspaceRelative(root, candidate);
     const kind = relative && previewKindFromPath(relative);
     if (!relative || !kind) continue;
     try {

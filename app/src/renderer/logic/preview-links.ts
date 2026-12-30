@@ -7,6 +7,7 @@ export interface PreviewLink {
   readonly path: string;
   readonly kind: PreviewKind;
   readonly automatic: boolean;
+  readonly featured?: boolean;
 }
 
 export interface ParsedPreviewLinks {
@@ -18,6 +19,15 @@ const MAX_AUTO_PREVIEWS = 3;
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/;
 const BIDI_FORMATTING = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
 const FENCE_START = /^\s{0,3}(`{3,}|~{3,})/;
+const DRAFT_PREVIEW_NAME_PATTERN = /(?:^|[\\/._-])(draft|mockup|wireframe|prototype)(?:[\\/._-]|$)/i;
+const DESIGN_PREVIEW_FILE_PATTERN = /(?:^|\/)docs\/design\/.+\.(?:html?|svg)$/i;
+
+/** 초안/시안 패턴(draft/mockup/wireframe/prototype) 또는 docs/design/ 하위 HTML/SVG 파일 여부를 판정한다. */
+export function isDraftPreviewPath(filePath: string): boolean {
+  const normalized = filePath.trim().replace(/\\/g, '/');
+  if (normalized.length === 0) return false;
+  return DRAFT_PREVIEW_NAME_PATTERN.test(normalized) || DESIGN_PREVIEW_FILE_PATTERN.test(normalized);
+}
 
 /** `file:///C:/...` → `C:/...`. file 스킴의 드라이브 절대 경로만 허용한다(호스트가 있는 file://server/…·POSIX 경로는 거부). */
 function fileUrlToDrivePath(url: string): string | null {
@@ -107,7 +117,7 @@ export function parsePreviewLinks(markdown: string): ParsedPreviewLinks {
     markerCount += 1;
     if (markerCount <= MAX_AUTO_PREVIEWS) {
       const candidate = safeWorkspacePath(marker[1] ?? '');
-      if (candidate) marked.push({ ...candidate, automatic: true });
+      if (candidate) marked.push({ ...candidate, automatic: true, featured: true });
     }
   }
 
@@ -120,7 +130,7 @@ export function parsePreviewLinks(markdown: string): ParsedPreviewLinks {
     const key = candidate.path.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
-    links.push({ ...candidate, automatic: false });
+    links.push({ ...candidate, automatic: false, featured: isDraftPreviewPath(candidate.path) });
   }
 
   return { links, markdown: displayMarkdown };

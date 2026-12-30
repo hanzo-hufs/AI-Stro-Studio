@@ -1,6 +1,6 @@
-﻿/**
- * TASK-417 REQ-1: C-02 3.8.0 109梨꾨꼸 怨꾩빟 ?뺥빀(?댁떆쨌踰꾩쟾쨌IPC ??.
- * `app/contracts/ipc-channels.ts`???쎄린 ?꾩슜 ?뺣낯?대떎.
+/**
+ * C-02 3.26.0 187채널 계약 정합(해시·버전·IPC 수).
+ * `app/contracts/ipc-channels.ts`는 계약 정본이다.
  */
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -10,21 +10,41 @@ import { IPC, IPC_CONTRACT_VERSION } from '../../../contracts/ipc-channels';
 import { ALL_CHANNELS, EVENT_CHANNELS, INVOKE_CHANNELS, SEND_CHANNELS } from '../../../src/main/ipc/channels';
 
 const CONTRACT = path.resolve(__dirname, '../../../contracts/ipc-channels.ts');
-const EXPECTED_SHA256 = '384fa18152c39e8ecb7b79d8d623d55db82c7c5f42bb1544533f22ddc38d8b67';
+const EXPECTED_SHA256 = 'e0ddca30269505467ceb7f7a1ea68d1c993013f7169ac4c1350a83a8663a76b2';
 
-describe('C-02 3.10.0', () => {
-  it('踰꾩쟾쨌SHA-256쨌梨꾨꼸 ??invoke 86 쨌 send 7 쨌 event 25 = 118)媛 吏?쒖꽌? 媛숇떎', () => {
-    expect(IPC_CONTRACT_VERSION).toBe('3.10.0');
+describe('C-02 3.26.0', () => {
+  it('버전·SHA-256·채널 수(invoke 143 · send 7 · event 37 = 187)가 계약과 일치한다', () => {
+    expect(IPC_CONTRACT_VERSION).toBe('3.26.0');
     const digest = createHash('sha256').update(readFileSync(CONTRACT)).digest('hex');
     expect(digest).toBe(EXPECTED_SHA256);
-    expect(INVOKE_CHANNELS).toHaveLength(86);
+    expect(INVOKE_CHANNELS).toHaveLength(143);
     expect(SEND_CHANNELS).toHaveLength(7);
-    expect(EVENT_CHANNELS).toHaveLength(25);
-    expect(ALL_CHANNELS).toHaveLength(118);
+    expect(EVENT_CHANNELS).toHaveLength(37);
+    expect(ALL_CHANNELS).toHaveLength(187);
+    expect(IPC.setupCancelInstall).toBe('setup:cancel-install');
+    expect(IPC.pushHeadNotify).toBe('push:head-notify');
+    expect(IPC.chatApprovalExpired).toBe('chat:approval-expired');
+    expect(INVOKE_CHANNELS).toContain('setup:cancel-install');
+    expect(EVENT_CHANNELS).toEqual(expect.arrayContaining(['push:head-notify', 'chat:approval-expired']));
+    expect(IPC.remoteHostUsbPair).toBe('remote-host:usb-pair');
+    expect(INVOKE_CHANNELS).toContain('remote-host:usb-pair');
     expect([...ALL_CHANNELS].sort()).toEqual([...Object.values(IPC)].sort());
+    expect(IPC.localAiProbe).toBe('local-ai:probe');
+    expect(INVOKE_CHANNELS).toContain('local-ai:probe');
+    expect(IPC.remoteHostDeviceTrustSet).toBe('remote-host:device-trust-set');
+    expect(IPC.androidBuilderStatus).toBe('android-builder:status');
+    expect(IPC.androidBuilderInstallToolchain).toBe('android-builder:install-toolchain');
+    expect(IPC.androidBuilderRemoveToolchain).toBe('android-builder:remove-toolchain');
+    expect(IPC.androidBuilderBuildApk).toBe('android-builder:build-apk');
+    expect(IPC.androidBuilderProgress).toBe('android-builder:progress');
+    expect(INVOKE_CHANNELS).toEqual(expect.arrayContaining([
+      'remote-host:device-trust-set', 'android-builder:status', 'android-builder:install-toolchain',
+      'android-builder:remove-toolchain', 'android-builder:build-apk',
+    ]));
+    expect(EVENT_CHANNELS).toContain('android-builder:progress');
   });
 
-  it('Wave 2 ?좉퇋 9梨꾨꼸 ?ㅺ? 怨꾩빟 IPC ?곸닔? 媛숇떎', () => {
+  it('Wave 2 신규 9채널 키가 계약 IPC 상수와 같다', () => {
     expect(IPC.appUpdateState).toBe('app:update-state');
     expect(IPC.appUpdateCheck).toBe('app:update-check');
     expect(IPC.appUpdateDownload).toBe('app:update-download');

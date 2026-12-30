@@ -87,7 +87,7 @@ describe('preload getPathForFile', () => {
     expect([...preload.PRELOAD_INVOKE_CHANNELS].sort()).toEqual([...INVOKE_CHANNELS].sort());
     expect([...preload.PRELOAD_SEND_CHANNELS].sort()).toEqual([...SEND_CHANNELS].sort());
     expect([...preload.PRELOAD_EVENT_CHANNELS].sort()).toEqual([...EVENT_CHANNELS].sort());
-    expect(ALL_CHANNELS).toHaveLength(109);
+    expect(ALL_CHANNELS).toHaveLength(187);
     expect(() => (bridge.ipc['invoke'] as (c: string, r: unknown) => unknown)('shell:exec', {})).toThrow();
   });
 });

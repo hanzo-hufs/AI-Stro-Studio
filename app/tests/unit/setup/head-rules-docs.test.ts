@@ -50,11 +50,11 @@ describe('새 프로젝트의 Head 고정 규칙 문서', () => {
     }
   });
 
-  it('START.md §3은 HEAD_RULES.md 참조 한 줄과 R4 질문 형식(논안 + 1안·2안, 필요 시 추천안)을 쓴다', () => {
+  it('START.md §3은 HEAD_RULES.md 참조 한 줄과 R4 질문 형식을 쓴다', () => {
     const start = initialRootDocuments(request('C:\\work\\budget'))['START.md'];
     expect(start).toContain(REFERENCE);
     expect(start).toContain('R1~R4');
-    for (const part of ['**논안**', '**1안**', '**2안**', '추천안']) expect(start).toContain(part);
+    for (const part of ['4~5문장', '6~7문장', '1안·2안·n안', '기타(직접 입력)', 'USER-CHOICE']) expect(start).toContain(part);
     // 옛 형식(① 모호한 지점 ② 선택지 2~3안 ③ 추천안)은 대체됐다.
     expect(start).not.toContain('② 선택지 2~3안');
     expect(start).not.toContain('① 모호한 지점');
@@ -63,12 +63,12 @@ describe('새 프로젝트의 Head 고정 규칙 문서', () => {
     expect(start).toContain('80%');
   });
 
-  it('Head 역할 문서는 HEAD_RULES.md를 따르고 쉬운 설명 원칙을 R4(논안 + 1안·2안)에 맞춘다', () => {
+  it('Head 역할 문서는 HEAD_RULES.md를 따르고 쉬운 설명 원칙을 R4에 맞춘다', () => {
     const docs = initialRootDocuments(request('C:\\work\\budget'));
     const claude = docs['CLAUDE.md']; // 이 프로젝트의 Head
     expect(claude).toContain(REFERENCE);
     expect(claude).toContain('R1~R4');
-    expect(claude).toContain('논안');
+    expect(claude).toContain('논안 및 기계적 라벨 금지');
     expect(claude).toContain('1안·2안');
     expect(claude).not.toContain('③ 선택지+추천안');
   });

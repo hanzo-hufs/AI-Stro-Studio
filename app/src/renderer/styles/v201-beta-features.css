@@ -1,0 +1,63 @@
+/* TASK-527 (Beta 2.0.1): APK 미리보기 · Android 화면 도킹 · Set-UP 대형 입력창 · 원격 프로젝트 레일.
+ * DEC-33: 색은 tokens.css 변수만 사용한다. */
+
+/* ── 공통 안내 문구 ── */
+.v201-msg { margin: 0; padding: 6px 10px; border-radius: var(--radius-sm); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.v201-msg.is-ok { background: var(--sem-success-bg); color: var(--sem-success); }
+.v201-msg.is-err { background: var(--sem-danger-bg); color: var(--sem-danger); }
+.v201-msg.is-busy { background: var(--sem-progress-bg); color: var(--sem-progress); }
+
+/* ── APK 미리보기 ── */
+.v201-apk { height: 100%; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+.v201-apk-card { padding: 14px; border: 1px solid var(--line-hair); border-radius: var(--radius-lg); background: var(--bg-card); }
+.v201-apk-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+.v201-apk-title { font-size: var(--fs-lg); overflow-wrap: anywhere; }
+.v201-apk-kv { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 8px 12px; margin: 0; font-size: var(--fs-md); }
+.v201-apk-kv dt { color: var(--text-muted); }
+.v201-apk-kv dd { margin: 0; overflow-wrap: anywhere; }
+.v201-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.v201-field { display: flex; align-items: center; gap: 8px; font-size: var(--fs-sm); }
+.v201-field .select { flex: 1; min-width: 0; }
+
+/* ── Android 화면 도킹 ── */
+/* 작업 트리처럼 인스펙터가 없는 화면에서도 도킹 칸을 만든다. */
+.inset-canvas.with-preview.full-wide { grid-template-columns: minmax(0, 1fr) minmax(340px, 46%); }
+.v201-dock > .v201-msg { margin: 8px 10px 0; }
+.v201-dock-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--line-hair); }
+.select.v201-dock-device { flex: 1 1 160px; min-width: 0; width: auto; }
+.v201-dock-stage { flex: 1; min-height: 0; padding: 10px; overflow: hidden; text-align: center; background: var(--bg-shell); }
+.v201-dock-empty { display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; }
+.v201-dock-empty p { margin: 0; }
+/* 화면 요소는 기기 비율을 그대로 유지해야 포인터 좌표가 정확하다(여백을 요소 안에 만들지 않는다). */
+.v201-dock-screen { display: inline-block; vertical-align: top; width: auto; height: auto; max-width: 100%; max-height: 100%; border-radius: var(--radius-md); user-select: none; }
+.v201-dock-screen.is-live { touch-action: none; cursor: pointer; }
+.v201-dock-keys { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; padding: 8px 10px; border-top: 1px solid var(--line-hair); }
+
+/* ── Set-UP 답변 입력창 (기존 .setup-composer·.textarea보다 우선하도록 클래스를 겹쳐 쓴다) ── */
+.setup-composer.v201-setup-composer { flex-direction: column; align-items: stretch; padding: 10px; border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: var(--bg-card); }
+.setup-composer.v201-setup-composer.is-drag-over { border-color: var(--accent); background: var(--accent-soft); }
+/* field-sizing: 내용에 맞춰 자동으로 늘어난다. 사용자가 모서리를 끌면 그 높이를 따른다. */
+.textarea.v201-setup-answer { flex: none; field-sizing: content; min-height: 96px; max-height: 60vh; resize: vertical; font-size: var(--fs-body); }
+.v201-setup-composer-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.v201-setup-composer-bar .setup-hint { flex: 1 1 200px; }
+.v201-setup-count { font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--text-muted); }
+.v201-setup-files { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.v201-setup-file { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 3px 8px; border: 1px solid var(--line-hair); border-radius: var(--radius-pill); background: var(--bg-elevated); font-size: var(--fs-sm); }
+.v201-setup-file-name { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.v201-setup-refs { margin-top: 12px; font-size: var(--fs-sm); }
+.v201-setup-refs ul { margin: 6px 0 0; padding-left: 18px; }
+/* 선택 항목은 비어 있어도 경고로 보이지 않게 한다. */
+.setup-axis-chip.is-missing.is-optional { background: transparent; color: var(--text-muted); border-color: var(--line-hair); }
+.setup-axis-optional { font-weight: var(--fw-regular); }
+
+/* ── 원격 프로젝트 레일 ── */
+.v201-rail-remote { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.v201-rail-remote-badge { font-size: var(--fs-meta); color: var(--text-muted); white-space: nowrap; }
+.proj-btn.v201-rail-remote-btn { border-style: dashed; }
+.proj-btn[draggable="true"] { cursor: grab; }
+.proj-btn.is-dragging { opacity: 0.55; cursor: grabbing; }
+.proj-btn.is-drag-over-before { box-shadow: 0 -3px 0 var(--accent); }
+.proj-btn.is-drag-over-after { box-shadow: 0 3px 0 var(--accent); }
+/* 원격 프로젝트 미선택·연결 대기·로컬 프로젝트 0개일 때의 2칸 화면(레일 + 안내 카드). */
+.studio-shell.v201-remote-workspace { grid-template-columns: 54px minmax(0, 1fr); }
+.v201-remote-project { padding: 14px; overflow-wrap: anywhere; min-width: 0; min-height: 0; overflow-y: auto; }

@@ -312,7 +312,7 @@ describe('REQ-4 app-services 최소 배선', () => {
     expect(APP_SERVICES).toContain('getDynamicModelCatalogSnapshot');
     expect(APP_SERVICES).toContain('applyRestructureMcpBindings');
     expect(APP_SERVICES).toContain('mcpServerIds');
-    expect(APP_SERVICES).toContain("void dynamicModelCatalog.refreshAgyModels().catch(() => undefined)");
+    expect(APP_SERVICES).toContain("void dynamicModelCatalog.refreshAllProviders().catch(() => undefined)");
   });
 });
 

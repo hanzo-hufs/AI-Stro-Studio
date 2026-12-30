@@ -53,7 +53,8 @@ export interface RestructureDeps {
    * 역할 변경을 실제로 적용한다(제안이 있으면 수락 처리까지). 던져도 서비스가 `failed`로 복구한다.
    * `before`는 서비스가 스냅샷을 남길 때 쓴 역할 구성이다 — 호출부가 프로젝트 편집 잠금 안에서 현재 역할이 이와 다른 것을 발견하면(그 사이 사용자가 직접 바꿈) 그 구성도 따로 기록해야 한다.
    */
-  readonly execute: (job: RestructureJob, before: readonly ProjectRoleSpec[]) => Promise<RestructureExecuteResult>;
+  readonly execute: (job: RestructureJob, before: readonly ProjectRoleSpec[], signal: AbortSignal) => Promise<RestructureExecuteResult>;
+  readonly executeTimeoutMs?: number;
   readonly push: (state: RestructureStatePayload) => void;
   readonly now?: () => Date;
   /** 동결이 풀린 직후(`completed`·`failed`) 호출 — 보류했던 자동 배정을 다시 시도하는 데 쓴다. */
@@ -143,6 +144,7 @@ const TOTAL_STEPS = 3;
 
 export function createRestructureService(deps: RestructureDeps) {
   const now = deps.now ?? (() => new Date());
+  const executeTimeoutMs = deps.executeTimeoutMs ?? 60_000;
   const states = new Map<string, RestructureStatePayload>();
   const scheduledJobs = new Map<string, RestructureJob>();
   /** 같은 프로젝트의 apply 호출이 겹쳐 들어와도 한 번에 하나만 처리한다(검사 중 await 사이의 틈을 막는다). */
@@ -151,10 +153,20 @@ export function createRestructureService(deps: RestructureDeps) {
 
   const idle = (projectId: string): RestructureStatePayload => ({ projectId, phase: 'idle', proposalId: null, summary: '', frozen: false, updatedAt: now().toISOString(), error: null });
 
+  function reportError(scope: string, error: unknown, projectId: string): void {
+    try { deps.onError?.(scope, error, { projectId }); }
+    catch { /* 보고 콜백 오류와 개편 상태 전이를 분리한다. */ }
+  }
+
+  function thaw(projectId: string): void {
+    try { deps.onThaw?.(projectId); }
+    catch (error) { reportError('restructure.thaw', error, projectId); }
+  }
+
   function publish(state: RestructureStatePayload): RestructureStatePayload {
     states.set(state.projectId, state);
     try { deps.push(state); }
-    catch (error) { deps.onError?.('restructure.push', error, { projectId: state.projectId }); }
+    catch (error) { reportError('restructure.push', error, state.projectId); }
     return state;
   }
 
@@ -181,30 +193,42 @@ export function createRestructureService(deps: RestructureDeps) {
     finally { if (historyWrites.get(projectId) === run) historyWrites.delete(projectId); }
   }
 
-  /** 개편 한 건을 실행한다: running(동결) → 스냅샷 → 적용 → completed/failed(동결 해제). */
+  async function executeWithTimeout(job: RestructureJob, before: readonly ProjectRoleSpec[]): Promise<RestructureExecuteResult> {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<RestructureExecuteResult>((resolve) => {
+      timer = setTimeout(() => {
+        const message = '조직 개편 실행 시간이 초과되었습니다. 현재 역할 구성을 확인해 주세요.';
+        resolve({ ok: false, project: null, error: message });
+        controller.abort(new Error(message));
+      }, executeTimeoutMs);
+    });
+    try { return await Promise.race([timeout, deps.execute(job, before, controller.signal)]); }
+    finally { clearTimeout(timer); }
+  }
+
+  /** 동결 상태에서 역할 스냅샷을 기록하고 개편 결과에 따라 동결을 해제한다. */
   async function run(job: RestructureJob, before: ProjectSummary): Promise<Apply['response']> {
     const { projectId } = job;
     const proposalId = job.proposalId ?? null;
     const fail = (message: string, project: ProjectSummary | null = before): Apply['response'] => {
       const state = publish({ projectId, phase: 'failed', proposalId, summary: '조직 개편에 실패했습니다.', frozen: false, updatedAt: now().toISOString(), error: message });
-      deps.onThaw?.(projectId);
       return { ok: false, state, project, error: message };
     };
     publish({ projectId, phase: 'running', proposalId, summary: '조직 개편을 실행하는 중입니다.', step: { current: 1, total: TOTAL_STEPS, label: '현재 역할 구성 기록' }, frozen: true, updatedAt: now().toISOString(), error: null });
     try {
       try { await recordSnapshot(projectId, before.roles, proposalId); }
       catch (error) {
-        deps.onError?.('restructure.snapshot', error, { projectId });
+        reportError('restructure.snapshot', error, projectId);
         return fail('현재 역할 구성을 기록하지 못해 개편을 중단했습니다. 역할은 바뀌지 않았습니다.');
       }
       publish({ projectId, phase: 'running', proposalId, summary: '조직 개편을 실행하는 중입니다.', step: { current: 2, total: TOTAL_STEPS, label: '새 역할 구성 적용' }, frozen: true, updatedAt: now().toISOString(), error: null });
-      const result = await deps.execute(job, before.roles);
+      const result = await executeWithTimeout(job, before.roles);
       if (!result.ok) return fail(result.error ?? '조직 개편을 적용하지 못했습니다.', result.project ?? before);
       const state = publish({ projectId, phase: 'completed', proposalId, summary: '조직 개편이 완료되었습니다.', step: { current: TOTAL_STEPS, total: TOTAL_STEPS, label: '완료' }, frozen: false, updatedAt: now().toISOString(), error: null });
-      deps.onThaw?.(projectId);
       return { ok: true, state, project: result.project ?? before, error: null };
     } catch (error) {
-      deps.onError?.('restructure.execute', error, { projectId });
+      reportError('restructure.execute', error, projectId);
       return fail('조직 개편 중 오류가 발생했습니다. 역할 구성을 확인해 주세요.');
     }
   }
@@ -228,6 +252,7 @@ export function createRestructureService(deps: RestructureDeps) {
     // 실행 중이거나 다른 호출이 처리 중이면 거부한다(동결 중 중복 호출).
     if (stateOf(projectId).phase === 'running' || claimed.has(projectId)) return reject(projectId, '조직 개편이 이미 진행 중입니다. 끝난 뒤 다시 시도해 주세요.');
     claimed.add(projectId);
+    let started = false;
     try {
       if (request.irreversibleAck !== true) return reject(projectId, '조직 개편은 되돌릴 수 없습니다. 불가역 확인이 있어야 실행하거나 예약할 수 있습니다.');
       if (action === 'schedule' && stateOf(projectId).phase === 'scheduled') return reject(projectId, '이미 예약된 조직 개편이 있습니다. 취소한 뒤 다시 예약해 주세요.');
@@ -277,9 +302,11 @@ export function createRestructureService(deps: RestructureDeps) {
         return { ok: true, state, project, error: null };
       }
       scheduledJobs.delete(projectId); // 예약이 있었어도 지금 실행으로 대체한다
+      started = true;
       return await run(job, project);
     } finally {
       claimed.delete(projectId);
+      if (started) thaw(projectId);
     }
   }
 
@@ -289,6 +316,7 @@ export function createRestructureService(deps: RestructureDeps) {
     if (job === undefined || stateOf(projectId).phase !== 'scheduled' || claimed.has(projectId) || deps.hasBusySession(projectId)) return;
     scheduledJobs.delete(projectId);
     claimed.add(projectId);
+    let started = false;
     try {
       let project: ProjectSummary | null;
       try {
@@ -307,12 +335,14 @@ export function createRestructureService(deps: RestructureDeps) {
         publish({ projectId, phase: 'failed', proposalId: job.proposalId ?? null, summary: '조직 개편에 실패했습니다.', frozen: false, updatedAt: now().toISOString(), error: RESTRUCTURE_DRIFT_MESSAGE });
         return;
       }
+      started = true;
       await run(job, project);
     } catch (error) {
       deps.onError?.('restructure.idle', error, { projectId });
       publish({ projectId, phase: 'failed', proposalId: job.proposalId ?? null, summary: '조직 개편에 실패했습니다.', frozen: false, updatedAt: now().toISOString(), error: '예약된 조직 개편을 실행하지 못했습니다.' });
     } finally {
       claimed.delete(projectId);
+      if (started) thaw(projectId);
     }
   }
 

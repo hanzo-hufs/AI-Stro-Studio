@@ -208,7 +208,11 @@ function rooftopX(scene: OfficeScene): { x: number; y: number; w: number } {
 
 function liberation(px: Px, scene: OfficeScene, tod: TimeOfDay): void {
   const { x, y, w } = rooftopX(scene);
-  drawIndependenceGate(px, 352, 118, tod);
+  if (scene.layoutKind === 'portrait') {
+    drawIndependenceGate(px, scene.grave.x + 70, scene.grave.y - 4, tod);
+  } else {
+    drawIndependenceGate(px, 352, 118, tod);
+  }
   drawKoreanFlag(px, x + Math.floor(w * 0.54), y - 3);
   tree(px, x + w - 34, y - 26, 'liberation', tod);
   if (tod !== 'night') {
@@ -216,8 +220,10 @@ function liberation(px: Px, scene: OfficeScene, tod: TimeOfDay): void {
     px(49, 12, 3, 2, WHITE);
     px(163, 26, 5, 2, WHITE);
     px(164, 24, 3, 2, WHITE);
-    px(278, 14, 5, 2, WHITE);
-    px(279, 13, 3, 2, WHITE);
+    if (scene.layoutKind !== 'portrait') {
+      px(278, 14, 5, 2, WHITE);
+      px(279, 13, 3, 2, WHITE);
+    }
   }
   if (tod !== 'day') {
     const tx = x + Math.floor(w * 0.54) - 22;
@@ -257,10 +263,15 @@ function hangul(px: Px, scene: OfficeScene, tod: TimeOfDay): void {
 
 function seollal(px: Px, scene: OfficeScene, tod: TimeOfDay): void {
   const { x, y, w } = rooftopX(scene);
-  drawBangpaeyeon(px, 344, 18, tod);
-  drawBangpaeyeon(px, 382, 46, tod);
-  px(304, 46, 40, 1, 'rgba(241, 245, 249, 0.55)');
-  px(322, 46, 60, 1, 'rgba(241, 245, 249, 0.45)');
+  if (scene.layoutKind === 'portrait') {
+    drawBangpaeyeon(px, scene.worldW - 60, 6, tod);
+    drawBangpaeyeon(px, scene.worldW - 26, 12, tod);
+  } else {
+    drawBangpaeyeon(px, 344, 18, tod);
+    drawBangpaeyeon(px, 382, 46, tod);
+    px(304, 46, 40, 1, 'rgba(241, 245, 249, 0.55)');
+    px(322, 46, 60, 1, 'rgba(241, 245, 249, 0.45)');
+  }
   for (let lx = x + 70; lx < x + w - 30; lx += 22) {
     px(lx + 2, y - 17, 2, 2, GOLD);
     px(lx, y - 15, 6, 5, RED);
@@ -399,7 +410,9 @@ function newyear(px: Px, scene: OfficeScene, tod: TimeOfDay): void {
   px(x + Math.floor(w * 0.58), y - 16, 2, 13, 'rgb(203, 213, 225)');
   px(x + Math.floor(w * 0.58) - 11, y - 19, 24, 4, 'rgb(14, 165, 233)');
   tree(px, x + w - 28, y - 26, 'newyear', tod);
-  const bursts: ReadonlyArray<readonly [number, number]> = [[366, 28], [218, 18]];
+  const bursts: ReadonlyArray<readonly [number, number]> = scene.layoutKind === 'portrait'
+    ? [[scene.worldW - 44, 22], [154, 16]]
+    : [[366, 28], [218, 18]];
   const cols = [RED, GOLD, 'rgb(92, 200, 255)', PURPLE];
   bursts.forEach(([fx, fy], bi) => {
     for (let k = 0; k < 8; k += 1) {

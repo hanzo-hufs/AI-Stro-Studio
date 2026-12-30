@@ -32,21 +32,26 @@ export function createAwayNotice(deps: AwayNoticeDeps) {
   let disposed = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
 
-  async function flush(): Promise<void> {
-    if (disposed || sending || pending === null || deps.isStopped()) return;
+  async function flush(): Promise<boolean> {
+    if (disposed || pending === null || deps.isStopped()) return false;
+    if (sending) return true;
     const head = deps.activeHead();
-    if (head?.sessionId == null || head.state !== 'IDLE_PROMPT') return;
+    if (head?.sessionId == null || head.state !== 'IDLE_PROMPT') return false;
     const notice = pending;
     sending = true;
+    let delivered = false;
     try {
       const result = await deps.send(head.sessionId, buildAwayNotice(notice.settings));
-      if (pending === notice && result.accepted) pending = null;
+      if (pending === notice && result.accepted) {
+        pending = null;
+        delivered = true;
+      }
       // 유휴 신호가 드라이버의 sendTurn 정리보다 먼저 올 수 있다.
       if (pending === notice && !result.accepted && result.reason === 'busy' && retry === undefined) {
         retry = setTimeout(() => {
           retry = undefined;
           void flush();
-        }, 250);
+        }, 40);
         retry.unref();
       }
     } catch (error) {
@@ -54,7 +59,11 @@ export function createAwayNotice(deps: AwayNoticeDeps) {
     } finally {
       sending = false;
     }
-    if (pending !== null && pending !== notice) await flush();
+    if (pending !== null && pending !== notice) {
+      const followUp = await flush();
+      return delivered || followUp;
+    }
+    return delivered;
   }
 
   return {
@@ -64,7 +73,10 @@ export function createAwayNotice(deps: AwayNoticeDeps) {
         return Promise.resolve();
       }
       pending = { settings: next };
-      return flush();
+      return flush().then(() => undefined);
+    },
+    hasPending(): boolean {
+      return !disposed && (pending !== null || sending);
     },
     flush,
     dispose(): void {

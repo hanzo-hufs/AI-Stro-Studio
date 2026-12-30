@@ -12,7 +12,6 @@ import { MCP_SENSITIVE_STRIP_ENV_KEYS, sanitizeMcpChildEnv } from '../../src/mai
 import { createAssetRegistry } from '../../src/main/preview/asset-registry';
 import { createIsolatedViewManager, type ViewLike } from '../../src/main/preview/isolated-view';
 import { readPreviewStaticAsset } from '../../src/main/preview/safe-path';
-import { createHeadChatBridge, parseDiscordCallMarker } from '../../src/main/remote-approval/discord/head-chat-bridge';
 import { extractResearchCitations } from '../../src/renderer/logic/deep-research-viewer';
 // @ts-expect-error ESM .mjs 검증 스크립트 타입 선언 없음
 import { verifyPublicHygiene as verifyPublicHygieneRaw } from '../../scripts/verify-public-hygiene.mjs';
@@ -174,64 +173,6 @@ describe('SEC-02 & SEC-09: verifyPublicHygiene Allowlist 전수 스캔 및 일�
     const res = verifyPublicHygiene(root, ['app/package.json', 'kit/.env']);
     expect(res.ok).toBe(false);
     expect(res.violations.some((v) => v.includes('[ENV]') && v.includes('kit/.env'))).toBe(true);
-  });
-});
-
-describe('SEC-03 & SEC-10: Discord 호출 코드펜스 무시 · 부재중 정책 · 멘션 무력화', () => {
-  const baseSettings: RemoteApprovalSettings = {
-    enabled: true,
-    chatBridgeEnabled: true,
-    chatBridgeAwayOnly: true,
-    channelId: '123456789012345678',
-    allowedUserIds: ['987654321098765432'],
-    autoRejectMinutes: 5,
-  };
-
-  it('코드펜스 및 4칸 들여쓰기 코드 블록 내부의 DISCORD-CALL 마커는 무시한다', () => {
-    const fenced = '설명:\n```md\n<!-- DISCORD-CALL: {"reason":"인용 테스트"} -->\n```\n끝';
-    expect(parseDiscordCallMarker(fenced)).toBeNull();
-    const tilde = '~~~\n<!-- DISCORD-CALL: {"reason":"틸드 테스트"} -->\n~~~';
-    expect(parseDiscordCallMarker(tilde)).toBeNull();
-    const indented = '예시:\n    <!-- DISCORD-CALL: {"reason":"들여쓰기 테스트"} -->';
-    expect(parseDiscordCallMarker(indented)).toBeNull();
-
-    const real = '확인이 필요합니다.\n<!-- DISCORD-CALL: {"reason":"배포 승인 필요"} -->';
-    expect(parseDiscordCallMarker(real)).toEqual({ reason: '배포 승인 필요', kind: 'explicit' });
-  });
-
-  it('chatBridgeAwayOnly=true && 자리비움 OFF 상태에서는 callUser를 차단하고 ON일 때만 발송한다', async () => {
-    let away = false;
-    const sent: Array<{ content: string; allowed_mentions: unknown }> = [];
-    const bridge = createHeadChatBridge({
-      settings: () => baseSettings,
-      botUserId: () => '111111111111111111',
-      isEstopActive: () => false,
-      isAwayActive: () => away,
-      askHead: async () => 'ok',
-      rest: {
-        createMessage: async (_ch, body) => {
-          sent.push(body as { content: string; allowed_mentions: unknown });
-          return { id: '1' } as never;
-        },
-      },
-      now: () => 1_700_000_000_000,
-      audit: () => {},
-      onError: () => {},
-    });
-
-    const blocked = await bridge.callUser('테스트');
-    expect(blocked).toBe(false);
-    expect(sent).toHaveLength(0);
-
-    away = true;
-    const ok = await bridge.callUser('@\u200Beveryone <@&123456789012345678> <@222222222222222222> 확인');
-    expect(ok).toBe(true);
-    expect(sent).toHaveLength(1);
-    const content = sent[0]!.content;
-    expect(content).not.toContain('@everyone');
-    expect(content).not.toContain('<@&123456789012345678>');
-    expect(content).not.toContain('<@222222222222222222>');
-    expect(content).toContain('<@987654321098765432>');
   });
 });
 

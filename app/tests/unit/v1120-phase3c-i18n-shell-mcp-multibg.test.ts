@@ -134,7 +134,7 @@ describe('TASK-470 REQ-1: TitleBar · ProjectRail · OrgSidebar 한/영 i18n 전
       onEstop: () => undefined,
     };
     const koHtml = renderToStaticMarkup(createElement(OrgSidebar, baseProps));
-    expect(koHtml).toContain('오피스 뷰 (Live)');
+    expect(koHtml).toContain('2D 오피스');
     expect(koHtml).toContain('작업 트리');
     expect(koHtml).toContain('통합 컨펌함');
     expect(koHtml).toContain('긴급 정지 (E-STOP)');
@@ -169,11 +169,11 @@ describe('TASK-470 REQ-2: McpToolboxPanel 검색/필터 · 1클릭 추천 템플
     expect(html).toContain('무료 · 키 불필요');
     expect(html).toContain('활성화됨');
     expect(html).toContain('읽기 전용');
-    expect(html).toContain('추천 커뮤니티 MCP · 1클릭 추가');
+    expect(html).toContain('추천 커뮤니티 MCP');
     expect(html).toContain('Sequential Thinking');
     expect(html).toContain('MCP Everything');
     expect(html).toContain('추가됨');
-    expect(html).toContain('1클릭 추가');
+    expect(html).toContain('바로 추가');
     expect(html).not.toMatch(/type="password"/i);
     expect(html).not.toMatch(/\bstyle\s*=/);
 

@@ -80,10 +80,32 @@ export function createSessionService(deps: SessionServiceDeps) {
     return manager;
   }
 
+  function hasUnlocated(): boolean {
+    for (const t of tracked.values()) if (t.tailPath === null) return true;
+    return false;
+  }
+
+  /** 기록 파일을 아직 찾지 못한 추적 세션이 있을 때만 1초 타이머를 둔다(유휴 깨어남 0회). */
+  function syncTimer(): void {
+    const wanted = deps.startTimers !== false && manager !== null && hasUnlocated();
+    if (wanted && timer === null) {
+      timer = setInterval(() => void tickTranscripts(), 1_000);
+      timer.unref?.();
+    } else if (!wanted && timer !== null) {
+      clearInterval(timer);
+      timer = null;
+    }
+  }
+
+  function untrack(sessionId: string): void {
+    tracked.delete(sessionId);
+    syncTimer();
+  }
+
   function track(info: SessionInfo): void {
-    if (!info.sessionRef) tracked.set(info.id, {
-      id: info.id, cli: info.cli, cwd: info.cwd, startedAt: now(), tailPath: null,
-    });
+    if (info.sessionRef) return;
+    tracked.set(info.id, { id: info.id, cli: info.cli, cwd: info.cwd, startedAt: now(), tailPath: null });
+    syncTimer();
   }
 
   function claimed(filePath: string, except: string): boolean {
@@ -95,7 +117,7 @@ export function createSessionService(deps: SessionServiceDeps) {
   async function tickOne(t: Tracked): Promise<void> {
     if (t.tailPath !== null) return;
     if (now() - t.startedAt >= locateTimeoutMs) {
-      tracked.delete(t.id);
+      untrack(t.id);
       return;
     }
     const found = await deps.adapters.get(t.cli)?.transcript.locate(t.cwd, manager?.get(t.id)?.sessionRef ?? null);
@@ -106,6 +128,7 @@ export function createSessionService(deps: SessionServiceDeps) {
     if (ref === null) return;
     manager?.setSessionRef(t.id, ref);
     t.tailPath = found;
+    syncTimer();
   }
 
   async function tickTranscripts(): Promise<void> {
@@ -124,7 +147,7 @@ export function createSessionService(deps: SessionServiceDeps) {
     },
     onState({ sessionId, to }) {
       deps.push('session:state', { sessionId, state: to });
-      if (to === 'EXITED') tracked.delete(sessionId);
+      if (to === 'EXITED') untrack(sessionId);
     },
     onModelSwitch(payload) {
       deps.push('model:switch-state', payload);
@@ -201,10 +224,7 @@ export function createSessionService(deps: SessionServiceDeps) {
     events,
     bind(m: SessionManagerLike): void {
       manager = m;
-      if (deps.startTimers !== false && timer === null) {
-        timer = setInterval(() => void tickTranscripts(), 1_000);
-        timer.unref?.();
-      }
+      syncTimer();
     },
     create,
     track,
@@ -219,9 +239,8 @@ export function createSessionService(deps: SessionServiceDeps) {
     list: (): SessionInfo[] => manager?.list() ?? [],
     stats: () => ({ ...stats }),
     async disposeAll(): Promise<void> {
-      if (timer !== null) clearInterval(timer);
-      timer = null;
       tracked.clear();
+      syncTimer();
       if (manager !== null) await manager.disposeAll();
     },
   };

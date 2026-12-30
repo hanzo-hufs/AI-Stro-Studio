@@ -244,17 +244,18 @@ describe('TASK-358 REQ-1 — dynamic-models.ts 순수 유틸', () => {
     expect(normalizeCustomModelId('a'.repeat(81))).toBeNull();
   });
 
-  it('mergeDynamicModelOptions: currentModel → baseModels → dynamicModels 순으로 중복 제거 병합한다', () => {
+  it('mergeDynamicModelOptions: dynamicModels 존재 시 currentModel → dynamicModels → baseModels 순으로 중복 제거 병합하고, 비어 있으면 baseModels를 유지한다', () => {
     expect(
       mergeDynamicModelOptions(
         ['gemini-4-neon', 'gemini-helium'],
         ['gemini-helium', 'gemini-5-alpha', '  ', 'gemini-5-alpha'],
         'custom-active',
       ),
-    ).toEqual(['custom-active', 'gemini-4-neon', 'gemini-helium', 'gemini-5-alpha']);
+    ).toEqual(['custom-active', 'gemini-helium', 'gemini-5-alpha', 'gemini-4-neon']);
 
-    expect(mergeDynamicModelOptions(['a', 'b'], ['c', 'a'], '   ')).toEqual(['a', 'b', 'c']);
-    expect(mergeDynamicModelOptions(['a', 'b'], ['b', 'c'])).toEqual(['a', 'b', 'c']);
+    expect(mergeDynamicModelOptions(['a', 'b'], ['c', 'a'], '   ')).toEqual(['c', 'a', 'b']);
+    expect(mergeDynamicModelOptions(['a', 'b'], ['b', 'c'])).toEqual(['b', 'c', 'a']);
+    expect(mergeDynamicModelOptions(['a', 'b'], [], 'custom')).toEqual(['custom', 'a', 'b']);
   });
 });
 

@@ -13,7 +13,7 @@ describe('preview-links', () => {
   it('파싱한 PREVIEW 경로는 자동 열기 대상으로 표시하고 주석은 본문에서 숨긴다', () => {
     const parsed = parsePreviewLinks('시안입니다.\n<!-- PREVIEW: ./out/demo.html -->\n확인해 주세요.');
 
-    expect(parsed.links).toEqual([{ path: './out/demo.html', kind: 'web', automatic: true }]);
+    expect(parsed.links).toEqual([{ path: './out/demo.html', kind: 'web', automatic: true, featured: true }]);
     expect(parsed.markdown).not.toContain('PREVIEW');
   });
 
@@ -44,8 +44,8 @@ describe('preview-links', () => {
     ['media/theme.flac', 'audio'],
     ['logs/run.log', 'text'],
   ] as const)('%s 경로는 %s 종류로 인식한다(주석·본문)', (path, kind) => {
-    expect(parsePreviewLinks(`<!-- PREVIEW: ${path} -->`).links).toEqual([{ path, kind, automatic: true }]);
-    expect(parsePreviewLinks(`결과는 ${path} 입니다.`).links).toEqual([{ path, kind, automatic: false }]);
+    expect(parsePreviewLinks(`<!-- PREVIEW: ${path} -->`).links).toEqual([{ path, kind, automatic: true, featured: true }]);
+    expect(parsePreviewLinks(`결과는 ${path} 입니다.`).links).toEqual([{ path, kind, automatic: false, featured: false }]);
   });
 
   it('모르는 확장자와 URL은 여전히 링크로 만들지 않는다(DEC-430: 드라이브 절대 경로는 허용)', () => {
@@ -131,7 +131,7 @@ describe('preview-links', () => {
     it('[라벨.html](file:///C:/...) → 링크 대상 1건만, 베어 라벨은 후보가 아니다', () => {
       const md = `[work-tree-discussions-draft.html](file:///${TARGET})`;
       expect(paths(md)).toEqual([TARGET]);
-      expect(parsePreviewLinks(md).links[0]).toEqual({ path: TARGET, kind: 'web', automatic: false });
+      expect(parsePreviewLinks(md).links[0]).toEqual({ path: TARGET, kind: 'web', automatic: false, featured: true });
     });
 
     it('%20 디코딩과 #L10-L20 조각 제거', () => {

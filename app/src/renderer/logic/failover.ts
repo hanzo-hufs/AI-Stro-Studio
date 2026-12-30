@@ -29,7 +29,7 @@ export const DEFAULT_BODY_PRIORITY: readonly CliId[] = ['agy', 'claude', 'codex'
 export const HANDOVER_TURNS_RANGE = { min: 1, max: 30 } as const;
 
 export const TAKEOVER_MODE_OPTIONS: readonly { readonly id: HeadFailoverMode; readonly label: string; readonly hint: string }[] = [
-  { id: 'confirm', label: '1클릭 확인', hint: '원래 Head 한도가 소진되면 취임 제안 카드를 띄웁니다(기본).' },
+  { id: 'confirm', label: '확인 후 전환', hint: '원래 Head 한도가 소진되면 취임 제안 카드를 띄웁니다(기본).' },
   { id: 'auto', label: '완전 자동', hint: '한도가 소진되면 확인 없이 바로 취임시킵니다. 초고비용 모델은 자동 취임하지 않습니다(G-19).' },
   { id: 'manual', label: '수동 전용', hint: '자동 제안 없이 사용자가 직접 [권한대행 시작]을 누를 때만 취임합니다.' },
 ];

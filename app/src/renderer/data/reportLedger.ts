@@ -9,6 +9,8 @@ import { useSyncExternalStore } from 'react';
 import type { HubEvent } from '../../../contracts/hub-events';
 import { EMPTY_LEDGER, applyHubEventToLedger, type Ledger } from '../logic/report-ledger';
 
+/** TASK-731(GM15): 메모리에 남기는 프로젝트 장부 상한. 넘으면 가장 오래 쓰지 않은 프로젝트부터 내린다. */
+export const LEDGER_PROJECT_LIMIT = 16;
 const ledgers = new Map<string, Ledger>();
 const listeners = new Set<() => void>();
 let activeProjectId: string | null = null;
@@ -21,12 +23,22 @@ export function getLedger(projectId: string): Ledger {
   return ledgers.get(projectId) ?? EMPTY_LEDGER;
 }
 
+/** Map 삽입 순서를 최근 사용 순서로 쓴다. 화면에 열린 프로젝트의 장부는 내리지 않는다. */
+function touchLedger(projectId: string, ledger: Ledger): void {
+  ledgers.delete(projectId);
+  ledgers.set(projectId, ledger);
+  for (const key of ledgers.keys()) {
+    if (ledgers.size <= LEDGER_PROJECT_LIMIT) break;
+    if (key !== activeProjectId && key !== projectId) ledgers.delete(key);
+  }
+}
+
 /** `hub:event`를 그 프로젝트의 장부에 반영한다. 바뀐 것이 있을 때만 구독자에게 알린다. */
 export function recordLedgerEvent(projectId: string, event: HubEvent, now: number = Date.now()): void {
   const prior = getLedger(projectId);
   const next = applyHubEventToLedger(prior, event, now);
   if (next === prior) return;
-  ledgers.set(projectId, next);
+  touchLedger(projectId, next);
   if (projectId === activeProjectId) emit();
 }
 
@@ -34,6 +46,8 @@ export function recordLedgerEvent(projectId: string, event: HubEvent, now: numbe
 export function activateLedgerProject(projectId: string): void {
   if (activeProjectId === projectId) return;
   activeProjectId = projectId;
+  const ledger = ledgers.get(projectId);
+  if (ledger !== undefined) touchLedger(projectId, ledger);
   emit();
 }
 

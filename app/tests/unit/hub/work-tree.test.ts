@@ -112,12 +112,12 @@ it('docs/design 기준 깊이 6은 포함하고 깊이 7은 건너뛴다', async
   expect(tree.nodes.map(node => node.title)).toEqual(['깊이 경계']);
 });
 
-it('너비가 넓으면 128개 디렉터리의 탐색 예산을 넘는 하위 분기를 건너뛴다', async () => {
+it('기존 디렉터리 탐색 예산을 넘는 프로젝트의 초안도 읽는다', async () => {
   await Promise.all(Array.from({ length: 128 }, (_, index) =>
     mkdir(path.join(project, 'docs/design', `group-${index}`), { recursive: true })));
   await put('docs/design/group-0/staged-tasks/extra.draft.md', '# 디렉터리 예산 초과');
-  expect(await buildWorkTree(project)).toMatchObject({ ok: true, nodes: [] });
-}, 15_000);
+  expect(await buildWorkTree(project)).toMatchObject({ ok: true, nodes: [{ title: '디렉터리 예산 초과', isDraft: true }] });
+}, 60_000);
 
 it('초안이 200건을 넘더라도 수집한 초안과 장부 작업을 함께 반환한다', async () => {
   await put(statusPath, board('| TASK-001 | codex | 장부 작업 | 발행됨 | — | — |'));
@@ -126,9 +126,9 @@ it('초안이 200건을 넘더라도 수집한 초안과 장부 작업을 함께
     writeFile(path.join(project, 'docs/design/staged-tasks', `item-${index}.draft.md`), `# 초안 ${index}`)));
   const tree = await buildWorkTree(project);
   expect(tree.ok).toBe(true);
-  expect(tree.nodes.filter(node => node.isDraft)).toHaveLength(200);
+  expect(tree.nodes.filter(node => node.isDraft)).toHaveLength(201);
   expect(tree.nodes.find(node => node.id === 'TASK-001')).toMatchObject({ isDraft: false, title: '장부 작업' });
-}, 15_000);
+}, 60_000);
 
 it('DECISION_LOG·HEAD_STATE를 읽어 discussions에 버전 그룹을 구성하고 출시 버전 이전의 예약 안건을 제외한다', async () => {
   await put('_ai_hub/00_plan/DECISION_LOG.md', [

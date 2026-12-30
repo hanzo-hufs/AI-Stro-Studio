@@ -11,6 +11,7 @@ import type { AiId, HubEvent } from '../../../contracts/hub-events';
 import type { ProjectRoleSpec } from '../../../contracts/ipc-channels';
 import { normalizeSelection } from './model-ids';
 import { matchEquivalentModel } from '../failover/model-tier-matcher';
+import { shouldAutoAllowHighCostDispatch, type HighCostDispatchPolicy } from '../failover/custom-permission';
 
 export type TaskIssuedEvent = Extract<HubEvent, { readonly type: 'task.issued' }>;
 
@@ -30,7 +31,7 @@ export function isInitialScanReplay(openedAt: number, now: number, windowMs: num
 
 export const AI_TO_CLI: Readonly<Record<AiId, CliId>> = { claude: 'claude', codex: 'codex', gemini: 'agy', copilot: 'copilot', deepseek: 'deepseek', grok: 'grok' };
 
-export interface AutoDispatchInput {
+export interface AutoDispatchInput extends HighCostDispatchPolicy {
   readonly event: TaskIssuedEvent;
   readonly autoDispatch: boolean | undefined;
   readonly stopped: boolean;
@@ -88,7 +89,7 @@ export function taskDepartmentFor(roles: readonly ProjectRoleSpec[], cli: CliId,
   return index < 0 ? null : roles[index]?.dept ?? null;
 }
 
-/** "Claude Sonnet 5.5 + high" · "GPT-6.2 Sol + medium" · "gemini-4-neon" 같은 권장 문자열을 CLI 선택값으로. 해석 불가면 null. */
+/** "Claude Sonnet 5.6 + high" · "GPT-6.2 Sol + medium" · "gemini-4-neon" 같은 권장 문자열을 CLI 선택값으로. 해석 불가면 null. */
 export function parseRecommendedModel(cli: CliId, recommended: string | null): ModelSelection | null {
   if (recommended === null) return null;
   const text = recommended.replace(/[`*]/g, '').trim();
@@ -138,7 +139,12 @@ export function planAutoDispatch(input: AutoDispatchInput): AutoDispatchDecision
     selection = null;
   }
   if (selection === null) reasons.push('model-unresolved');
-  else if (input.isHighCost(effectiveCli, selection)) reasons.push('high-cost');
+  else if (input.isHighCost(effectiveCli, selection)) {
+    if (!shouldAutoAllowHighCostDispatch(input)) reasons.push('high-cost');
+  } else if ((input.permissionMode === 'custom' || input.customProfile !== undefined)
+    && input.customProfile?.grants['ai-auto-dispatch'] !== true) {
+    reasons.push('auto-dispatch-off');
+  }
   if (!pinned && !input.canComplete(effectiveCli)) reasons.push('cannot-complete');
   if (actingCli === null && input.isActing?.(roleKey) === true) reasons.push('role-acting');
 

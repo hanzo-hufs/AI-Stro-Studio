@@ -15,6 +15,7 @@ import type { SessionState } from '../../../../contracts/hub-events';
 import type { ProjectSummary } from '../../../../contracts/ipc-channels';
 import { CLI_LABEL } from '../../data/bridge';
 import { canEnterStudio, setupPhase, type KickoffStatus, type SetupPhase } from '../../logic/setup-phase';
+import { usePageVisible } from '../../logic/visibility';
 import { ORG_NAMES } from '../../logic/wizard';
 import { useDialog } from '../common/useDialog';
 
@@ -72,19 +73,27 @@ const FOOT_NOTE: PhaseText = {
 
 export function ProjectSetupModal({ project, topic, headState, startError = null, kickoff = null, onReadyEnter, onOpenTerminal, onRestartHead, onSkip, highCostStart = null }: Props) {
   const panelRef = useRef<HTMLDivElement | null>(null);
+  const startedAtRef = useRef<number>(Date.now());
+  const pageVisible = usePageVisible();
   const [elapsedSec, setElapsedSec] = useState(0);
   const [consent, setConsent] = useState(false);
   const phase = setupPhase(headState, startError, kickoff);
   const ready = canEnterStudio(phase, kickoff);
   const kickoffSent = kickoff === 'sent';
+  const shouldTickElapsed = phase === 'running' && pageVisible;
 
   // 셋업 완료 전에는 Escape로 닫히지 않게 막아 뒤 기능 오접근을 차단한다.
   useDialog(panelRef, ready ? onReadyEnter : undefined);
 
   useEffect(() => {
-    const timer = window.setInterval(() => setElapsedSec((s) => s + 1), 1000);
+    if (!shouldTickElapsed) return;
+    const syncElapsed = () => {
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - startedAtRef.current) / 1000)));
+    };
+    syncElapsed();
+    const timer = window.setInterval(syncElapsed, 1000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [shouldTickElapsed]);
 
   const headRole = project.roles.find((r) => r.rank === 'Head') ?? project.roles[0];
   const orgTitle = ORG_NAMES[project.orgPreset] ?? project.orgPreset;

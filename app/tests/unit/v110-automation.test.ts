@@ -172,17 +172,17 @@ describe('TASK-402 project-documents 템플릿 제품화', () => {
     ],
   };
 
-  it('HEAD_PLAYBOOK.md와 역할 지침 문서에 P14·DEC-500·보안 감사 틀·재편집 루프 금지 규율이 포함된다', () => {
+  it('HEAD_PLAYBOOK.md와 역할 지침 문서에 P14·API 종량 과금 보호·보안 감사 틀·재편집 루프 금지 규율이 포함된다', () => {
     const docs = initialDocuments(project);
     expect(docs['HEAD_PLAYBOOK.md']).toContain('P14');
-    expect(docs['HEAD_PLAYBOOK.md']).toContain('DEC-500');
+    expect(docs['HEAD_PLAYBOOK.md']).toContain('API 종량 과금');
     expect(docs['HEAD_PLAYBOOK.md']).toContain('THREAT-MODEL');
     expect(docs['HEAD_PLAYBOOK.md']).toContain('SECURITY_LEDGER');
     expect(docs['HEAD_PLAYBOOK.md']).toContain('재편집 루프');
 
     const rootDocs = initialRootDocuments(project);
     expect(rootDocs['GEMINI.md']).toContain('P14');
-    expect(rootDocs['GEMINI.md']).toContain('DEC-500');
+    expect(rootDocs['GEMINI.md']).toContain('API 종량 과금');
     expect(rootDocs['CLAUDE.md']).toContain('재편집하는 루프를 금지');
     expect(rootDocs['AGENTS.md']).toContain('THREAT-MODEL');
   });

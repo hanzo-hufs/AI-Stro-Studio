@@ -4,7 +4,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import type { ActivitySummaryResponse } from '../../../contracts/ipc-channels';
-import { errorText, getIpc } from './bridge';
+import { errorText, useIpc } from './bridge';
 import { buildDemoActivity } from './demo';
 
 const ACTIVITY_DAYS = 182;
@@ -23,7 +23,7 @@ interface Loaded {
 
 /** `projectId === null`이면 전체 프로젝트. */
 export function useActivity(projectId: string | null): ActivityData {
-  const ipc = getIpc();
+  const ipc = useIpc();
   const key = projectId ?? '*';
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const demo = useMemo(() => (ipc ? null : buildDemoActivity(new Date(), projectId)), [ipc, projectId]);

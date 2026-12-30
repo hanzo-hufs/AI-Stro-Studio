@@ -46,9 +46,21 @@ textarea,
 .md,
 .md-source,
 .xterm,
+code,
+pre,
+.mono,
 .selectable {
   user-select: text;
   -webkit-user-select: text;
+}
+
+.clipboard-fallback-sink {
+  position: fixed;
+  top: 0;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
 }
 
 button,
@@ -79,15 +91,20 @@ pre,
 .app-shell {
   --titlebar-height: 36px;
   height: 100%;
-  display: grid;
-  grid-template-rows: var(--titlebar-height) minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   background: var(--bg-shell);
   color: var(--text-primary);
 }
 
+/* TASK-679: 타이틀바·원격 배너·알림은 몇 개가 와도 자기 높이만 쓰고, 본문이 남은 화면을 모두 채운다. */
+.app-shell > :not(.app-content) {
+  flex: 0 0 auto;
+}
+
 .app-content {
+  flex: 1 1 0;
   min-height: 0;
-  height: 100%;
   position: relative;
   overflow: hidden;
 }
@@ -188,7 +205,7 @@ pre,
 .textarea {
   width: 100%;
   background: var(--bg-stage);
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--line-control, var(--line-strong));
   border-radius: var(--radius-sm);
   padding: 6px 9px;
   color: var(--text-primary);
@@ -198,7 +215,10 @@ pre,
 .select { padding: 5px 8px; }
 .input:focus,
 .select:focus,
-.textarea:focus { border-color: var(--accent); outline: none; }
+.textarea:focus { border-color: var(--accent); }
+.input:focus-visible,
+.select:focus-visible,
+.textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 .label {
   font-size: var(--fs-xs);

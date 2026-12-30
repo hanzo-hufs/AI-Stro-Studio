@@ -92,12 +92,16 @@ describe('TASK-466 REQ-1.2: policy.ts MCP 자식 환경변수 민감 키 제거 
   });
 });
 
-describe('TASK-466 REQ-1.3: index.ts 메인 세션 권한 요청 명시적 거부 가드', () => {
-  it('createMainWindow가 setPermissionRequestHandler와 setPermissionCheckHandler를 거부로 등록한다', () => {
+describe('TASK-466 REQ-1.3 + DEC-588: index.ts 메인 세션 권한 요청 가드(영상 전용 카메라만 QR 스캔 허용)', () => {
+  it('createMainWindow가 QR 스캔용 영상 카메라만 허용하고 마이크·위치·알림 등 나머지는 거부한다', () => {
     const indexPath = path.join(REPO_ROOT, 'app', 'src', 'main', 'index.ts');
     const source = readFileSync(indexPath, 'utf8');
-    expect(source).toMatch(/win\.webContents\.session\.setPermissionRequestHandler\(\s*\([^)]*\)\s*=>\s*callback\(false\)\s*\)/);
-    expect(source).toMatch(/win\.webContents\.session\.setPermissionCheckHandler\(\(\)\s*=>\s*false\)/);
+    expect(source).toContain('win.webContents.session.setPermissionRequestHandler');
+    expect(source).toContain("permission === 'media'");
+    expect(source).toContain("mediaTypes.length === 1");
+    expect(source).toContain("mediaTypes[0] === 'video'");
+    expect(source).toContain('win.webContents.session.setPermissionCheckHandler');
+    expect(source).toContain("mediaType === 'video'");
   });
 });
 

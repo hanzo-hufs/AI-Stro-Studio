@@ -118,14 +118,15 @@ describe('Body 보고서 완료 → 활성 Head 대기열(createReviewQueue)', (
     expect(notice).toHaveBeenCalledTimes(2);
   });
 
-  it.each(['stopped', 'no-head', 'rejected'])('%s의 전달 실패를 보고서마다 한 번 알린다', async condition => {
+  it.each(['stopped', 'no-head', 'rejected'])('%s의 전달 실패는 seen에 남기지 않아 재전달한다', async condition => {
     const { q, push, notice } = queue(condition === 'no-head' ? null : { sessionId: 'head-1', state: 'IDLE_PROMPT' }, {
       stopped: condition === 'stopped', accepted: condition !== 'rejected',
     });
     expect(await q.onReport(report)).toBe('failed');
-    expect(await q.onReport(report)).toBe('duplicate');
+    expect(await q.onReport(report)).toBe('failed');
     expect(push).not.toHaveBeenCalled();
-    expect(notice).toHaveBeenCalledExactlyOnceWith(report, 'warning', '⚠ Head에게 보고 요청을 보내지 못했어요 (TASK-050) — Head 세션에 "TASK-050 보고 확인해"를 직접 보내 주세요');
+    expect(notice).toHaveBeenCalledTimes(2);
+    expect(notice).toHaveBeenCalledWith(report, 'warning', '⚠ Head에게 보고 요청을 보내지 못했어요 (TASK-050) — Head 세션에 "TASK-050 보고 확인해"를 직접 보내 주세요');
   });
 
   it('잘못된 작업 ID와 보고서 해시를 못 구한 경우 무시한다', async () => {

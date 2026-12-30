@@ -26,6 +26,15 @@ app/test-results/
 app/playwright-report/
 app/*.tsbuildinfo
 app/resources/mingit/
+app/resources/client-apks/*.apk
+app/mobile/node_modules/
+app/mobile/android/
+app/mobile/package-lock.json
+app/mobile/public/tinyasr/
+app/tablet/node_modules/
+app/tablet/android/
+app/tablet/package-lock.json
+app/tablet/public/tinyasr/
 
 # Root-level dependencies & test cache
 node_modules/
@@ -36,3 +45,14 @@ _ai_hub/00_plan/RESTART_FORCED.json
 _ai_hub/00_plan/RESTART_HANDOVER.md
 _ai_hub/00_plan/RESTART_HANDOVER.md.prev
 _ai_hub/00_plan/RESTART_RESUME.json
+
+# Personal local migration playbook containing private Google Drive link
+docs/guides/PC_MIGRATION_MY_DRIVE.local.md
+
+# Local AI tooling & dev remnants (prevent accidental commits)
+.claude/
+.grok/
+.github/skills/
+app/_ai_hub/
+_ai_hub/00_plan/retired_sessions/
+_ai_hub/00_plan/_archive_backup_*/

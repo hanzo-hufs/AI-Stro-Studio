@@ -1,3 +1,4 @@
+import { REMOTE_QUEUED_MAX_ITEMS, REMOTE_QUEUED_MAX_TEXT } from '../../../contracts/ipc-channels';
 /**
  * 지휘실(스튜디오) 상태 훅 — C-02 v2.0.0.
  * - 대화: chat:open(기록 즉시 복원 → 시작) · chat:event(실시간 묶음) · chat:surface-state(대화/터미널 면) · chat:history(이전 대화)
@@ -12,6 +13,7 @@ import type { CliId, ModelSelection } from '../../../contracts/cli-adapter';
 import type { HubEvent, SessionState, TaskSize } from '../../../contracts/hub-events';
 import type {
   BlockerPingItemPayload,
+  ComputerUseOverlayEventPayload,
   ComputerUseStatePayload,
   DynamicModelCatalogPayload,
   GateChoice,
@@ -20,21 +22,25 @@ import type {
   McpRoleRuntimeStatus,
   ModelSwitchStatePayload,
   PreviewEntry,
+  IpcInvokeMap,
   ProjectRoleSpec,
   ProjectSummary,
   QueueItem,
-  RemoteApprovalStatusPayload,
+  RemoteQueuedChatItem,
   RestructureStatePayload,
   RoleProposalPayload,
   RoleFailoverStatePayload,
   SetupSessionActionRequest,
   SetupSessionStatePayload,
 } from '../../../contracts/ipc-channels';
+import type { ComputerUseOverlayEvent } from '../components/computer-use/ComputerUseOverlay';
 import type { SetupTranscriptTurn } from '../components/setup/SetupSessionView';
 import {
   CHAT_STORE_LIMITS,
   type ApprovalDecision,
+  type ChatPathAttachment,
   type ChatPermissionMode,
+  type CustomPermissionProfile,
   type NormalizedChatEvent,
   type ProtocolSlashCommand,
   type SendTurnResult,
@@ -55,7 +61,7 @@ import type { CanRetireRoleResult, RoleRetirement } from '../logic/role-retire';
 import { afterDecision, pendingProposals, roleSlotReplacements, type ProposalDecisionOptions, type RoleDraft } from '../logic/roles';
 import { hideQueuedTasks } from '../logic/queued-tasks';
 import { isHighCostSelection } from '../logic/wizard';
-import { CLI_LABEL, errorText, getIpc } from './bridge';
+import { CLI_LABEL, errorText, useIpc, useIsRemoteIpc } from './bridge';
 import { DEMO_GATES, DEMO_POLICY_JSON, DEMO_PREVIEWS, DEMO_QUEUE, DEMO_ROLE_PROPOSALS, DEMO_SWITCHES, demoChat, demoTurnEvents } from './demo';
 import { applyRestructure as applyRestructureRequest, decideProposal, type ProposalDecisionResult, type RestructureApplyResult } from './roles';
 import { moveQueuedMessage } from '../logic/queue-reorder';
@@ -131,6 +137,34 @@ export interface QueuedMessage {
   readonly createdAt: string;
 }
 
+const CLOSED_REVIEW_STATUSES = new Set(['검수완료', '대체됨', '취소됨']);
+
+export function extractReviewRequestTaskId(text: string): string | null {
+  const firstLine = text.split(/[\r\n]/, 1)[0] ?? '';
+  // JavaScript의 \b는 한글 뒤의 단어 경계를 인식하지 않는다.
+  return /^(TASK-\d{3}(?:-(?:R|H)\d+)?)\s+보고\s*확인해(?![\p{L}\p{N}_])/u.exec(firstLine)?.[1] ?? null;
+}
+
+function isClosedReviewRequest(
+  message: QueuedMessage,
+  closedTaskIds: ReadonlySet<string> | undefined,
+  onlyAutomatic: boolean,
+): boolean {
+  if (closedTaskIds === undefined) return false;
+  const taskId = extractReviewRequestTaskId(message.text);
+  return taskId !== null && closedTaskIds.has(taskId)
+    && (!onlyAutomatic || message.id.startsWith(`review-${taskId}-`));
+}
+
+export function pruneClosedReviewQueuedMessages(
+  queue: readonly QueuedMessage[],
+  closedTaskIds: ReadonlySet<string>,
+  onlyAutomatic = false,
+): readonly QueuedMessage[] {
+  const next = queue.filter((message) => !isClosedReviewRequest(message, closedTaskIds, onlyAutomatic));
+  return next.length === queue.length ? queue : next;
+}
+
 export interface StageImageInput {
   readonly mime: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
   readonly dataBase64: string;
@@ -153,6 +187,80 @@ export const CLOSED_ISSUE_STATUSES: ReadonlySet<string> = new Set(['검수완료
 /** 보고서 파일이 이미 완결(COMPLETE)되었거나 완료 마커가 깨진 채 제출(MALFORMED)된 상태 — 둘 다 배정 컨펌 대상이 아니다. */
 const CLOSING_REPORT_STATES: ReadonlySet<string> = new Set(['COMPLETE', 'MALFORMED']);
 
+/** TASK-731(GM01): 종결 작업을 배정 목록에서 뺀다. 뺄 것이 없으면 같은 참조를 돌려줘 다시 그리지 않게 한다. */
+export function pruneIssued(prev: readonly IssuedTask[], closed: ReadonlySet<string>): readonly IssuedTask[] {
+  if (prev.length === 0) return prev;
+  const next = prev.filter((task) => !closed.has(task.taskId));
+  return next.length === prev.length ? prev : next;
+}
+
+/** TASK-731(GM01): 키와 값이 모두 같으면 이전 객체를 그대로 돌려준다. */
+export function keepRecordIfSame<T>(prev: Readonly<Record<string, T>>, next: Readonly<Record<string, T>>): Readonly<Record<string, T>> {
+  const keys = Object.keys(next);
+  return keys.length === Object.keys(prev).length && keys.every((key) => key in prev && Object.is(prev[key], next[key])) ? prev : next;
+}
+
+/**
+ * TASK-731(GM05): 렌더마다 새로 만들어지는 콜백을 고정 참조로 바꾼다(콜백이 아닌 값은 그대로 둔다).
+ * 부르면 항상 최신 콜백을 실행한다. 바뀐 값이 없으면 이전 객체를 그대로 돌려주므로, 부모가 인라인 콜백을 넘겨도 자식의 메모가 유지된다.
+ */
+export function useStableHandlers<T extends object>(props: T): T {
+  const latest = useRef(props);
+  latest.current = props;
+  const wrappers = useRef<Partial<Record<keyof T, unknown>>>({});
+  const previous = useRef<T | null>(null);
+  const out = { ...props };
+  for (const name of Object.keys(props) as (keyof T)[]) {
+    if (typeof props[name] !== 'function') continue;
+    wrappers.current[name] ??= (...args: unknown[]) => (latest.current[name] as ((...a: unknown[]) => unknown) | undefined)?.(...args);
+    out[name] = wrappers.current[name] as T[keyof T];
+  }
+  previous.current = previous.current === null
+    ? out
+    : keepRecordIfSame(previous.current as Record<string, unknown>, out as Record<string, unknown>) as T;
+  return previous.current;
+}
+
+const NO_SLASH_COMMANDS: readonly ProtocolSlashCommand[] = [];
+
+type ChatEventBatch = ReadonlyMap<string, readonly NormalizedChatEvent[]>;
+
+/**
+ * TASK-731(GM02): 스트리밍 조각을 모아 한 프레임에 한 번만 반영하는 큐.
+ * - 글자 조각(`*.delta`)만 다음 프레임까지 모은다. 승인·턴·상태 이벤트가 섞이면 모아 둔 조각과 함께 즉시 순서대로 반영한다.
+ * - 프레임이 돌지 않는 환경(숨긴 창·테스트)에서는 즉시 반영한다.
+ */
+export function createChatEventQueue(commit: (batch: ChatEventBatch) => void) {
+  let pending = new Map<string, NormalizedChatEvent[]>();
+  let frame: number | null = null;
+  const flush = () => {
+    if (frame !== null) {
+      cancelAnimationFrame(frame);
+      frame = null;
+    }
+    if (pending.size === 0) return;
+    const batch = pending;
+    pending = new Map();
+    commit(batch);
+  };
+  const push = (scoped: string, events: readonly NormalizedChatEvent[]) => {
+    const list = pending.get(scoped);
+    if (list) list.push(...events);
+    else pending.set(scoped, [...events]);
+    const canWait = typeof requestAnimationFrame === 'function'
+      && !(typeof document !== 'undefined' && document.visibilityState === 'hidden')
+      && events.every((e) => e.type === 'text.delta' || e.type === 'thinking.delta' || e.type === 'tool.delta');
+    if (!canWait) flush();
+    else if (frame === null) {
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        flush();
+      });
+    }
+  };
+  return { push, flush };
+}
+
 /**
  * hub:event를 반영해 배정 컨펌 목록(issued)과 종결 작업 집합(closed)을 갱신하는 순수 함수(P0-1).
  * - report.state === 'COMPLETE'·'MALFORMED' 또는 STATUS.md 종결 상태(검수완료/취소됨/대체됨/보고수신/보완필요)면 closed에 기록하고 issued에서 즉시 제거한다.
@@ -167,12 +275,12 @@ export function applyHubEventToIssued(
   if (ev.type === 'report.state' && CLOSING_REPORT_STATES.has(ev.state)) {
     const nextClosed = new Set(closed);
     nextClosed.add(ev.taskId);
-    return { issued: issued.filter((t) => t.taskId !== ev.taskId), closed: nextClosed };
+    return { issued: pruneIssued(issued, new Set([ev.taskId])), closed: nextClosed };
   }
   if (ev.type === 'status.changed' && CLOSED_ISSUE_STATUSES.has(ev.to)) {
     const nextClosed = new Set(closed);
     nextClosed.add(ev.taskId);
-    return { issued: issued.filter((t) => t.taskId !== ev.taskId), closed: nextClosed };
+    return { issued: pruneIssued(issued, new Set([ev.taskId])), closed: nextClosed };
   }
   if (ev.type === 'task.issued') {
     if (closed.has(ev.taskId)) return { issued, closed };
@@ -254,6 +362,63 @@ function demoInputSummary(text: string, attachments: readonly StagedAttachment[]
 const MAX_LIST_ITEMS = 200;
 /** 아직 세션 ID가 묶이지 않은 chat:event 임시 보관 상한(세션당). */
 const MAX_PENDING_EVENTS = 2000;
+/** TASK-745 (`SEC-GM09`): 미바인딩 pendingEvents 최대 보관 세션 수(LRU). */
+export const MAX_PENDING_EVENT_SESSIONS = 16;
+/** TASK-745 (`SEC-GM09`): 미바인딩 pendingEvents 생존 시간(ms, 15초 TTL). */
+export const PENDING_EVENTS_TTL_MS = 15_000;
+
+export interface PendingEventBucket {
+  readonly events: NormalizedChatEvent[];
+  readonly updatedAt: number;
+}
+
+/** TASK-745 (`SEC-GM09`): 만료(TTL)된 세션과 LRU 상한 초과 세션을 pendingEvents 맵에서 정리한다. */
+export function prunePendingEvents(
+  map: Map<string, PendingEventBucket>,
+  now = Date.now(),
+  maxSessions = MAX_PENDING_EVENT_SESSIONS,
+  ttlMs = PENDING_EVENTS_TTL_MS,
+): void {
+  for (const [sid, bucket] of map) {
+    if (now - bucket.updatedAt > ttlMs) map.delete(sid);
+  }
+  while (map.size > maxSessions) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+/** TASK-745 (`SEC-GM09`): 미바인딩 이벤트를 LRU(16세션)·TTL(15초)·세션당 상한 내에서 안전 적재한다. */
+export function bufferPendingEvents(
+  map: Map<string, PendingEventBucket>,
+  sessionId: string,
+  events: readonly NormalizedChatEvent[],
+  now = Date.now(),
+  maxSessions = MAX_PENDING_EVENT_SESSIONS,
+  ttlMs = PENDING_EVENTS_TTL_MS,
+): void {
+  prunePendingEvents(map, now, maxSessions, ttlMs);
+  const existing = map.get(sessionId);
+  if (existing !== undefined) map.delete(sessionId);
+  const merged = [...(existing?.events ?? []), ...events].slice(-MAX_PENDING_EVENTS);
+  map.set(sessionId, { events: merged, updatedAt: now });
+  prunePendingEvents(map, now, maxSessions, ttlMs);
+}
+
+/** TASK-745 (`SEC-GM09`): 만료되지 않은 대기 이벤트를 꺼내며, 만료분은 폐기한다. */
+export function takePendingEvents(
+  map: Map<string, PendingEventBucket>,
+  sessionId: string,
+  now = Date.now(),
+  ttlMs = PENDING_EVENTS_TTL_MS,
+): NormalizedChatEvent[] | undefined {
+  const bucket = map.get(sessionId);
+  if (bucket === undefined) return undefined;
+  map.delete(sessionId);
+  if (now - bucket.updatedAt > ttlMs) return undefined;
+  return bucket.events;
+}
 
 function capList<T>(list: readonly T[]): readonly T[] {
   return list.length > MAX_LIST_ITEMS ? list.slice(-MAX_LIST_ITEMS) : list;
@@ -549,6 +714,24 @@ export async function dispatchSteerInterrupt(request: SteerInterruptRequest): Pr
   }
 }
 
+/** TASK-510(DEC-567 · REQ-2): 예약 메시지 텍스트 및 첨부 수정 순수 함수(attachments 생략 시 기존 첨부 보존). */
+export function applyQueuedMessageEdit(
+  queue: readonly QueuedMessage[],
+  messageId: string,
+  text: string,
+  attachments?: readonly StagedAttachment[],
+): readonly QueuedMessage[] | null {
+  const index = queue.findIndex((item) => item.id === messageId);
+  if (index < 0) return null;
+  const old = queue[index]!;
+  const nextAttachments = attachments !== undefined ? [...attachments] : old.attachments;
+  const normalized = validateQueuedEditText(text, nextAttachments);
+  if (normalized === null) return null;
+  const next = [...queue];
+  next[index] = { ...old, text: normalized, attachments: nextAttachments };
+  return next;
+}
+
 /** TASK-251: 실패 복구 시 같은 칩이 이미 있으면 중복으로 넣지 않고 맨 앞에 되돌린다. */
 export function prependQueuedIfAbsent(list: readonly QueuedMessage[], message: QueuedMessage): readonly QueuedMessage[] {
   if (list.some((item) => item.id === message.id)) return list;
@@ -612,9 +795,98 @@ export const EMPTY_COMPUTER_USE_STATE: ComputerUseStatePayload = {
   grant: null,
 };
 
+export type SkydiveDecision = 'confirm-live' | 'fallback-diff' | 'resume-after-override';
+
+/** TASK-544: 보관할 최근 오버레이 이벤트 수. */
+export const MAX_OVERLAY_EVENTS = 8;
+
+/** TASK-544: 계약 이벤트를 HUD 형식으로 바꿔 덧붙인다. HUD는 `desktop_type`일 때 입력 원문을 가린다. */
+export function appendOverlayEvent(
+  events: readonly ComputerUseOverlayEvent[],
+  event: ComputerUseOverlayEventPayload,
+): readonly ComputerUseOverlayEvent[] {
+  return [
+    ...events.filter((item) => item.id !== event.id),
+    { ...event, action: `desktop_${event.action}` as const },
+  ].slice(-MAX_OVERLAY_EVENTS);
+}
+
+/** TASK-544: `computer-use:grant` 응답에는 `skydive`가 없으므로 직전에 푸시로 받은 값을 유지한다. */
+export function keepSkydiveState(prev: ComputerUseStatePayload, next: ComputerUseStatePayload): ComputerUseStatePayload {
+  return next.skydive === undefined && prev.skydive !== undefined ? { ...next, skydive: prev.skydive } : next;
+}
+
+const SKYDIVE_CONFIRM_ERRORS: Readonly<Record<string, string>> = {
+  estop: 'E-STOP(긴급 정지) 중입니다. 해제한 뒤 다시 시도해 주세요.',
+  'not-started': '진행 중인 화면 제어 세션이 없습니다.',
+  stopped: '화면 제어 세션이 이미 끝났습니다.',
+  'not-awaiting-confirm': '지금은 라이브 확인을 기다리는 상태가 아닙니다.',
+  'no-human-override': '일시정지된 화면 제어가 없습니다.',
+};
+export function skydiveConfirmErrorText(reason: string | undefined): string {
+  return (reason !== undefined ? SKYDIVE_CONFIRM_ERRORS[reason] : undefined) ?? `요청이 거부되었습니다${reason ? ` (${reason})` : ''}.`;
+}
+
+export interface ProjectPermissionModeOptions {
+  readonly customPermissionProfile?: CustomPermissionProfile | null;
+  readonly allowHighCostAutoDispatch?: boolean;
+}
+
+/** UX-A22: `chat:approval-expired` 이벤트 수신 시 승인 카드를 지우지 않고 만료 상태 + 재요청 안내를 남긴다. */
+export function applyApprovalExpiredToView(
+  view: ChatView,
+  approvalId: string,
+  at: string,
+): { readonly view: ChatView; readonly matched: boolean } {
+  let matched = false;
+  const items = view.items.map((item) => {
+    if (item.kind === 'approval' && item.approvalId === approvalId) {
+      matched = true;
+      return item.outcome === null ? { ...item, outcome: 'expired' as const } : item;
+    }
+    return item;
+  });
+  const hadOpen = view.openApprovals.includes(approvalId);
+  if (!matched && !hadOpen) return { view, matched: false };
+  const noticeId = `approval-expired:${approvalId}`;
+  const hasNotice = items.some((item) => item.kind === 'notice' && item.id === noticeId);
+  const nextItems = hasNotice
+    ? items
+    : [
+        ...items,
+        {
+          kind: 'notice' as const,
+          id: noticeId,
+          at,
+          level: 'warning' as const,
+          text: '승인 요청 시간이 만료되었습니다. 계속 진행하려면 [다시 요청]으로 AI에게 다시 실행을 요청해 주세요.',
+        },
+      ];
+  return {
+    matched: true,
+    view: {
+      ...view,
+      items: nextItems,
+      openApprovals: view.openApprovals.filter((id) => id !== approvalId),
+    },
+  };
+}
+
+/** UX-A20: policyJson 안에 E-STOP 초기 상태 필드가 있으면 안전하게 읽는다. */
+export function parsePolicyEstopState(policyJson: string): boolean | null {
+  try {
+    const parsed = JSON.parse(policyJson) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (typeof parsed.estop === 'boolean') return parsed.estop;
+    if (typeof parsed.stopped === 'boolean') return parsed.stopped;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export interface StudioData {
   readonly demo: boolean;
-  readonly remoteApprovalStatus: RemoteApprovalStatusPayload | null;
   readonly sessions: readonly StudioSession[];
   /** 역할 키별 대화 화면 상태. */
   readonly chats: Readonly<Record<string, ChatView>>;
@@ -657,13 +929,16 @@ export interface StudioData {
   decideGate(gateId: string, choice: GateChoice): void;
   decideSwitch(switchId: string, approve: boolean): void;
   setEstop(active: boolean): void;
+  /** UX-A20: 정지/해제 의도 분리 — 토글 오반전을 막기 위해 명시적 호출 경로를 제공한다. */
+  activateEstop(): void;
+  releaseEstop(): void;
   /** allowHighCost: 사용자가 G-19 동의를 직접 체크한 경우에만 true. */
   startSession(key: string, allowHighCost?: boolean): Promise<void>;
   sendChat(key: string, text: string, attachments?: readonly StagedAttachment[]): boolean;
   steerChat(key: string, text: string, attachments?: readonly StagedAttachment[]): boolean;
   cancelQueued(key: string, messageId: string): void;
   reorderQueued(key: string, fromIndex: number, toIndex: number): void;
-  editQueuedText(key: string, messageId: string, text: string): boolean;
+  editQueuedText(key: string, messageId: string, text: string, attachments?: readonly StagedAttachment[]): boolean;
   setEditingQueued(key: string, messageId: string | null): void;
   sendQueuedNow(key: string, messageId: string): boolean;
   stageImage(input: StageImageInput): Promise<{ readonly ok: boolean; readonly path: string | null; readonly error: string | null }>;
@@ -674,8 +949,8 @@ export interface StudioData {
   /** chat:close — 사용자 클릭으로만. */
   closeSession(key: string): Promise<void>;
   newChat(key: string): Promise<void>;
-  /** TASK-337(DEC-495 · REQ-1): 프로젝트 단위 권한 일괄 변경(`project:set-permission-mode`) 및 전 세션 동기화. */
-  setProjectPermissionMode(mode: ChatPermissionMode): Promise<boolean>;
+  /** TASK-337(DEC-495) · TASK-720(DEC-675·DEC-674): 프로젝트 단위 권한·사용자지정 프로필·고비용 자동전달 영속 저장 및 전 세션 동기화. */
+  setProjectPermissionMode(mode: ChatPermissionMode, options?: ProjectPermissionModeOptions): Promise<boolean>;
   /** @deprecated 하위 호환 위임용 — 내부적으로 `setProjectPermissionMode(mode)`에 위임한다. */
   setPermissionMode(key: string, mode: ChatPermissionMode): void;
   switchSurface(key: string, to: SessionSurface): Promise<void>;
@@ -718,10 +993,17 @@ export interface StudioData {
   readonly setupGreeting: string | null;
   /** setup-session:action 호출 중. */
   readonly setupBusy: boolean;
-  /** 사용자 클릭 전용 — Set-UP 상태 전이·적용·중단 요청. */
-  runSetupAction(action: SetupSessionActionRequest): Promise<void>;
+  /** 사용자 클릭 전용 — Set-UP 상태 전이·적용·중단 요청. 메인이 받아들이면 true(거부·실패 시 false → 입력을 보존한다). */
+  runSetupAction(action: SetupSessionActionRequest): Promise<boolean>;
   /** Set-UP 화면을 닫고 공식 지휘실로 전환한다. */
   dismissSetupSession(): void;
+  /** UX-C09: Set-UP 상단 [나중에 이어서 하기] · [취소] · 단계 복귀 콜백. */
+  readonly setupDeferred: boolean;
+  deferSetupSession(): void;
+  resumeSetupSession(): void;
+  cancelSetupSession(): Promise<boolean>;
+  backSetupToPlanning(): Promise<boolean>;
+  backSetupToOrgDesign(): Promise<boolean>;
   /** TASK-287(REQ-3 · C-02 3.3.0): 현재 프로젝트의 미해결(`!resolved`) 막힘 핑 목록(`chat:blocker-ping-changed`). */
   readonly blockerPings: readonly BlockerPingItemPayload[];
   /** TASK-287(REQ-2 · Q-291:1): 사용자 입력 `@부서명` 직접 라우팅(`chat:send-mention`) — 사용자 제출 경로 전용. */
@@ -738,6 +1020,12 @@ export interface StudioData {
   revokeComputerUseGrant(): Promise<void>;
   /** TASK-354(REQ-3 · DEC-409): Computer Use 작업 단위 1회 허가 승인(`computer-use:grant` `grant`, 사용자 클릭 전용). */
   grantComputerUse(roleKey: string, taskId?: string): Promise<void>;
+  /** TASK-544(DEC-581): 최근 조작 예정 이벤트(`computer-use:overlay`). E-STOP·제어 종료 시 비운다. */
+  readonly computerUseOverlayEvents: readonly ComputerUseOverlayEvent[];
+  /** TASK-544(DEC-581): 라이브 확인·Diff 유지·개입 후 재개(`computer-use:skydive-confirm`, 사용자 클릭 전용). */
+  confirmSkydive(decision: SkydiveDecision): Promise<void>;
+  /** `computer-use:skydive-confirm` 호출 중. */
+  readonly skydiveBusy: boolean;
   /** TASK-360(DEC-505 · C-02 3.7.0): `model:catalog`에서 조회한 공급자별 동적 모델 ID 목록. */
   readonly dynamicModelsByCli: Readonly<Partial<Record<CliId, readonly string[]>>>;
   /** TASK-360(DEC-505): 동적 모델 카탈로그를 재조회한다(실패 시 빈 폴백 유지). */
@@ -762,6 +1050,68 @@ export function mapDynamicModelCatalog(
   return mapped;
 }
 
+/** TASK-534(DEC-587): 창 복귀 시 모델 목록 자동 갱신의 최소 간격. */
+export const AUTO_MODEL_REFRESH_COOLDOWN_MS = 5 * 60_000;
+/** TASK-534(DEC-587): 창이 보이는 동안의 모델 목록 자동 갱신 주기. */
+export const AUTO_MODEL_REFRESH_INTERVAL_MS = 15 * 60_000;
+
+/**
+ * TASK-534(DEC-587): 창 포커스 복귀·다시 보임·15분 주기에 `refresh`를 부른다(숨김이면 건너뜀, 모든 경로가 5분 쿨다운 공유).
+ * 시작 시각을 마지막 갱신으로 본다(부팅 직후 1회 조회는 호출자가 따로 한다). 반환 함수가 타이머·리스너를 모두 정리한다.
+ */
+export function startAutoModelRefresh(
+  refresh: () => void,
+  win: Pick<Window, 'addEventListener' | 'removeEventListener'>,
+  doc: Pick<Document, 'addEventListener' | 'removeEventListener' | 'visibilityState'>,
+): () => void {
+  let lastAt = Date.now();
+  const tick = () => {
+    if (doc.visibilityState === 'hidden') return;
+    const now = Date.now();
+    if (now - lastAt < AUTO_MODEL_REFRESH_COOLDOWN_MS) return;
+    lastAt = now;
+    refresh();
+  };
+  win.addEventListener('focus', tick);
+  doc.addEventListener('visibilitychange', tick);
+  const timer = setInterval(tick, AUTO_MODEL_REFRESH_INTERVAL_MS);
+  return () => {
+    clearInterval(timer);
+    win.removeEventListener('focus', tick);
+    doc.removeEventListener('visibilitychange', tick);
+  };
+}
+
+/** TASK-687: 살아 있는 세션 상태 — 같은 세션의 뒤늦은 `STARTING`이 이 상태를 덮지 못한다. */
+const LIVE_STATES: ReadonlySet<SessionState> = new Set<SessionState>(['IDLE_PROMPT', 'BUSY', 'AWAITING_USER_TUI', 'SWITCHING_MODEL']);
+
+/** TASK-687: 원격 예약 조작 거절 코드의 안내 문구. */
+const REMOTE_QUEUE_ERRORS: Readonly<Record<string, string>> = {
+  ESTOP_ACTIVE: '메인 PC가 긴급 정지(E-STOP) 중입니다.',
+  UNAVAILABLE: '메인 PC가 예약을 받을 수 없는 상태입니다.',
+};
+
+/** 계약의 첨부 종류는 file·folder뿐이다. 이미지는 모바일과 같이 `file`로 보낸다. */
+function toPathAttachments(attachments: readonly StagedAttachment[]): ChatPathAttachment[] {
+  return attachments.map((a) => ({
+    kind: a.kind === 'folder' ? 'folder' : 'file',
+    path: a.path,
+    name: a.name,
+    ...(a.ext ? { ext: a.ext } : {}),
+    ...(a.sizeBytes !== undefined ? { sizeBytes: a.sizeBytes } : {}),
+  }));
+}
+
+/** TASK-687: 호스트 예약 목록 → 화면 항목. 호스트는 첨부 수만 주므로 자리표시 첨부를 만든다(원격은 이 항목을 직접 전송하지 않는다). */
+export function fromRemoteQueued(items: readonly RemoteQueuedChatItem[]): readonly QueuedMessage[] {
+  return items.map((item) => ({
+    id: item.id,
+    text: item.text,
+    createdAt: item.createdAt,
+    attachments: Array.from({ length: Math.max(0, Math.floor(item.attachmentCount ?? 0)) }, (_, i) => ({ id: `${item.id}:${i}`, name: '첨부', path: '', kind: 'file' as const })),
+  }));
+}
+
 function sessionKey(index: number): string {
   return `role-${index}`;
 }
@@ -772,6 +1122,35 @@ function titleOf(role: ProjectRoleSpec): string {
 
 /** 프로젝트 범위 키. 프로젝트 전환 시 다른 프로젝트의 세션으로 입력이 새지 않도록 모든 상태를 이 키로 나눈다. */
 const scope = (projectId: string, key: string) => `${projectId}:${key}`;
+
+/**
+ * TASK-527(REQ-1): 앱 세션이 지금 열린 프로젝트 소속인지 판별한다.
+ * 'unknown'은 아직 역할 슬롯에 묶이지 않은 세션이다(프로젝트를 여는 중이면 세션 묶기보다 푸시가 먼저 올 수 있다).
+ */
+export function sessionOwnership(
+  sessionId: string,
+  projectId: string,
+  sidToKey: ReadonlyMap<string, string>,
+  bound: Readonly<Record<string, string>> = {},
+): 'own' | 'other' | 'unknown' {
+  // sidToKey는 프로젝트를 떠날 때 비워지므로, 떠난 프로젝트의 세션은 bound(범위 키 → 세션 ID)에서 찾는다.
+  const scoped = sidToKey.get(sessionId) ?? Object.keys(bound).find((key) => bound[key] === sessionId);
+  if (scoped === undefined) return 'unknown';
+  return scoped.startsWith(scope(projectId, '')) ? 'own' : 'other';
+}
+
+/**
+ * TASK-527(REQ-1): `model:switch-state` 반영. 현재 프로젝트 세션이거나 이미 표시 중인 같은 switchId의 후속 상태일 때만 목록을 바꾼다
+ * (모델 전환 재시작으로 세션 ID가 바뀌어도 표시 중인 카드의 종결 상태는 받아야 한다).
+ */
+export function applySwitchState(
+  prev: readonly ModelSwitchStatePayload[],
+  payload: ModelSwitchStatePayload,
+  ownership: 'own' | 'other' | 'unknown',
+): readonly ModelSwitchStatePayload[] {
+  if (ownership !== 'own' && !prev.some((s) => s.switchId === payload.switchId)) return prev;
+  return capList([...prev.filter((s) => s.switchId !== payload.switchId), payload]);
+}
 
 /**
  * TASK-337(DEC-495 · REQ-1): 특정 프로젝트의 모든 세션 `chats[scoped].permissionMode`를 일괄 동기화한다.
@@ -819,8 +1198,14 @@ export interface VisibleStageRef {
   current: readonly string[];
 }
 
-export function useStudio(project: ProjectSummary | null, onProjectUpdated: (project: ProjectSummary) => void = () => undefined, visibleStageRef?: VisibleStageRef): StudioData {
-  const ipc = getIpc();
+export function useStudio(
+  project: ProjectSummary | null,
+  onProjectUpdated: (project: ProjectSummary) => void = () => undefined,
+  visibleStageRef?: VisibleStageRef,
+  resyncSeq = 0,
+): StudioData {
+  const ipc = useIpc();
+  const isRemote = useIsRemoteIpc();
   const demo = ipc === null;
   const projectId = project?.id ?? null;
   const projectDir = project?.dirPath ?? null;
@@ -831,7 +1216,20 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
   const [bound, setBound] = useState<Readonly<Record<string, string>>>({});
   const boundRef = useRef(bound);
   boundRef.current = bound;
-  const [chats, setChats] = useState<Readonly<Record<string, ChatView>>>({});
+  const [chats, commitChats] = useState<Readonly<Record<string, ChatView>>>({});
+  const [chatEventQueue] = useState(() => createChatEventQueue((batch) => commitChats((prev) => {
+    let next = prev;
+    for (const [scoped, events] of batch) {
+      const view = applyChatEvents(prev[scoped] ?? emptyChatView('STARTING'), events);
+      if (view !== prev[scoped]) next = { ...next, [scoped]: view };
+    }
+    return next;
+  })));
+  /** 모아 둔 조각을 먼저 반영한 뒤 쓴다(기록 복원·되돌리기·세션 교체가 앞선 조각을 덮거나 앞지르지 않게 한다). */
+  const setChats = useCallback((update: (prev: Readonly<Record<string, ChatView>>) => Readonly<Record<string, ChatView>>) => {
+    chatEventQueue.flush();
+    commitChats(update);
+  }, [chatEventQueue]);
   const [sessionCommands, setSessionCommands] = useState<Readonly<Record<string, { readonly commands: readonly ProtocolSlashCommand[]; readonly compactSupported: boolean }>>>({});
   const [surfaces, setSurfaces] = useState<Readonly<Record<string, SessionSurface>>>({});
   const [terminalIds, setTerminalIds] = useState<Readonly<Record<string, string | null>>>({});
@@ -864,11 +1262,48 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
   const [issuedTitles, setIssuedTitles] = useState<Readonly<Record<string, string>>>({});
   const taskTitles = useMemo(() => collectTaskTitles(queue, issuedTitles), [queue, issuedTitles]);
   const closedTaskIdsRef = useRef<ReadonlySet<string>>(new Set());
+  const closedReviewTasksRef = useRef(new Map<string, Set<string>>());
   // TASK-152(DEC-230): 예약 송신 도배 방지 — 네트워크 상태 · 세션별 재시도(백오프) 상태.
   const [isOnline, setIsOnline] = useState(() => typeof navigator === 'undefined' || navigator.onLine !== false);
   const queueRetryRef = useRef(new Map<string, QueueRetryState>());
   const queuePausedNoticedRef = useRef(new Set<string>());
   const [queueRetryTick, setQueueRetryTick] = useState(0);
+  const syncedQueued = useRef(new Map<string, string>());
+  // UX-A31: 로컬↔원격 전환 직후 메인에 보관된 예약 목록을 먼저 복원하기 전에는 빈 목록으로 덮어쓰지 않는다.
+  const localQueueHydratedRef = useRef(new Set<string>());
+
+  useEffect(() => {
+    syncedQueued.current = new Map();
+    localQueueHydratedRef.current = new Set();
+  }, [ipc]);
+
+  useEffect(() => {
+    // TASK-679 · UX-A31: 예약 메시지 동기화는 로컬 전용이며, 초기 복원 완료 전에는 빈 배열로 호스트 예약을 덮어쓰지 않는다.
+    if (!ipc || isRemote || projectId === null) return;
+    const hydrated = localQueueHydratedRef.current.has(projectId);
+    const snapshots = syncedQueued.current;
+    const prefix = `${projectId}:`;
+    const keys = new Set([...snapshots.keys(), ...Object.keys(queuedMessages)]);
+    for (const key of keys) {
+      if (!key.startsWith(prefix)) continue;
+      const roleKey = key.slice(prefix.length);
+      const items = (queuedMessages[key] ?? []).slice(0, REMOTE_QUEUED_MAX_ITEMS).map((message) => ({
+        id: message.id,
+        text: message.text.slice(0, REMOTE_QUEUED_MAX_TEXT),
+        createdAt: message.createdAt,
+        attachmentCount: message.attachments.length,
+      }));
+      if (items.length === 0 && !hydrated) continue;
+      const snapshot = JSON.stringify(items);
+      if (snapshots.get(key) === snapshot) continue;
+      snapshots.set(key, snapshot);
+      void ipc.invoke('chat:queued-sync', { projectId, roleKey, items }).catch((error: unknown) => {
+        if (snapshots.get(key) === snapshot) snapshots.delete(key);
+        console.warn('예약 메시지 동기화 실패', error);
+      });
+    }
+    // isRemote는 ipc와 같은 Provider 값이라 ipc가 바뀔 때만 함께 바뀐다.
+  }, [ipc, projectId, queuedMessages, queueRetryTick]);
   useEffect(() => {
     const goOnline = () => {
       // 온라인 복귀: 일시 정지·백오프를 모두 초기화하고 자동 송신을 재개한다.
@@ -909,9 +1344,6 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
   useEffect(() => () => clearAllForcedDeferredTimers(), [clearAllForcedDeferredTimers]);
   const queueSeqRef = useRef(0);
   const [gates, setGates] = useState<readonly GateOpenedPayload[]>([]);
-  const [remoteApprovalStatus, setRemoteApprovalStatus] = useState<RemoteApprovalStatusPayload | null>(null);
-  // 연결은 앱 전역에 있으므로 프로젝트 전환과 독립적으로 구독한다.
-  useEffect(() => ipc?.on('remote-approval:status', setRemoteApprovalStatus), [ipc]);
   // TASK-321(REQ-2 · DEC-335 · DEC-409): Computer Use 제어 배너 상태는 앱 전역이므로 프로젝트 전환과 독립 구독한다.
   const [computerUseState, setComputerUseState] = useState<ComputerUseStatePayload>(EMPTY_COMPUTER_USE_STATE);
   useEffect(() => ipc?.on('computer-use:state', setComputerUseState), [ipc]);
@@ -932,15 +1364,17 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
       if (projectRef.current?.id === current.id) setMcpRoleStatuses({});
     }
   }, [ipc]);
-  // TASK-360(DEC-505 · C-02 3.7.0): 동적 AI 모델 카탈로그 초기 1회 조회 및 수동 재조회(실패 시 빈 폴백 유지).
+  // TASK-360(DEC-505 · C-02 3.7.0): 동적 AI 모델 카탈로그 초기 1회 조회 및 재조회.
+  // TASK-534(DEC-587): 재조회가 실패하거나 일부 공급자가 비어 오면 이미 받은 목록을 유지한다.
   const [dynamicModelsByCli, setDynamicModelsByCli] = useState<Readonly<Partial<Record<CliId, readonly string[]>>>>({});
   const refreshModelCatalog = useCallback(async (forceRefresh?: boolean): Promise<void> => {
     if (ipc === null) return;
     try {
       const res = await ipc.invoke('model:catalog', forceRefresh === undefined ? {} : { forceRefresh });
-      setDynamicModelsByCli(mapDynamicModelCatalog(res));
+      const mapped = mapDynamicModelCatalog(res);
+      setDynamicModelsByCli((prev) => ({ ...prev, ...mapped }));
     } catch {
-      setDynamicModelsByCli({});
+      // 자동 갱신 실패는 조용히 넘기고 기존 목록을 유지한다.
     }
   }, [ipc]);
   useEffect(() => {
@@ -954,12 +1388,34 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
       .catch(() => {
         if (!cancelled) setDynamicModelsByCli({});
       });
+    const stopAutoRefresh = typeof document === 'undefined'
+      ? undefined
+      : startAutoModelRefresh(() => void refreshModelCatalog(true), window, document);
     return () => {
       cancelled = true;
+      stopAutoRefresh?.();
     };
-  }, [ipc]);
+  }, [ipc, refreshModelCatalog]);
+  // TASK-735(DEC-685): 개편이 끝나면 `role-N` 자리의 부서와 MCP 연결이 바뀐다. 역할 목록(`project`)은 App이 `project:list`로 다시 읽어
+  // 내려주고(→ 아래 자리 교체 효과), 여기서는 `project`에 없는 자리별 MCP 상태만 다시 읽는다.
+  const syncedRestructure = useRef(new Map<string, string>());
+  useEffect(() => ipc?.on('project:restructure-state', ({ phase, projectId: changedId, updatedAt }) => {
+    if (phase !== 'completed' || changedId !== projectRef.current?.id || syncedRestructure.current.get(changedId) === updatedAt) return;
+    syncedRestructure.current.set(changedId, updatedAt);
+    void refreshMcpRoleStatuses();
+  }), [ipc, refreshMcpRoleStatuses]);
   const [switches, setSwitches] = useState<readonly ModelSwitchStatePayload[]>([]);
   const [estop, setEstopState] = useState(false);
+  // TASK-544(DEC-581): 조작 예정 HUD. E-STOP 중에는 구독하지 않고, E-STOP·제어 종료 시 남은 이벤트를 비운다.
+  const [overlayEvents, setOverlayEvents] = useState<readonly ComputerUseOverlayEvent[]>([]);
+  const computerUseEngaged = computerUseState.active || computerUseState.grant !== null;
+  useEffect(
+    () => (estop ? undefined : ipc?.on('computer-use:overlay', (event) => setOverlayEvents((prev) => appendOverlayEvent(prev, event)))),
+    [ipc, estop],
+  );
+  useEffect(() => {
+    if (estop || !computerUseEngaged) setOverlayEvents([]);
+  }, [estop, computerUseEngaged]);
   useEffect(() => {
     if (ipc === null || project === null) {
       setMcpRoleStatuses({});
@@ -993,7 +1449,11 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
 
   /** 앱 세션 ID → 프로젝트 범위 키. chat:event 라우팅용(렌더 없이 즉시 참조). */
   const sidToKey = useRef(new Map<string, string>());
-  const pendingEvents = useRef(new Map<string, NormalizedChatEvent[]>());
+  const pendingEvents = useRef(new Map<string, PendingEventBucket>());
+  /** TASK-745 (`SEC-GM08`): 프로젝트 전환·조직개편 슬롯 교체 세대 카운터(stale startSession/restoreChat 폐기용). */
+  const slotEpochRef = useRef(0);
+  /** TASK-527: 소속이 확인되지 않아 화면에 올리지 않은 모델 전환 상태(switchId → 최신 상태). 세션이 현재 프로젝트에 묶이면 반영한다. */
+  const heldSwitches = useRef(new Map<string, ModelSwitchStatePayload>());
   const starting = useRef(new Set<string>());
   const retirementLocks = useRef(new Set<string>());
   // TASK-255: 잠금 변경은 ref라 렌더를 일으키지 않으므로, 예약 자동 전송 효과가 해제를 알아채도록 번호를 올린다.
@@ -1031,7 +1491,7 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
   sessionsRef.current = sessions;
 
   const applyEvents = useCallback((scoped: string, events: readonly NormalizedChatEvent[]) => {
-    setChats((prev) => ({ ...prev, [scoped]: applyChatEvents(prev[scoped] ?? emptyChatView('STARTING'), events) }));
+    chatEventQueue.push(scoped, events);
     // TASK-251(DEC-419 · DEC-420 · REQ-1.4): 실제 user.message(origin 'user') 도착 시 전송 중 예약을 즉시 정리하고 잔류 강제 전송 대기 안내를 지운다.
     const deliveredUser = events.some((e) => e.type === 'user.message' && e.origin === 'user');
     if (!deliveredUser) return;
@@ -1051,7 +1511,7 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
       // TASK-251(REQ-1.4): 강제 전송 대기 안내가 남아 있으면 깨끗이 정리한다.
       setNotice((current) => noticeAfterForcedQueueSettled(current));
     }
-  }, [clearForcedDeferredTimer]);
+  }, [chatEventQueue, clearForcedDeferredTimer]);
 
   /** TASK-321(REQ-1 · DEC-481): 세션의 동적 `/` 슬래시 명령어 및 수동 압축 지원 여부를 안전하게 조회한다(미지원·목 환경 폴백). */
   const fetchSessionCommands = useCallback(
@@ -1084,12 +1544,24 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
       sidToKey.current.set(sessionId, scoped);
       setBound((prev) => (prev[scoped] === sessionId ? prev : { ...prev, [scoped]: sessionId }));
       if (previous !== sessionId) {
-        setChats((prev) => (prev[scoped] ? { ...prev, [scoped]: { ...prev[scoped], lastSeq: 0, availableCommands: undefined } } : prev));
+        setChats((prev) => {
+          const view = prev[scoped];
+          // TASK-687: 이미 초기값이면 새 객체를 만들지 않는다.
+          if (!view || (view.lastSeq === 0 && view.availableCommands === undefined)) return prev;
+          return { ...prev, [scoped]: { ...view, lastSeq: 0, availableCommands: undefined } };
+        });
         fetchSessionCommands(scoped, sessionId);
       }
-      const buffered = starting.current.has(scoped) ? undefined : pendingEvents.current.get(sessionId);
+      const openProjectId = projectRef.current?.id;
+      if (openProjectId !== undefined && scoped.startsWith(scope(openProjectId, ''))) {
+        const held = [...heldSwitches.current.values()].filter((s) => s.sessionId === sessionId);
+        for (const payload of held) {
+          heldSwitches.current.delete(payload.switchId);
+          setSwitches((prev) => applySwitchState(prev, payload, 'own'));
+        }
+      }
+      const buffered = starting.current.has(scoped) ? undefined : takePendingEvents(pendingEvents.current, sessionId);
       if (buffered && buffered.length > 0) {
-        pendingEvents.current.delete(sessionId);
         applyEvents(scoped, buffered);
       }
     },
@@ -1103,22 +1575,45 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
       // 숫자면 조직도 슬롯(role-N), 문자열이면 그 슬롯 키 그대로(TASK-239 이후 대행 전용 슬롯 키는 쓰이지 않는다).
       const key = typeof slot === 'number' ? sessionKey(slot) : slot;
       const scoped = scope(target.id, key);
+      const requestEpoch = slotEpochRef.current;
       ipc
         .invoke('chat:open', { projectId: target.id, roleKey: key, cli: role.cli, role: role.rank, selection: { model: role.model, effort: role.effort }, resumeMode: 'auto', start: false })
         .then((r) => {
-          if (!alive() || starting.current.has(scoped)) return;
+          if (!alive() || slotEpochRef.current !== requestEpoch || starting.current.has(scoped)) return;
           const alreadyBound = r.sessionId !== null && sidToKey.current.get(r.sessionId) === scoped;
           // TASK-207: 메모리에서 정리된(기록을 비운) 대화는 저장소에서 다시 불러온 기록으로 채운다.
           const trimmed = trimmedChats.current.has(scoped);
           trimmedChats.current.delete(scoped);
-          setChats((prev) => alreadyBound && !trimmed && (prev[scoped]?.lastSeq ?? 0) > 0
-            ? prev : { ...prev, [scoped]: chatViewFromTranscript(r.items, r.hasMore, r.state) });
+          if (isRemote && r.sessionId) {
+            // TASK-687: 원격 연결은 호스트 이력 리플레이가 먼저 쌓인다. 복원 기록 시각까지의 과거 이벤트는 버린다.
+            const restoredAt = Date.parse(r.items.at(-1)?.at ?? '');
+            const bucket = pendingEvents.current.get(r.sessionId);
+            if (bucket && Number.isFinite(restoredAt)) {
+              pendingEvents.current.set(r.sessionId, {
+                events: bucket.events.filter((event) => !(Date.parse(event.at) <= restoredAt)),
+                updatedAt: bucket.updatedAt,
+              });
+            }
+          }
+          setChats((prev) => {
+            const current = prev[scoped];
+            if (alreadyBound && !trimmed && current !== undefined && current.lastSeq > 0) {
+              // TASK-687: 원격은 기록을 유지하되 상태는 호스트 응답이 권위다(`null`·`STARTING`으로는 퇴행하지 않는다).
+              if (!isRemote || r.state === null || r.state === 'STARTING' || r.state === current.state) return prev;
+              return { ...prev, [scoped]: { ...current, state: r.state } };
+            }
+            const restored = chatViewFromTranscript(r.items, r.hasMore, r.state);
+            const keep = isRemote && alreadyBound
+              && (r.state === null || r.state === 'STARTING') && current?.state != null && LIVE_STATES.has(current.state);
+            return { ...prev, [scoped]: keep ? { ...restored, state: current.state } : restored };
+          });
+          // 방금 `r.state`로 만든 화면이므로 최초 바인딩의 `lastSeq` 초기화는 값이 0이라 다시 그리지 않는다.
           if (r.sessionId) bindSession(scoped, r.sessionId);
           if (r.error) setNotice(`대화 기록 복원 실패(${role.dept}): ${r.error}`);
         })
         .catch((e: unknown) => alive() && setNotice(`대화 기록 복원 실패(${role.dept}): ${errorText(e)}`));
     },
-    [ipc, bindSession],
+    [ipc, isRemote, bindSession],
   );
 
   // 부서가 추가·삭제·교체되면 role-N이 가리키는 부서가 달라진다: 바뀐 자리의 세션 묶음과 대화를 버리고 다시 연다.
@@ -1129,6 +1624,9 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
     const switched = lastProjectId.current !== projectId;
     lastProjectId.current = projectId;
     if (switched) {
+      // TASK-745 (`SEC-GM08`): 프로젝트 전환 시 세대 카운터를 증가시키고 잔류 starting 잠금을 정리한다.
+      slotEpochRef.current += 1;
+      starting.current.clear();
       // TASK-252(REQ-1.5) · TASK-345(REQ-2): 프로젝트 전환·해체 시 강제 전송 추적·전송 중 기록·배수 잠금·대기 타이머를 모두 정리한다.
       clearAllForcedDeferredTimers();
       forcedQueueRef.current.clear();
@@ -1143,8 +1641,11 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
     if (before === undefined) return;
     const slots = roleSlotReplacements(before, current.roles);
     if (slots.length === 0) return;
+    // TASK-745 (`SEC-GM08`): 조직개편 슬롯 교체 시 세대 카운터를 증가시키고 교체 슬롯의 starting 잠금을 정리한다.
+    slotEpochRef.current += 1;
     const stale = new Set(slots.map((i) => scope(current.id, sessionKey(i))));
     for (const scoped of stale) {
+      starting.current.delete(scoped);
       clearForcedDeferredTimer(scoped);
       forcedQueueRef.current.delete(scoped);
       inFlightQueuedRef.current.delete(scoped);
@@ -1196,6 +1697,14 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
   // 실제 IPC 구독: 구독을 먼저 걸고 → project:open(메인 허브 워처 시작) → 대화 기록 복원 · 초기 목록 조회 순서.
   useEffect(() => {
     const project = projectRef.current;
+    // TASK-527(REQ-1): 이전 프로젝트의 게이트·모델 전환·지시서 제목이 새 프로젝트 승인함에 남지 않게 먼저 비운다.
+    // 프로젝트가 없거나 데모를 벗어난 경우에도 비운다(데모 시드는 위 효과가 채우므로 데모 중에는 건드리지 않는다).
+    if (!demo || project === null) {
+      setGates([]);
+      setSwitches([]);
+      setIssuedTitles({});
+    }
+    heldSwitches.current.clear();
     if (ipc === null || project === null) return;
     let alive = true;
     const offs: (() => void)[] = [];
@@ -1208,11 +1717,20 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
     setBlockerPings([]);
     setLifecycleNow(Date.now());
     closedTaskIdsRef.current = new Set();
+    const headIndex = project.roles.findIndex((role) => role.rank === 'Head');
+    const headScope = headIndex < 0 ? null : scope(project.id, sessionKey(headIndex));
     const queueSync = createListSync<readonly QueueItem[]>((items) => alive && setQueue(items));
     let rolePushReceived = false;
     // DEC-50 · DEC-51 · TASK-239(DEC-381): 권한대행 상태는 Head·Body 모두 `role:failover-*`(RoleFailoverStatePayload) 하나로 받는다.
     // Head 전용 사본 푸시는 C-02 3.0.0에서 제거됐고, 렌더러는 이 한 상태만 표시 판단에 쓴다.
     let opened = false;
+    // TASK-687: 푸시가 먼저 반영된 부서는 늦게 도착한 `chat:queued-list` 응답으로 덮지 않는다.
+    const pushedQueueRoles = new Set<string>();
+    const applyRemoteQueue = (scoped: string, items: readonly RemoteQueuedChatItem[]) => {
+      const list = fromRemoteQueued(items);
+      queuedMessagesRef.current = { ...queuedMessagesRef.current, [scoped]: list };
+      setQueuedMessages((prev) => ({ ...prev, [scoped]: list }));
+    };
     offs.push(
       ipc.on('role:failover-changed', ({ state }) => {
         if (state.projectId !== project.id) return;
@@ -1225,6 +1743,7 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
       }),
       ipc.on('head:review-queued', (payload) => {
         if (payload.projectId !== project.id) return;
+        if (headScope === null || closedReviewTasksRef.current.get(headScope)?.has(payload.taskId)) return;
         setHeadReviewQueued((prev) => ({ ...prev, [payload.taskId]: payload.queuedAt }));
         const queuedAt = Date.parse(payload.queuedAt);
         setTaskReports((prev) => ({
@@ -1234,9 +1753,9 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
             observedAt: Number.isFinite(queuedAt) ? queuedAt : Date.now(),
           },
         }));
-        const headIndex = project.roles.findIndex((role) => role.rank === 'Head');
-        if (headIndex < 0) return;
-        const scoped = scope(project.id, sessionKey(headIndex));
+        // TASK-687: 원격의 예약 목록은 호스트가 소유한다(호스트가 적재한 항목이 `chat:queued-updated`로 온다).
+        if (isRemote) return;
+        const scoped = headScope;
         setQueuedMessages((prev) => {
           const list = prev[scoped] ?? [];
           if (list.some((item) => item.text === payload.prompt)) return prev;
@@ -1252,9 +1771,8 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
       ipc.on('chat:event', ({ sessionId, events }) => {
         const scoped = sidToKey.current.get(sessionId);
         if (scoped === undefined || starting.current.has(scoped)) {
-          // chat:open 응답보다 먼저 도착한 묶음: 세션이 묶일 때 반영한다.
-          const list = [...(pendingEvents.current.get(sessionId) ?? []), ...events];
-          pendingEvents.current.set(sessionId, list.slice(-MAX_PENDING_EVENTS));
+          // chat:open 응답보다 먼저 도착한 묶음: 최대 16세션 LRU + 15초 TTL로 안전 보관한다.
+          bufferPendingEvents(pendingEvents.current, sessionId, events);
           return;
         }
         applyEvents(scoped, events);
@@ -1267,17 +1785,67 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
           setTerminalIds((prev) => ({ ...prev, [scoped]: p.sessionId }));
           if (p.sessionId && p.state) setTermStates((prev) => ({ ...prev, [p.sessionId as string]: p.state as SessionState }));
         } else if (p.sessionId) {
+          const sameSession = sidToKey.current.get(p.sessionId) === scoped || boundRef.current[scoped] === p.sessionId;
           bindSession(scoped, p.sessionId);
-          if (p.state) setChats((prev) => ({ ...prev, [scoped]: { ...(prev[scoped] ?? emptyChatView()), state: p.state } }));
+          if (p.state) {
+            setChats((prev) => {
+              const view = prev[scoped] ?? emptyChatView();
+              // TASK-687: 같은 세션이 이미 살아 있으면 뒤늦은 STARTING(회색)으로 되돌리지 않는다.
+              if (sameSession && p.state === 'STARTING' && view.state !== null && LIVE_STATES.has(view.state)) return prev;
+              return { ...prev, [scoped]: { ...view, state: p.state } };
+            });
+          }
         }
       }),
+      ...(isRemote ? [ipc.on('chat:queued-updated', ({ projectId: pid, roleKey, items }) => {
+        if (pid !== project.id) return;
+        const scoped = scope(pid, roleKey);
+        pushedQueueRoles.add(scoped);
+        applyRemoteQueue(scoped, items);
+      })] : []),
       ipc.on('session:state', ({ sessionId, state }) => setTermStates((prev) => ({ ...prev, [sessionId]: state }))),
       ipc.on('queue:changed', ({ items }) => {
         if (opened) queueSync.pushed(items);
       }),
-      ipc.on('gate:opened', (payload) => setGates((prev) => capList([...prev.filter((g) => g.gateId !== payload.gateId), payload]))),
-      ipc.on('model:switch-state', (payload) => setSwitches((prev) => capList([...prev.filter((s) => s.switchId !== payload.switchId), payload]))),
+      ipc.on('gate:opened', (payload) => {
+        if (payload.sessionId !== null && sessionOwnership(payload.sessionId, project.id, sidToKey.current, boundRef.current) === 'other') return;
+        setGates((prev) => capList([...prev.filter((g) => g.gateId !== payload.gateId), payload]));
+      }),
+      ipc.on('model:switch-state', (payload) => {
+        const ownership = sessionOwnership(payload.sessionId, project.id, sidToKey.current, boundRef.current);
+        heldSwitches.current.delete(payload.switchId);
+        if (ownership === 'unknown') {
+          heldSwitches.current.set(payload.switchId, payload);
+          const oldest = heldSwitches.current.keys().next();
+          if (heldSwitches.current.size > MAX_LIST_ITEMS && !oldest.done) heldSwitches.current.delete(oldest.value);
+        }
+        setSwitches((prev) => applySwitchState(prev, payload, ownership));
+      }),
       ipc.on('chain:estop-state', ({ active }) => setEstopState(active)),
+      // UX-A22: 만료된 승인 카드를 조용히 없애지 않고 만료 상태와 [다시 요청] 안내를 유지한다.
+      ipc.on('chat:approval-expired', (payload) => {
+        if (payload.projectId !== undefined && payload.projectId !== project.id) return;
+        const scopedFromSid = sidToKey.current.get(payload.sessionId);
+        let expiredHandled = false;
+        setChats((prev) => {
+          const prefix = `${project.id}:`;
+          const targetKey = scopedFromSid && prev[scopedFromSid]
+            ? scopedFromSid
+            : Object.keys(prev).find((k) =>
+                k.startsWith(prefix) &&
+                (prev[k]?.openApprovals.includes(payload.approvalId) ||
+                  prev[k]?.items.some((it) => it.kind === 'approval' && it.approvalId === payload.approvalId)),
+              );
+          if (!targetKey || !prev[targetKey]) return prev;
+          const updated = applyApprovalExpiredToView(prev[targetKey]!, payload.approvalId, payload.at);
+          if (!updated.matched) return prev;
+          expiredHandled = true;
+          return { ...prev, [targetKey]: updated.view };
+        });
+        if (expiredHandled) {
+          setNotice('응답 시간이 지나 승인 요청이 만료되었습니다. [다시 요청]이 필요하면 AI에게 다시 진행을 요청해 주세요.');
+        }
+      }),
       // TASK-287(REQ-3 · C-02 3.3.0 · DEC-459): Body 막힘 핑 푸시 — 현재 프로젝트의 미해결(!resolved) 항목만 사이드바 배지로 쓴다.
       ipc.on('chat:blocker-ping-changed', (payload) => {
         if (payload.projectId !== project.id) return;
@@ -1286,6 +1854,29 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
       ipc.on('project:role-proposals', (p) => setProposalsByProject((prev) => ({ ...prev, [p.projectId]: pendingProposals(p.proposals) }))),
       ipc.on('project:restructure-state', (state) => setRestructureByProject((prev) => ({ ...prev, [state.projectId]: state }))),
       ipc.on('hub:event', (ev) => {
+        if (ev.type === 'status.changed' && CLOSED_REVIEW_STATUSES.has(ev.to) && headScope !== null) {
+          const closed = closedReviewTasksRef.current.get(headScope) ?? new Set<string>();
+          closed.add(ev.taskId);
+          closedReviewTasksRef.current.set(headScope, closed);
+          const queue = queuedMessagesRef.current[headScope] ?? [];
+          const next = pruneClosedReviewQueuedMessages(queue, closed, true);
+          if (next !== queue) queuedMessagesRef.current = { ...queuedMessagesRef.current, [headScope]: next };
+          setQueuedMessages((prev) => {
+            const current = prev[headScope];
+            if (current === undefined) return prev;
+            const pruned = pruneClosedReviewQueuedMessages(current, closed, true);
+            return pruned === current ? prev : { ...prev, [headScope]: pruned };
+          });
+          const inFlight = inFlightQueuedRef.current.get(headScope);
+          if (inFlight && inFlight.phase !== 'sending'
+            && isClosedReviewRequest(inFlight.message, closed, true)) {
+            clearForcedDeferredTimer(headScope);
+            forcedQueueRef.current.delete(headScope);
+            inFlightQueuedRef.current.delete(headScope);
+          }
+        } else if (ev.type === 'status.changed' && headScope !== null) {
+          closedReviewTasksRef.current.get(headScope)?.delete(ev.taskId);
+        }
         if (ev.type === 'deliverable.detected') {
           const source: PreviewEntry['source'] =
             ev.origin === 'localhost-url' ? { type: 'localhost', url: ev.path, kind: 'web' } : { type: 'file', path: ev.path, kind: ev.kind, sizeBytes: ev.sizeBytes, mime: null };
@@ -1319,7 +1910,14 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
         }
       }),
     );
-    ipc.invoke('chain:policy-get', {}).then((r) => alive && setPolicy(summarizePolicy(r.policyJson))).catch((e: unknown) => alive && setNotice(`정책 조회 실패: ${errorText(e)}`));
+    ipc.invoke('chain:policy-get', {})
+      .then((r) => {
+        if (!alive) return;
+        setPolicy(summarizePolicy(r.policyJson));
+        const initialEstop = parsePolicyEstopState(r.policyJson);
+        if (initialEstop !== null) setEstopState(initialEstop);
+      })
+      .catch((e: unknown) => alive && setNotice(`정책 조회 실패: ${errorText(e)}`));
     void (async () => {
       try {
         const openResult = await ipc.invoke('project:open', { dirPath: project.dirPath });
@@ -1330,6 +1928,43 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
       }
       if (!alive) return;
       opened = true;
+      if (isRemote) {
+        ipc.invoke('chat:queued-list', { projectId: project.id }).then((r) => {
+          if (!alive) return;
+          // 호스트에 목록이 없는 부서는 비운다(연결이 끊긴 동안 남은 항목 제거).
+          const roleKeys = new Set([...project.roles.map((_, i) => sessionKey(i)), ...Object.keys(r.byRole)]);
+          for (const roleKey of roleKeys) {
+            const scoped = scope(project.id, roleKey);
+            if (!pushedQueueRoles.has(scoped)) applyRemoteQueue(scoped, r.byRole[roleKey] ?? []);
+          }
+        }).catch((e: unknown) => alive && setNotice(`예약 목록 조회 실패: ${errorText(e)}`));
+      } else {
+        // UX-A31: 로컬↔원격 전환 복귀 시 메인에 보존된 예약 메시지를 먼저 복원한 뒤 동기화를 재개한다.
+        ipc.invoke('chat:queued-list', { projectId: project.id })
+          .then((r) => {
+            if (!alive) return;
+            setQueuedMessages((prev) => {
+              let changed = false;
+              const next: Record<string, readonly QueuedMessage[]> = { ...prev };
+              for (const [roleKey, items] of Object.entries(r.byRole)) {
+                if (!items || items.length === 0) continue;
+                const scoped = scope(project.id, roleKey);
+                if ((prev[scoped]?.length ?? 0) === 0) {
+                  next[scoped] = fromRemoteQueued(items);
+                  changed = true;
+                }
+              }
+              if (changed) queuedMessagesRef.current = next;
+              return changed ? next : prev;
+            });
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            if (!alive) return;
+            localQueueHydratedRef.current.add(project.id);
+            setQueueRetryTick((n) => n + 1);
+          });
+      }
       // TASK-207(DEC-276 · Q-167): 저장된 대화 기록을 CLI 기동 없이(start:false) 복원하되, 화면에 보이는 세션을 먼저 불러온다.
       const restoreTargets = project.roles.map((role, i) => ({ key: sessionKey(i), role }));
       orderSessionsForRestore(restoreTargets, visibleStageRef?.current ?? stageKeysRef.current)
@@ -1345,12 +1980,13 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
     return () => {
       alive = false;
       offs.forEach((off) => off());
+      chatEventQueue.flush();
       // 떠나는 프로젝트의 라우팅·버퍼를 비운다. 다시 열면 chat:open이 기록과 세션 묶음을 새로 돌려준다.
       sidToKey.current.clear();
       pendingEvents.current.clear();
     };
-    // projectDir: 같은 id라도 폴더가 바뀌면 허브 워처를 다시 연다.
-  }, [ipc, projectId, projectDir, applyEvents, bindSession, restoreChat]);
+    // projectDir: 같은 id라도 폴더가 바뀌면 허브 워처를 다시 연다. resyncSeq: 원격 재동기화 시 전체 재조회.
+  }, [ipc, isRemote, demo, projectId, projectDir, resyncSeq, applyEvents, bindSession, restoreChat, clearForcedDeferredTimer, chatEventQueue]);
 
   // 원대복귀(acting/return-pending → normal) 직후 원래 Head 봇 머리 위에 12초간 `복귀 완료!` 말풍선을 띄운다.
   const prevFailoverStatus = useRef<{ readonly projectId: string | null; readonly status: RoleFailoverStatePayload['status'] | null }>({ projectId: null, status: null });
@@ -1542,13 +2178,19 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
     [ipc],
   );
 
+  // UX-A20: 정지/해제 의도를 명시적으로 분리해 상태 지연 중 오반전 토글을 방지한다.
+  const activateEstop = useCallback(() => setEstop(true), [setEstop]);
+  const releaseEstop = useCallback(() => setEstop(false), [setEstop]);
+
   /** allowHighCost는 사용자가 G-19 동의를 직접 체크했을 때만 true로 넘긴다(기본 false — 렌더러가 스스로 동의하지 않음). */
   const startSession = useCallback(
     async (key: string, allowHighCost = false) => {
       if (ipc === null || project === null) return;
       const s = roleOf(key);
       if (!s) return;
-      const scoped = scope(project.id, key);
+      const requestProjectId = project.id;
+      const requestEpoch = slotEpochRef.current;
+      const scoped = scope(requestProjectId, key);
       if (starting.current.has(scoped)) return;
       starting.current.add(scoped);
       setStartFailures((prev) => {
@@ -1559,7 +2201,7 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
       });
       try {
         const r = await ipc.invoke('chat:open', {
-          projectId: project.id,
+          projectId: requestProjectId,
           roleKey: key,
           cli: s.role.cli,
           role: s.role.rank,
@@ -1568,6 +2210,8 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
           start: true,
           allowHighCost,
         });
+        // TASK-745 (`SEC-GM08`): 대기 중 프로젝트 전환·조직개편 슬롯 교체가 일어났으면 stale 응답을 폐기한다.
+        if (slotEpochRef.current !== requestEpoch || projectRef.current?.id !== requestProjectId) return;
         if (r.error || r.sessionId === null) throw new Error(r.error ?? '세션 ID를 받지 못했습니다');
         // 전송된 킥오프까지 담긴 실시간 묶음은 시작 전 기록 응답을 반영한 다음 적용한다.
         setChats((prev) => ({ ...prev, [scoped]: chatViewFromTranscript(r.items, r.hasMore, r.state ?? 'STARTING') }));
@@ -1575,14 +2219,17 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
         starting.current.delete(scoped);
         bindSession(scoped, r.sessionId);
       } catch (e) {
+        if (slotEpochRef.current !== requestEpoch || projectRef.current?.id !== requestProjectId) return;
         const message = errorText(e);
         // 초기 셋업 팝업처럼 배경 알림이 가려진 화면도 실패를 알 수 있게 세션별로 남긴다.
         setStartFailures((prev) => ({ ...prev, [scoped]: message }));
         setNotice(`세션 시작 실패: ${message}`);
       } finally {
-        starting.current.delete(scoped);
-        const boundId = [...sidToKey.current].find(([, slot]) => slot === scoped)?.[0];
-        if (boundId && pendingEvents.current.has(boundId)) bindSession(scoped, boundId);
+        if (slotEpochRef.current === requestEpoch && projectRef.current?.id === requestProjectId) {
+          starting.current.delete(scoped);
+          const boundId = [...sidToKey.current].find(([, slot]) => slot === scoped)?.[0];
+          if (boundId && pendingEvents.current.has(boundId)) bindSession(scoped, boundId);
+        }
       }
     },
     [ipc, project, roleOf, bindSession],
@@ -1629,12 +2276,39 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
     [clearForcedDeferredTimer],
   );
 
+  /** TASK-687: 원격 예약 조작은 메인 PC에 보내고, 화면은 `chat:queued-updated`로만 갱신한다. */
+  const mutateRemoteQueue = useCallback(
+    (roleKey: string, command: Pick<IpcInvokeMap['chat:queued-mutate']['request'], 'action' | 'itemId' | 'text' | 'attachments'>) => {
+      if (ipc === null || projectId === null) return;
+      ipc.invoke('chat:queued-mutate', { projectId, roleKey, ...command })
+        .then((r) => {
+          if (!r.ok) setNotice(`메인 PC 예약 처리 실패: ${REMOTE_QUEUE_ERRORS[r.error ?? ''] ?? r.error ?? '사유 미상'}`);
+        })
+        .catch((e: unknown) => setNotice(`메인 PC 예약 처리 실패: ${errorText(e)}`));
+    },
+    [ipc, projectId],
+  );
+
+  /** 바쁜 세션에 보낸 메시지의 예약: 로컬은 화면 대기열, 원격은 메인 PC 대기열. */
+  const queueForLater = useCallback(
+    (key: string, scoped: string, text: string, attachments: readonly StagedAttachment[]) => {
+      if (!isRemote) {
+        enqueueLocalMessage(scoped, text, attachments, false);
+        return;
+      }
+      mutateRemoteQueue(key, { action: 'add', text, ...(attachments.length > 0 ? { attachments: toPathAttachments(attachments) } : {}) });
+    },
+    [isRemote, enqueueLocalMessage, mutateRemoteQueue],
+  );
+
   const enqueueRetirementMessage = useCallback(
     (key: string, text: string, id: string) => {
       if (project === null) return;
+      // 원격은 화면 대기열을 배수하지 않으므로 메인 PC에 등록한다.
+      if (isRemote) return mutateRemoteQueue(key, { action: 'add', text });
       enqueueLocalMessage(scope(project.id, key), text, [], false, id);
     },
-    [project, enqueueLocalMessage],
+    [isRemote, project, mutateRemoteQueue, enqueueLocalMessage],
   );
 
   const setRetirementLock = useCallback((projectId: string, key: string, locked: boolean) => {
@@ -1672,14 +2346,15 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
           setNotice('G-19 초고비용 모델입니다. 상단 배너에서 동의 체크 후 세션을 시작해 주세요.');
           return false;
         }
-        enqueueLocalMessage(scoped, text, attachments, false);
         setNotice(`${s.role.dept} 세션을 자동으로 시작한 뒤 메시지를 전송합니다.`);
-        void startSession(key, false);
+        // TASK-687: 원격은 메인 PC의 `sendChat`이 세션 시작과 예약 전송을 함께 처리한다.
+        queueForLater(key, scoped, text, attachments);
+        if (!isRemote) void startSession(key, false);
         return true;
       }
       if (view && view.state !== null && view.state !== 'IDLE_PROMPT') {
         // P0-0 · P1-6: 사고 중(BUSY)·시작 중·승인 대기 중에는 예약 큐에 담아 턴 종료 직후 자동 전송한다.
-        enqueueLocalMessage(scoped, text, attachments, false);
+        queueForLater(key, scoped, text, attachments);
         return true;
       }
       ipc
@@ -1687,7 +2362,7 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
         .then((r) => {
           if (!r.accepted) {
             if (r.reason === 'busy' || r.reason === 'not-started' || r.reason === 'awaiting-approval') {
-              enqueueLocalMessage(scoped, text, attachments, false);
+              queueForLater(key, scoped, text, attachments);
               return;
             }
             setNotice(`전송 거부: ${chatRejectionMessage(r, REJECT_TEXT[r.reason])}`);
@@ -1701,7 +2376,7 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
         });
       return true;
     },
-    [ipc, project, bound, applyEvents, roleOf, enqueueLocalMessage, startSession],
+    [ipc, isRemote, project, bound, applyEvents, roleOf, queueForLater, startSession],
   );
 
   /**
@@ -1760,6 +2435,10 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
       if (!sessionId) return sendChat(key, text, attachments);
       const view = chatsRef.current[scoped];
       if (view?.exited || view?.state === 'EXITED' || view?.state === 'IDLE_PROMPT') return sendChat(key, text, attachments);
+      if (isRemote) {
+        mutateRemoteQueue(key, { action: 'force-send', text, ...(attachments.length > 0 ? { attachments: toPathAttachments(attachments) } : {}) });
+        return true;
+      }
       // TASK-345(REQ-1): 바로 끼어들기를 강제 전송 파이프라인에 완전 통합한다.
       // 최우선 예약으로 추가한 직후 forcedQueueRef + inFlightQueuedRef(interrupting)에 등록하고 chat:interrupt 결과를 기다린다.
       registerHoldBypass(text);
@@ -1795,12 +2474,13 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
       });
       return true;
     },
-    [ipc, project, bound, applyEvents, sendChat, enqueueLocalMessage, clearForcedDeferredTimer, armForcedDeferredTimer],
+    [ipc, isRemote, project, bound, applyEvents, sendChat, mutateRemoteQueue, enqueueLocalMessage, clearForcedDeferredTimer, armForcedDeferredTimer],
   );
 
   const cancelQueued = useCallback(
     (key: string, messageId: string) => {
       if (project === null) return;
+      if (isRemote) return mutateRemoteQueue(key, { action: 'remove', itemId: messageId });
       const scoped = scope(project.id, key);
       if (forcedQueueRef.current.get(scoped)?.id === messageId || inFlightQueuedRef.current.get(scoped)?.id === messageId) {
         clearForcedDeferredTimer(scoped);
@@ -1819,12 +2499,16 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
       // TASK-252(REQ-1.4): 강제 전송 대기 안내는 취소 시에도 지운다. 다른 안내는 유지.
       setNotice((current) => noticeAfterForcedQueueSettled(current));
     },
-    [project, clearForcedDeferredTimer],
+    [isRemote, project, mutateRemoteQueue, clearForcedDeferredTimer],
   );
 
   const reorderQueued = useCallback(
     (key: string, fromIndex: number, toIndex: number) => {
       if (project === null) return;
+      if (isRemote) {
+        setNotice('예약 순서 바꾸기는 메인 PC에서만 할 수 있습니다.');
+        return;
+      }
       const scoped = scope(project.id, key);
       setQueuedMessages((prev) => {
         const list = prev[scoped];
@@ -1832,7 +2516,7 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
         return { ...prev, [scoped]: moveQueuedMessage(list, fromIndex, toIndex) };
       });
     },
-    [project],
+    [isRemote, project],
   );
 
   const setEditingQueued = useCallback(
@@ -1845,22 +2529,34 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
   );
 
   const editQueuedText = useCallback(
-    (key: string, messageId: string, text: string): boolean => {
+    (key: string, messageId: string, text: string, attachments?: readonly StagedAttachment[]): boolean => {
       if (project === null) return false;
       const scoped = scope(project.id, key);
       const list = queuedMessagesRef.current[scoped] ?? [];
       const old = list.find((item) => item.id === messageId);
       if (!old) return false;
-      if (validateQueuedEditText(text, old.attachments) === null) return false;
-      const next = editQueuedMessageText(list, messageId, text);
+      if (isRemote) {
+        // 계약상 `edit`은 본문만 바꾼다. 첨부는 메인 PC의 것이 유지된다.
+        const normalized = validateQueuedEditText(text, old.attachments);
+        if (normalized === null) return false;
+        if (attachments !== undefined && attachments.length !== old.attachments.length) setNotice('예약의 첨부 변경은 메인 PC에서만 할 수 있습니다. 본문만 수정합니다.');
+        mutateRemoteQueue(key, { action: 'edit', itemId: messageId, text: normalized });
+        setEditingQueuedState((prev) => ({ ...prev, [scoped]: null }));
+        return true;
+      }
+      const next = attachments !== undefined
+        ? applyQueuedMessageEdit(list, messageId, text, attachments)
+        : (validateQueuedEditText(text, old.attachments) === null ? null : editQueuedMessageText(list, messageId, text));
+      if (!next) return false;
       const edited = next.find((item) => item.id === messageId);
       if (!edited) return false;
-      migrateQueuedHoldBypass(old.text, next.find((item) => item.id === messageId)?.text ?? '');
+      migrateQueuedHoldBypass(old.text, edited.text);
+      queuedMessagesRef.current = { ...queuedMessagesRef.current, [scoped]: next };
       setQueuedMessages((prev) => ({ ...prev, [scoped]: next }));
       setEditingQueuedState((prev) => ({ ...prev, [scoped]: null }));
       return true;
     },
-    [project],
+    [isRemote, project, mutateRemoteQueue],
   );
 
   // TASK-251(DEC-419 · DEC-420): 낙관적 칩 제거·전송 중 추적·실패 복구·중복 차단 도우미.
@@ -1881,6 +2577,7 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
     if (forcedQueueRef.current.get(scoped)?.id === message.id) forcedQueueRef.current.delete(scoped);
     // 이미 user.message로 도착 확인된 메시지는 되살리지 않는다.
     if (sentQueuedIdsRef.current.has(message.id)) return;
+    if (isClosedReviewRequest(message, closedReviewTasksRef.current.get(scoped), true)) return;
     queuedMessagesRef.current = {
       ...queuedMessagesRef.current,
       [scoped]: prependQueuedIfAbsent(queuedMessagesRef.current[scoped] ?? [], message),
@@ -1917,6 +2614,10 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
       const scoped = scope(project.id, key);
       const message = queuedMessagesRef.current[scoped]?.find((item) => item.id === messageId);
       if (!message) return false;
+      if (isRemote) {
+        mutateRemoteQueue(key, { action: 'send-now', itemId: messageId });
+        return true;
+      }
       // TASK-251(REQ-1.2) · TASK-345(REQ-2): 전송 완료 또는 실제 sending 중인 동일 messageId만 중복 차단하고, deferred 대기 중 클릭은 대상 교체·재중단을 허용한다.
       const existingInFlight = inFlightQueuedRef.current.get(scoped);
       const sameSending = inFlightQueuedRef.current.get(scoped)?.id === messageId && existingInFlight?.phase === 'sending';
@@ -1989,6 +2690,7 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
         },
         onDeferred: () => {
           if (!sessionId || sentQueuedIdsRef.current.has(messageId)) return;
+          if (isClosedReviewRequest(message, closedReviewTasksRef.current.get(scoped), true)) return;
           resetRetry();
           forcedQueueRef.current.set(scoped, { id: messageId, sessionId });
           inFlightQueuedRef.current.set(scoped, { id: messageId, sessionId, message, phase: 'deferred' });
@@ -2016,7 +2718,7 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
       });
       return true;
     },
-    [ipc, project, bound, sendChat, removeSentQueued, dropQueuedChip, restoreQueuedChip, settleQueuedSent, clearForcedDeferredTimer, armForcedDeferredTimer],
+    [ipc, isRemote, project, bound, sendChat, mutateRemoteQueue, removeSentQueued, dropQueuedChip, restoreQueuedChip, settleQueuedSent, clearForcedDeferredTimer, armForcedDeferredTimer],
   );
 
   const stageImage = useCallback(
@@ -2090,13 +2792,14 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
   // TASK-152(DEC-230): 네트워크가 끊겼거나(오프라인) 직전 오류가 auth/network/quota이면 보내지 않고, 거부 응답(not-started·busy·awaiting-approval)은
   // 지수 백오프(3s→6s→12s)로 다시 시도하며 연속 3회 실패하면 자동 송신을 멈춘다(메시지는 대기열에 보존, 안내 1회). 0ms 재삽입 무한 연타 금지.
   useEffect(() => {
-    if (ipc === null || project === null) return;
+    // TASK-687: 원격의 자동 배수는 메인 PC가 전담한다(이중 `chat:send` 차단).
+    if (ipc === null || isRemote || project === null) return;
     let nextWakeMs: number | null = null;
     // TASK-239(DEC-381): Head도 슬롯이 하나라 예약 자동 전송 보류가 화면과 같은 대화 상태 하나를 쓴다(TASK-227의 두 뷰 합산은 필요 없다).
     const answerChats = chats;
     for (const s of sessions) {
       const scoped = scope(project.id, s.key);
-      const queuedList = queuedMessages[scoped];
+      const queuedList = queuedMessagesRef.current[scoped];
       const forcedEarly = forcedQueueRef.current.get(scoped);
       if (!queuedList || queuedList.length === 0) {
         // TASK-251: 낙관적으로 뺀 칩이 전송 중(inFlight)이면 추적을 유지한다(전송 결과가 정리).
@@ -2426,7 +3129,8 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
     }
     try {
       const r = await ipc.invoke('computer-use:grant', { sessionId: targetSessionId, action: 'revoke' });
-      if (r?.state) setComputerUseState(r.state);
+      const next = r?.state;
+      if (next) setComputerUseState((prev) => keepSkydiveState(prev, next));
       if (r && !r.ok && r.error) setNotice(`화면 제어 허가 회수 실패: ${r.error}`);
     } catch (e) {
       setNotice(`화면 제어 허가 회수 실패: ${errorText(e)}`);
@@ -2449,7 +3153,8 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
           sessionId,
           ...(taskId !== undefined ? { taskId } : {}),
         });
-        if (r?.state) setComputerUseState(r.state);
+        const next = r?.state;
+        if (next) setComputerUseState((prev) => keepSkydiveState(prev, next));
         if (r && !r.ok && r.error) setNotice(`화면 제어 허가 실패: ${r.error}`);
       } catch (e) {
         setNotice(`화면 제어 허가 실패: ${errorText(e)}`);
@@ -2458,13 +3163,40 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
     [ipc, bound],
   );
 
-  /** TASK-337(DEC-495 · REQ-1): 프로젝트 단위 권한 모드 영속 저장 + 해당 프로젝트 전 세션 일괄 동기화. */
+  /** TASK-544(DEC-581): Skydive 라이브 확인·Diff 유지·개입 후 재개(사용자 클릭 전용). */
+  const [skydiveBusy, setSkydiveBusy] = useState(false);
+  const confirmSkydive = useCallback(
+    async (decision: SkydiveDecision) => {
+      if (ipc === null) return;
+      if (isRemote) {
+        setNotice('화면 확인 방식은 메인 PC에서만 바꿀 수 있습니다.');
+        return;
+      }
+      setSkydiveBusy(true);
+      try {
+        const r = await ipc.invoke('computer-use:skydive-confirm', { decision, source: 'user-click' });
+        setComputerUseState((prev) => keepSkydiveState(prev, r.state));
+        if (!r.ok) setNotice(`화면 확인 방식 변경 실패: ${skydiveConfirmErrorText(r.reason)}`);
+      } catch (e) {
+        setNotice(`화면 확인 방식 변경 실패: ${errorText(e)}`);
+      } finally {
+        setSkydiveBusy(false);
+      }
+    },
+    [ipc, isRemote],
+  );
+
+  /** TASK-337(DEC-495) · TASK-720(DEC-675·DEC-674): 프로젝트 단위 권한·사용자지정 프로필·고비용 자동전달 저장 및 전 세션 동기화. */
   const setProjectPermissionMode = useCallback(
-    async (mode: ChatPermissionMode): Promise<boolean> => {
+    async (mode: ChatPermissionMode, options?: ProjectPermissionModeOptions): Promise<boolean> => {
       const current = projectRef.current;
       if (current === null) return false;
+      const patchFields = {
+        ...(options?.customPermissionProfile !== undefined ? { customPermissionProfile: options.customPermissionProfile } : {}),
+        ...(options?.allowHighCostAutoDispatch !== undefined ? { allowHighCostAutoDispatch: options.allowHighCostAutoDispatch } : {}),
+      };
       const applyLocal = (updatedProject: ProjectSummary | null) => {
-        onProjectUpdated(updatedProject ?? { ...current, permissionMode: mode });
+        onProjectUpdated(updatedProject ?? { ...current, permissionMode: mode, ...patchFields });
         setChats((prev) =>
           syncProjectChatsPermissionMode(
             prev,
@@ -2479,7 +3211,11 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
         return true;
       }
       try {
-        const r = await ipc.invoke('project:set-permission-mode', { projectId: current.id, mode });
+        const r = await ipc.invoke('project:set-permission-mode', {
+          projectId: current.id,
+          mode,
+          ...patchFields,
+        });
         if (!r.ok) {
           setNotice(r.error ? `프로젝트 권한 모드를 바꾸지 못했습니다: ${r.error}` : '프로젝트 권한 모드를 바꾸지 못했습니다.');
           return false;
@@ -2613,11 +3349,13 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
 
   // TASK-269: setup-session:changed 푸시 구독 + Step 1 자동 시작(setupPending 프로젝트).
   const setupPending = project?.setupPending === true;
+  const [setupDeferred, setSetupDeferred] = useState(false);
   // 프로젝트가 바뀔 때만 초기화한다(적용 직후 setupPending이 false로 바뀌어도 완료 화면은 유지).
   useEffect(() => {
     setSetupSession(null);
     setSetupTranscript([]);
     setSetupGreeting(null);
+    setSetupDeferred(false);
   }, [projectId]);
 
   useEffect(() => {
@@ -2652,12 +3390,18 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
   }, [ipc, projectId, setupPending]);
 
   const runSetupAction = useCallback(
-    async (action: SetupSessionActionRequest): Promise<void> => {
-      if (ipc === null || projectId === null) return;
-      const userText = action.type === 'answer' ? action.text : action.type === 'revise-plan' ? action.feedback : null;
+    async (action: SetupSessionActionRequest): Promise<boolean> => {
+      if (ipc === null || projectId === null) return false;
+      const spoken = action.type === 'answer' ? action.text : action.type === 'revise-plan' ? action.feedback : null;
+      const attached = action.type === 'answer' || action.type === 'revise-plan' ? (action.attachments ?? []) : [];
+      const userText = spoken === null
+        ? null
+        : [spoken.trim(), attached.length > 0 ? `📎 ${attached.map((file) => file.name).join(', ')}` : ''].filter(Boolean).join('\n');
+      const userTurn: SetupTranscriptTurn | null = userText === null ? null : { role: 'user', text: userText };
+      const dropUserTurn = () => setSetupTranscript((prev) => prev.filter((turn) => turn !== userTurn));
       const prevQuestion = setupSession?.interview.lastQuestion ?? null;
       let sendAction: SetupSessionActionRequest = action;
-      if (userText !== null) setSetupTranscript((prev) => [...prev, { role: 'user', text: userText }]);
+      if (userTurn !== null) setSetupTranscript((prev) => [...prev, userTurn]);
       if (action.type === 'apply') {
         const transcript = setupTranscriptRef.current.map((t) => `${t.role === 'user' ? '사용자' : 'AI'}: ${t.text}`).join('\n');
         sendAction = { type: 'apply', transcript };
@@ -2665,29 +3409,102 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
       setSetupBusy(true);
       try {
         const res = await ipc.invoke('setup-session:action', { projectId, action: sendAction });
-        if (res.state !== null) {
+        // TASK-527: 응답을 기다리는 동안 다른 프로젝트로 옮겼으면 그 프로젝트 화면에 이 응답을 넣지 않는다(적용 결과는 ID로 갱신하므로 반영한다).
+        const stillOpen = projectRef.current?.id === projectId;
+        if (stillOpen && res.state !== null) {
           setSetupSession(res.state);
           const q = res.state.interview.lastQuestion;
           if (userText !== null && q && q !== prevQuestion) setSetupTranscript((prev) => [...prev, { role: 'ai', text: q }]);
         }
         if (action.type === 'apply' && res.ok && res.project) {
           onProjectUpdated(res.project);
-          if (res.greeting) setSetupGreeting(res.greeting);
+          if (stillOpen && res.greeting) setSetupGreeting(res.greeting);
+          if (stillOpen && Array.isArray(res.skippedRootFiles) && res.skippedRootFiles.length > 0) {
+            setNotice(`기존 사용자 파일이 있어 덮어쓰지 않고 보존했습니다: ${res.skippedRootFiles.join(', ')}`);
+          }
+          // UX-A01: Set-UP 적용 완료 시 공식 Head 세션을 1회 자동 기동해 메인 킥오프를 트리거한다(초고비용 모델은 수동 확인 유지).
+          const headIdx = res.project.roles.findIndex((role) => role.rank === 'Head');
+          const headRole = headIdx >= 0 ? res.project.roles[headIdx] : undefined;
+          if (headRole && !isHighCostSelection(headRole.cli, headRole.model, headRole.effort ?? '')) {
+            const headKey = sessionKey(headIdx);
+            const scoped = scope(res.project.id, headKey);
+            if (!boundRef.current[scoped]) {
+              void ipc.invoke('chat:open', {
+                projectId: res.project.id,
+                roleKey: headKey,
+                cli: headRole.cli,
+                role: headRole.rank,
+                selection: { model: headRole.model, effort: headRole.effort },
+                resumeMode: 'auto',
+                start: true,
+              })
+                .then((opened) => {
+                  if (projectRef.current?.id !== res.project?.id) return;
+                  if (opened.sessionId) bindSession(scoped, opened.sessionId);
+                  setChats((prev) => ({
+                    ...prev,
+                    [scoped]: chatViewFromTranscript(opened.items, opened.hasMore, opened.state ?? 'STARTING'),
+                  }));
+                })
+                .catch(() => undefined);
+            }
+          }
         }
-        if (!res.ok && res.reason) setNotice(res.reason);
+        if (!res.ok) {
+          if (stillOpen && res.reason) setNotice(res.reason);
+          dropUserTurn();
+        }
+        return res.ok;
       } catch (e) {
-        setNotice(`Set-UP 요청 실패: ${errorText(e)}`);
+        if (projectRef.current?.id === projectId) setNotice(`Set-UP 요청 실패: ${errorText(e)}`);
+        dropUserTurn();
+        return false;
       } finally {
         setSetupBusy(false);
       }
     },
-    [ipc, projectId, setupSession, onProjectUpdated],
+    [ipc, projectId, setupSession, onProjectUpdated, bindSession],
   );
 
   const dismissSetupSession = useCallback(() => {
     setSetupSession(null);
     setSetupGreeting(null);
+    setSetupDeferred(false);
   }, []);
+
+  const deferSetupSession = useCallback(() => {
+    setSetupDeferred(true);
+    setNotice('초기 설정을 잠시 미뤘습니다. 상단의 [Set-UP으로 돌아가기] 버튼으로 언제든 이어서 진행할 수 있습니다.');
+  }, []);
+
+  const resumeSetupSession = useCallback(() => {
+    setSetupDeferred(false);
+  }, []);
+
+  const cancelSetupSession = useCallback(async (): Promise<boolean> => {
+    const ok = await runSetupAction({ type: 'abort' });
+    dismissSetupSession();
+    return ok;
+  }, [runSetupAction, dismissSetupSession]);
+
+  const backSetupToPlanning = useCallback(async (): Promise<boolean> => {
+    if (setupSession === null) return false;
+    if (setupSession.phase === 'plan-review') return true;
+    const ok = await runSetupAction({ type: 'revise-plan', feedback: '기획 내용 다시 확인' });
+    if (!ok) {
+      setSetupSession((prev) => (prev ? { ...prev, step: 1, phase: 'plan-review', locked: false } : prev));
+    }
+    return true;
+  }, [setupSession, runSetupAction]);
+
+  const backSetupToOrgDesign = useCallback(async (): Promise<boolean> => {
+    if (setupSession === null) return false;
+    const ok = await runSetupAction({ type: 'set-org-mode', mode: setupSession.org.mode });
+    if (!ok) {
+      setSetupSession((prev) => (prev ? { ...prev, step: 2, phase: 'org-design', locked: false, lastError: null } : prev));
+    }
+    return ok;
+  }, [setupSession, runSetupAction]);
 
   const requestModelSwitch = useCallback(
     async (key: string, to: ModelSelection): Promise<boolean | null> => {
@@ -2771,7 +3588,7 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
   const mySlashCommands = useMemo<Readonly<Record<string, readonly ProtocolSlashCommand[]>>>(() => {
     const out: Record<string, readonly ProtocolSlashCommand[]> = {};
     for (const s of sessions) {
-      out[s.key] = myChats[s.key]?.availableCommands ?? mySessionCommands[s.key]?.commands ?? [];
+      out[s.key] = myChats[s.key]?.availableCommands ?? mySessionCommands[s.key]?.commands ?? NO_SLASH_COMMANDS;
     }
     return out;
   }, [sessions, myChats, mySessionCommands]);
@@ -2785,31 +3602,80 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
   // 배정 대기열에서 순서를 기다리는 지시서는 사용자가 할 일이 없으므로 배정 컨펌 카드 목록에서 숨긴다(TASK-082).
   // 내부 상태(issued·closed)는 그대로 두고 노출값만 걸러내며, 대기열 알림 이력이 보이지 않으면 카드는 그대로 보인다.
   // 한 줄 요약(DEC-230)은 task.issued뿐 아니라 대기열(QueueItem.title)에서도 오므로, 비어 있는 카드에 합쳐 넣는다.
+  const visibleIssuedRef = useRef<readonly IssuedTask[]>(issued);
   const visibleIssued = useMemo(() => {
-    if (issued.length === 0) return issued;
-    const shown = hideQueuedTasks(issued, Object.values(myChats).flatMap((view) => view.items));
-    return shown.map((task) => (task.title === undefined && taskTitles[task.taskId] !== undefined ? { ...task, title: taskTitles[task.taskId] } : task));
+    const prev = visibleIssuedRef.current;
+    const next = issued.length === 0 ? issued : hideQueuedTasks(issued, Object.values(myChats).flatMap((view) => view.items))
+      .map((task) => {
+        if (task.title !== undefined || taskTitles[task.taskId] === undefined) return task;
+        const titled = { ...task, title: taskTitles[task.taskId] };
+        return prev.find((old) => JSON.stringify(old) === JSON.stringify(titled)) ?? titled;
+      });
+    // TASK-731(GM01): 답변 조각만 늘어난 동안 같은 카드 목록이면 참조를 유지한다.
+    if (next.length !== prev.length || next.some((task, i) => task !== prev[i])) visibleIssuedRef.current = next;
+    return visibleIssuedRef.current;
   }, [issued, myChats, taskTitles]);
   const mySurfaces = useMemo(() => pick(surfaces, projectId), [surfaces, projectId]);
   const myTerminalIds = useMemo(() => pick(terminalIds, projectId), [terminalIds, projectId]);
   const myLoading = useMemo(() => pick(loadingMore, projectId), [loadingMore, projectId]);
+  useEffect(() => {
+    if (!ipc) return;
+    return ipc.on('chat:queued-command', (command) => {
+      if (estop || command.projectId !== projectId || command.projectId !== projectRef.current?.id) return;
+      const { action, roleKey, itemId, text } = command;
+      if (!roleOf(roleKey)) return;
+      const attachments: readonly StagedAttachment[] = (command.attachments ?? []).map((item) => ({
+        id: item.path,
+        name: item.name,
+        path: item.path,
+        kind: item.kind,
+        ext: item.ext,
+        sizeBytes: item.sizeBytes,
+      }));
+      switch (action) {
+        case 'add':
+          if (text !== undefined || attachments.length > 0) sendChat(roleKey, text ?? '', attachments);
+          break;
+        case 'edit':
+          if (itemId !== undefined && text !== undefined) editQueuedText(roleKey, itemId, text);
+          break;
+        case 'remove':
+          if (itemId !== undefined) cancelQueued(roleKey, itemId);
+          break;
+        case 'send-now':
+          if (itemId !== undefined) sendQueuedNow(roleKey, itemId);
+          break;
+        case 'force-send':
+          if (text !== undefined || attachments.length > 0) steerChat(roleKey, text ?? '', attachments);
+          break;
+      }
+    });
+  }, [ipc, projectId, estop, roleOf, sendChat, editQueuedText, cancelQueued, sendQueuedNow, steerChat]);
+
   const myQueued = useMemo(() => pick(queuedMessages, projectId), [queuedMessages, projectId]);
   const startErrors = useMemo(() => pick(startFailures, projectId), [startFailures, projectId]);
   const headSessionKey = sessions.find((session) => session.role.rank === 'Head')?.key ?? null;
+  // TASK-731(GM01): 답변 조각만 늘어난 동안에는 사용자 메시지 목록의 참조를 유지해 생명주기 계산과 그 효과를 건너뛴다.
+  const userTimelinesRef = useRef<Readonly<Record<string, readonly Extract<ChatView['items'][number], { kind: 'user' }>[]>>>({});
+  const userTimelines = useMemo(() => {
+    const prev = userTimelinesRef.current;
+    userTimelinesRef.current = keepRecordIfSame(prev, Object.fromEntries(sessions.map((session) => {
+      const users = (myChats[session.key]?.items ?? []).filter((item) => item.kind === 'user');
+      const before = prev[session.key];
+      return [session.key, before?.length === users.length && before.every((item, i) => item === users[i]) ? before : users];
+    })));
+    return userTimelinesRef.current;
+  }, [sessions, myChats]);
   const taskLifecycleResult = useMemo(
     () => deriveTaskLifecycle({
-      timelines: Object.fromEntries(sessions.map((session) => [
-        session.key,
-        (myChats[session.key]?.items ?? []).flatMap((item) =>
-          item.kind === 'user' ? [{ origin: item.origin, text: item.text }] : []),
-      ])),
+      timelines: userTimelines,
       reports: taskReports,
       headReviewQueuedTaskIds: Object.keys(headReviewQueued),
       headQueueMessages: headSessionKey ? (myQueued[headSessionKey] ?? []).map((item) => item.text) : [],
       headSessionKey,
       now: lifecycleNow,
     }),
-    [sessions, myChats, taskReports, headReviewQueued, myQueued, headSessionKey, lifecycleNow],
+    [userTimelines, taskReports, headReviewQueued, myQueued, headSessionKey, lifecycleNow],
   );
   const nextLifecycleDeadline = useMemo(() => {
     const deadlines = Object.values(taskReports)
@@ -2837,15 +3703,17 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
     const nextClosed = new Set(closedTaskIdsRef.current);
     for (const taskId of startedTaskIds) nextClosed.add(taskId);
     closedTaskIdsRef.current = nextClosed;
-    setIssued((prev) => prev.filter((task) => !nextClosed.has(task.taskId)));
+    setIssued((prev) => pruneIssued(prev, nextClosed));
   }, [taskLifecycleResult.startedTaskIds]);
+  const statesRef = useRef<Readonly<Record<string, SessionState | undefined>>>({});
   const states = useMemo(() => {
     const out: Record<string, SessionState | undefined> = {};
     for (const s of sessions) {
       const termId = myTerminalIds[s.key];
       out[s.key] = mySurfaces[s.key] === 'terminal' && termId ? termStates[termId] : (myChats[s.key]?.state ?? undefined);
     }
-    return out;
+    statesRef.current = keepRecordIfSame(statesRef.current, out);
+    return statesRef.current;
   }, [sessions, myChats, mySurfaces, myTerminalIds, termStates]);
 
   // TASK-207(DEC-276 · DEC-277 · Q-167·168·170): 화면에 보이는 세션 표시 + 최근에 본 세션 유지/정리.
@@ -2927,7 +3795,6 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
 
   return {
     demo,
-    remoteApprovalStatus,
     sessions,
     chats: myChats,
     surfaces: mySurfaces,
@@ -2960,6 +3827,8 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
     decideGate,
     decideSwitch,
     setEstop,
+    activateEstop,
+    releaseEstop,
     startSession,
     sendChat,
     steerChat,
@@ -3004,6 +3873,12 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
     setupBusy,
     runSetupAction,
     dismissSetupSession,
+    setupDeferred,
+    deferSetupSession,
+    resumeSetupSession,
+    cancelSetupSession,
+    backSetupToPlanning,
+    backSetupToOrgDesign,
     blockerPings,
     sendMention,
     slashCommands: mySlashCommands,
@@ -3012,6 +3887,9 @@ export function useStudio(project: ProjectSummary | null, onProjectUpdated: (pro
     computerUseState,
     revokeComputerUseGrant,
     grantComputerUse,
+    computerUseOverlayEvents: overlayEvents,
+    confirmSkydive,
+    skydiveBusy,
     dynamicModelsByCli,
     refreshModelCatalog,
     mcpRoleStatuses,

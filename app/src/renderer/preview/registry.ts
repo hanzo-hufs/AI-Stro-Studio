@@ -24,7 +24,7 @@ export function isNativeWebViewKind(kind: PreviewKind): boolean {
   return NATIVE_WEB_VIEW_KINDS.includes(kind);
 }
 
-/** 목록 배지·툴바에 쓰는 종류 이름(12종). */
+/** 목록 배지·툴바에 쓰는 종류 이름(13종). */
 export const PREVIEW_KIND_LABELS: Readonly<Record<PreviewKind, string>> = {
   web: 'WEB',
   pdf: 'PDF',
@@ -38,6 +38,7 @@ export const PREVIEW_KIND_LABELS: Readonly<Record<PreviewKind, string>> = {
   spreadsheet: '표·시트',
   document: '문서',
   diagram: '다이어그램',
+  apk: 'APK',
 };
 
 export function previewKindLabel(kind: PreviewKind): string {

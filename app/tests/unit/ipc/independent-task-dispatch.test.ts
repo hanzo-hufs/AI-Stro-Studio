@@ -59,7 +59,7 @@ describe('dispatch-confirm 독립 작업 prepareIndependentTask', () => {
     expect(prepareIndependentTask).toHaveBeenCalledTimes(1);
   });
 
-  it('prepareIndependentTask 오류는 busy로 배정을 실패하고 세션을 열지 않는다', async () => {
+  it('prepareIndependentTask E-STOP 오류는 stopped로 배정을 실패하고 세션을 열지 않는다', async () => {
     const p = await project(['TASK-253']);
     const open = vi.fn(async () => ({ sessionId: 's1', resumed: false, items: [], hasMore: false, state: 'IDLE_PROMPT' as const, error: null }));
     const runner = createDispatchRunner({
@@ -71,7 +71,7 @@ describe('dispatch-confirm 독립 작업 prepareIndependentTask', () => {
       prepareIndependentTask: async () => ({ error: '긴급 정지(E-STOP) 중이라 배정을 보류했습니다.' }),
     });
     const result = await runner.run(request('TASK-253'));
-    expect(result).toMatchObject({ outcome: 'busy', response: { ok: false, error: expect.stringContaining('E-STOP') } });
+    expect(result).toMatchObject({ outcome: 'stopped', response: { ok: false, error: expect.stringContaining('E-STOP') } });
     expect(open).not.toHaveBeenCalled();
   });
 });

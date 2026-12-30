@@ -9,8 +9,8 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { WorkTreeNodePayload, WorkTreeResponse, WorkTreeTopicPayload } from '../../../../contracts/ipc-channels';
-import { CLI_LABEL, getIpc } from '../../data/bridge';
+import type { AiStroIpcBridge, WorkTreeNodePayload, WorkTreeResponse, WorkTreeTopicPayload } from '../../../../contracts/ipc-channels';
+import { CLI_LABEL, useIpc } from '../../data/bridge';
 import { pctClass } from '../../logic/gauge';
 import { DiscussionsTab } from './DiscussionsTab';
 import {
@@ -55,7 +55,9 @@ export type WorkTreeViewMode = 'tree' | 'list' | 'timeline' | 'discussions';
 
 export interface WorkTreeViewProps {
   readonly projectId: string;
-  /** 데모 모드(IPC 미연결)면 DEMO_WORK_TREE를 보여 준다. 생략 시 getIpc()===null이면 데모. */
+  /** 태블릿 원격 브리지 등 외부 IPC를 직접 주입할 때 사용한다. 생략 시 useIpc()를 쓴다. */
+  readonly ipc?: AiStroIpcBridge | null;
+  /** 데모 모드(IPC 미연결)면 DEMO_WORK_TREE를 보여 준다. 생략 시 useIpc()===null이면 데모. */
   readonly demo?: boolean;
   /** 테스트·스토리용 초기 데이터(있으면 첫 렌더부터 사용). */
   readonly initialData?: WorkTreeResponse;
@@ -231,7 +233,8 @@ function saveViewPrefs(prefs: WorkTreeViewPrefs): void {
 
 export function WorkTreeView(props: WorkTreeViewProps) {
   const { projectId, initialData, initialSelectedId = null, initialHoverId = null, onOpenHeadChat, onOpenAiChat, onOpenPreview } = props;
-  const ipc = getIpc();
+  const contextIpc = useIpc();
+  const ipc = props.ipc !== undefined ? props.ipc : contextIpc;
   const demo = props.demo ?? ipc === null;
 
   const [request, setRequest] = useState(() => ({

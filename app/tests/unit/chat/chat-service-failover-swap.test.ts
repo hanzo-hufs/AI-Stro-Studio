@@ -91,7 +91,10 @@ describe('TASK-210-R1 대행 드라이버 교체 경계', () => {
     const acting = t.drivers[2]!;
     expect(previous.close).toHaveBeenCalledExactlyOnceWith('model-switch');
     expect(acting.start).toHaveBeenCalledWith(expect.objectContaining({ sessionId: t.sessionId, resume: null }));
-    expect(acting.sendTurn).toHaveBeenCalledWith([{ type: 'text', text: '새 대행 인계' }], 'handover');
+    expect(acting.sendTurn).toHaveBeenCalledWith([
+      ...(rank === 'Head' ? [{ type: 'text', text: expect.stringContaining('현재 Head 권한대행이다') }] : []),
+      { type: 'text', text: '새 대행 인계' },
+    ], 'handover');
     expect(t.records).toContainEqual(expect.objectContaining({ action: 'failover-swap', from: 'claude', cli: 'agy', reason: '대행 간 전환' }));
     const history = (await t.store.readPage(projectId, 'role-0', null, 100)).items;
     expect(history).toContainEqual(expect.objectContaining({ kind: 'notice', text: expect.stringContaining('대행 간 전환') }));

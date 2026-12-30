@@ -57,7 +57,7 @@ describe('5단계 마법사 — AI · 개인 요금제', () => {
   });
 
   it('요금제별 모델 목록과 CLI별 추론 수준(C-01 SUPPORTED_EFFORTS)을 돌려준다', () => {
-    expect(modelsFor('claude', ALL_ON)[0]).toBe('Opus 5.5');
+    expect(modelsFor('claude', ALL_ON)[0]).toBe('Opus 5.6');
     expect(modelsFor('gemini', { ...ALL_ON, gemini: 'free' })).toEqual(['gemini-4-hydrogen (무료)']);
     expect(modelsFor('codex', { ...ALL_ON, codex: 'disabled' })).toEqual([]);
     expect(effortsFor('claude')).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);

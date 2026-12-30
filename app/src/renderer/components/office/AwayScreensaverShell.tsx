@@ -7,8 +7,24 @@
 
 import { useEffect, useState, type ReactNode } from 'react';
 import { isEditableElement } from '../../logic/shortcuts';
+import { usePageVisible } from '../../logic/visibility';
 
 export type AmbientTimeBucket = 'day' | 'sunset' | 'night';
+
+export type AwayScreensaverBotStatusTone = 'work' | 'ready' | 'warn' | 'err' | 'muted';
+
+export interface AwayScreensaverBotPopupData {
+  readonly key: string;
+  readonly dept: string;
+  readonly rankLabel: string;
+  readonly cliLabel: string;
+  readonly modelLabel: string;
+  readonly statusLabel: string;
+  readonly statusTone: AwayScreensaverBotStatusTone;
+  readonly taskSummary?: string | null;
+  readonly quotaSummary?: string | null;
+  readonly actingLabel?: string | null;
+}
 
 export interface AwayScreensaverShellProps {
   readonly projectName: string;
@@ -27,6 +43,13 @@ export interface AwayScreensaverShellProps {
   readonly defaultHeadPinned?: boolean;
   readonly defaultDimmed?: boolean;
   readonly modalOpen?: boolean;
+  readonly approvalModalOpen?: boolean;
+  readonly approvalCount?: number;
+  readonly approvalContent?: ReactNode;
+  readonly onCloseApprovalModal?: () => void;
+  readonly botPopup?: AwayScreensaverBotPopupData | null;
+  readonly onCloseBotPopup?: () => void;
+  readonly onOpenBotChat?: (key: string) => void;
   readonly onTemporaryExit: () => void;
   readonly onExitAway: () => void;
   readonly onToggleEstop: (next: boolean) => void;
@@ -88,28 +111,55 @@ export function AwayScreensaverShell({
   defaultHeadPinned = true,
   defaultDimmed = false,
   modalOpen = false,
+  approvalModalOpen = false,
+  approvalCount = 0,
+  approvalContent,
+  onCloseApprovalModal,
+  botPopup,
+  onCloseBotPopup,
+  onOpenBotChat,
   onTemporaryExit,
   onExitAway,
   onToggleEstop,
 }: AwayScreensaverShellProps) {
+  const pageVisible = usePageVisible();
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [headOpen, setHeadOpen] = useState<boolean>(defaultHeadOpen);
   const [headPinned, setHeadPinned] = useState<boolean>(defaultHeadPinned);
   const [dimmed, setDimmed] = useState<boolean>(defaultDimmed);
 
   useEffect(() => {
+    if (!pageVisible) return;
+    setNowMs(Date.now());
     const timer = window.setInterval(() => {
       setNowMs(Date.now());
     }, 1000);
     return () => {
       window.clearInterval(timer);
     };
-  }, []);
+  }, [pageVisible]);
+
+  const approvalVisible = approvalModalOpen && Boolean(approvalContent);
+  const botPopupVisible = Boolean(botPopup) && !approvalVisible;
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (modalOpen || event.defaultPrevented || event.isComposing) return;
       const key = event.key.toLowerCase();
+      if (approvalVisible) {
+        if (key === 'escape') {
+          event.preventDefault();
+          event.stopPropagation();
+          onCloseApprovalModal?.();
+        }
+        return;
+      }
+      if (botPopupVisible && key === 'escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        onCloseBotPopup?.();
+        return;
+      }
       if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && key === 'h') {
         event.preventDefault();
         setHeadOpen((prev) => !prev);
@@ -125,7 +175,7 @@ export function AwayScreensaverShell({
     return () => {
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [headOpen, modalOpen]);
+  }, [headOpen, modalOpen, approvalVisible, onCloseApprovalModal, botPopupVisible, onCloseBotPopup]);
 
   const nowDate = new Date(nowMs);
   const clockText = formatClockHHMM(nowDate);
@@ -272,6 +322,102 @@ export function AwayScreensaverShell({
           )}
         </div>
       </aside>
+
+      {botPopupVisible && botPopup && (
+        <div
+          className="away-ss-bot-backdrop"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) onCloseBotPopup?.();
+          }}
+        >
+          <div
+            className="away-ss-bot-card"
+            role="dialog"
+            aria-modal="true"
+            aria-label="봇 간략 정보"
+          >
+            <div className="away-ss-bot-head">
+              <div className="away-ss-bot-id">
+                <strong className="away-ss-bot-dept">{botPopup.dept}</strong>
+                <span className="away-ss-bot-meta">
+                  {botPopup.rankLabel} · {botPopup.cliLabel}
+                </span>
+              </div>
+              <span className={`away-ss-bot-status tone-${botPopup.statusTone}`}>
+                {botPopup.statusLabel}
+              </span>
+            </div>
+            <div className="away-ss-bot-body">
+              <div className="away-ss-bot-row">
+                <span className="away-ss-bot-label">모델</span>
+                <span className="away-ss-bot-val away-ss-bot-mono">{botPopup.modelLabel}</span>
+              </div>
+              {botPopup.actingLabel && (
+                <div className="away-ss-bot-acting">{botPopup.actingLabel}</div>
+              )}
+              <div className="away-ss-bot-task">
+                <span className="away-ss-bot-label">현재 상태</span>
+                <p className="away-ss-bot-task-text">{botPopup.taskSummary || '대기 중'}</p>
+              </div>
+              {botPopup.quotaSummary && (
+                <div className="away-ss-bot-row">
+                  <span className="away-ss-bot-label">남은 한도</span>
+                  <span className="away-ss-bot-val away-ss-bot-mono">{botPopup.quotaSummary}</span>
+                </div>
+              )}
+            </div>
+            <div className="away-ss-bot-foot">
+              <button
+                type="button"
+                className="away-ss-bot-btn away-ss-bot-btn--primary"
+                onClick={() => onOpenBotChat?.(botPopup.key)}
+              >
+                💬 채팅 열기
+              </button>
+              <button
+                type="button"
+                className="away-ss-bot-btn"
+                onClick={() => onCloseBotPopup?.()}
+              >
+                닫기
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {approvalVisible && (
+        <div
+          className="away-ss-approval-backdrop"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) onCloseApprovalModal?.();
+          }}
+        >
+          <div
+            className="away-ss-approval-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="통합 컨펌함 팝업"
+          >
+            <div className="away-ss-approval-header">
+              <strong className="away-ss-approval-title">✅ 통합 컨펌함</strong>
+              {approvalCount > 0 && (
+                <span className="away-ss-approval-count" aria-label={`미결 ${approvalCount}건`}>
+                  {approvalCount}
+                </span>
+              )}
+              <button
+                type="button"
+                className="away-ss-panel-btn away-ss-approval-close"
+                onClick={() => onCloseApprovalModal?.()}
+              >
+                닫기
+              </button>
+            </div>
+            <div className="away-ss-approval-body">{approvalContent}</div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

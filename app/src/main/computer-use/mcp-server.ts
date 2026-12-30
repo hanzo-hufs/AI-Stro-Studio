@@ -1,10 +1,79 @@
 import { DesktopPolicyError, POLICY_REASON } from './allowed-window';
 import {
   BUTTONS, cleanWindows, CONTROL_CHAR, DesktopBackendError, DESKTOP_KEYS, DESKTOP_SERVER_NAME, isRecord, LEASE_HELD_MESSAGE,
-  MAX_PNG_BYTES,
+  LEASE_SESSION_ENV, MAX_PNG_BYTES,
   type DesktopAction, type DesktopBackend,
 } from './types';
 import type { Readable, Writable } from 'node:stream';
+import { createServer } from 'node:http';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import type { OverlayPreviewAction, SkydiveOverlayInput } from './skydive-hybrid';
+
+export const SKYDIVE_PORT_ENV = 'AISTRO_SKYDIVE_PORT';
+export const SKYDIVE_TOKEN_ENV = 'AISTRO_SKYDIVE_TOKEN';
+
+function previewFor(action: OverlayPreviewAction): SkydiveOverlayInput {
+  if (action.name !== 'desktop_type') return action;
+  const textLength = action.text.length;
+  return { name: action.name, textLength, label: `텍스트 입력 (${textLength}자)` };
+}
+
+/** Electron과 stdio 자식 프로세스 사이에서 승인된 세션의 조작 예정 정보만 받는다. */
+export async function startSkydiveActionBridge(
+  authorize: (sessionId: string, preview: SkydiveOverlayInput) => string | null,
+  onError: (error: Error) => void,
+) {
+  const secret = randomBytes(32);
+  const sessionToken = (sessionId: string) => createHmac('sha256', secret).update(sessionId).digest('hex');
+  const server = createServer({ requestTimeout: 2000, headersTimeout: 2000 }, async (req, res) => {
+    const sessionId = req.headers['x-aistro-session'];
+    const length = Number(req.headers['content-length']);
+    const authorization = req.headers.authorization;
+    if (req.method !== 'POST' || req.url !== '/' || typeof sessionId !== 'string'
+        || !authorization || !/^Bearer [a-f0-9]{64}$/.test(authorization)
+        || !timingSafeEqual(Buffer.from(authorization.slice(7), 'hex'), Buffer.from(sessionToken(sessionId), 'hex'))
+        || !Number.isInteger(length) || length < 1 || length > 512) {
+      res.writeHead(403, { Connection: 'close' }).end();
+      return;
+    }
+    try {
+      let body = '';
+      for await (const chunk of req.setEncoding('utf8')) body += chunk;
+      const data: unknown = JSON.parse(body);
+      if (!isRecord(data)) throw new Error();
+      let preview: SkydiveOverlayInput;
+      if (data.name === 'desktop_type' && integer(data.textLength, { minimum: 1, maximum: 500 })) {
+        preview = { name: data.name, textLength: data.textLength, label: `텍스트 입력 (${data.textLength}자)` };
+      } else {
+        const { name, ...args } = data;
+        const action = typeof name === 'string' ? parseAction(name, args) : null;
+        if (!action || !isPreviewAction(action) || action.name === 'desktop_type') throw new Error();
+        preview = action;
+      }
+      const denial = authorize(sessionId, preview);
+      res.writeHead(denial === null ? 204 : 409).end(denial ?? undefined);
+    } catch {
+      res.writeHead(400).end();
+    }
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', reject);
+      server.on('error', onError);
+      resolve();
+    });
+  });
+  server.unref();
+  const address = server.address();
+  if (address === null || typeof address === 'string') throw new Error('Skydive 주소를 사용할 수 없습니다.');
+  return {
+    sessionEnv: (sessionId: string) => ({
+      [SKYDIVE_PORT_ENV]: String(address.port), [SKYDIVE_TOKEN_ENV]: sessionToken(sessionId),
+    }),
+    close() { server.close(); server.closeAllConnections(); },
+  };
+}
 
 export const MAX_RPC_FRAME_BYTES = 32 * 1024;
 const PROTOCOL_VERSIONS: readonly string[] = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
@@ -158,7 +227,9 @@ function pngCaption(value: unknown): string | null {
   return typeof value === 'object' && value !== null && 'text' in value && typeof value.text === 'string' && value.text !== '' ? value.text : null;
 }
 
-const MANIPULATION_TOOLS = new Set<DesktopAction['name']>(['desktop_click', 'desktop_type', 'desktop_key', 'desktop_scroll']);
+function isPreviewAction(action: DesktopAction): action is OverlayPreviewAction {
+  return action.name !== 'desktop_screenshot' && action.name !== 'desktop_list_windows';
+}
 
 async function call(backend: DesktopBackend, action: DesktopAction) {
   switch (action.name) {
@@ -188,7 +259,14 @@ export function createDesktopMcpServer(deps: {
   readonly isEstopActive: () => boolean | Promise<boolean>;
   /** 설정 시 조작 도구 직전 호출. 문자열이면 그 메시지로 거부, null이면 통과. */
   readonly checkLease?: () => Promise<string | null>;
+  readonly onBeforeAction?: (event: SkydiveOverlayInput) => void | Promise<void>;
+  readonly checkHumanOverride?: () => Promise<string | null>;
+  readonly bridgeEnv?: NodeJS.ProcessEnv;
 }) {
+  const bridgeEnv = deps.bridgeEnv ?? process.env;
+  const port = bridgeEnv[SKYDIVE_PORT_ENV];
+  const token = bridgeEnv[SKYDIVE_TOKEN_ENV];
+  const sessionId = bridgeEnv[LEASE_SESSION_ENV];
   let state: 'new' | 'initializing' | 'ready' = 'new';
   async function stopped(): Promise<boolean> {
     try { return await deps.isEstopActive() !== false; } catch { return true; }
@@ -226,13 +304,36 @@ export function createDesktopMcpServer(deps: {
       if (typeof params.name !== 'string' || !tools.some(tool => tool.name === params.name)) return error(id, -32602, 'Unknown tool');
       const action = parseAction(params.name, params.arguments === undefined ? {} : params.arguments);
       if (!action) return response(id, toolError('도구 인자가 유효하지 않습니다.'));
-      if (MANIPULATION_TOOLS.has(action.name) && deps.checkLease !== undefined) {
-        let denial: string | null;
-        try { denial = await deps.checkLease(); }
-        catch { denial = LEASE_HELD_MESSAGE; }
-        if (typeof denial === 'string' && denial !== '') return response(id, toolError(denial));
-      }
       try {
+        if (isPreviewAction(action)) {
+          let lease: string | null;
+          try { lease = await deps.checkLease?.() ?? null; }
+          catch { lease = LEASE_HELD_MESSAGE; }
+          if (await stopped()) return response(id, toolError('E-STOP 상태입니다.'));
+          if (lease) return response(id, toolError(lease));
+          const override = await deps.checkHumanOverride?.();
+          if (await stopped()) return response(id, toolError('E-STOP 상태입니다.'));
+          if (override) return response(id, toolError(override));
+          const preview = previewFor(action);
+          if (port !== undefined) {
+            if (!token || !sessionId || !integer(Number(port), { minimum: 1, maximum: 65_535 })) {
+              return response(id, toolError(LEASE_HELD_MESSAGE));
+            }
+            const approval = await fetch(`http://127.0.0.1:${port}/`, {
+              method: 'POST', redirect: 'error', body: JSON.stringify(preview),
+              headers: { Authorization: `Bearer ${token}`, 'X-Aistro-Session': sessionId },
+              signal: AbortSignal.timeout(2000),
+            });
+            if (await stopped()) return response(id, toolError('E-STOP 상태입니다.'));
+            if (approval.status !== 204) {
+              return response(id, toolError(approval.status === 409 ? await approval.text() : LEASE_HELD_MESSAGE));
+            }
+          }
+          await deps.onBeforeAction?.(preview);
+          const lateOverride = deps.onBeforeAction ? await deps.checkHumanOverride?.() : null;
+          if (await stopped()) return response(id, toolError('E-STOP 상태입니다.'));
+          if (lateOverride) return response(id, toolError(lateOverride));
+        }
         const result = await call(deps.backend, action);
         if ((action.name === 'desktop_screenshot' || action.name === 'desktop_list_windows') && await stopped()) {
           return response(id, toolError('E-STOP 상태입니다.'));

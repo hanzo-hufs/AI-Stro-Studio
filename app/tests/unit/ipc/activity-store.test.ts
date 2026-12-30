@@ -86,7 +86,7 @@ describe('활동 저장소', () => {
     expect((await store.summary({ days: 500 })).days).toHaveLength(366);
   });
 
-  it('동시 기록에도 10,000줄 상한을 지키고 타임라인에는 최근 60건만 반환한다', async () => {
+  it('동시 기록에도 10,000줄 초과 시 8,000줄로 여유 절삭하고 타임라인에는 최근 60건만 반환한다', async () => {
     const store = openStore();
     const first = await store.record(turn);
     const seeded = Array.from({ length: 9_999 }, (_, index) => JSON.stringify({ ...first, id: `existing-${index}` }));
@@ -94,12 +94,12 @@ describe('활동 저장소', () => {
 
     const [second, third] = await Promise.all([store.record(turn), openStore().record(turn)]);
     const lines = (await readFile(file, 'utf8')).trimEnd().split('\n');
-    expect(lines).toHaveLength(10_000);
-    expect(JSON.parse(lines[0]!)).toMatchObject({ id: 'existing-1' });
+    expect(lines).toHaveLength(8_000);
+    expect(JSON.parse(lines[0]!)).toMatchObject({ id: 'existing-2001' });
     expect(lines.slice(-2)).toEqual([JSON.stringify(second), JSON.stringify(third)]);
 
     const summary = await store.summary({ days: 1 });
-    expect(summary.totalTurns).toBe(10_000);
+    expect(summary.totalTurns).toBe(8_000);
     expect(summary.recent).toHaveLength(60);
     expect(summary.recent.slice(0, 2)).toEqual([third, second]);
   });

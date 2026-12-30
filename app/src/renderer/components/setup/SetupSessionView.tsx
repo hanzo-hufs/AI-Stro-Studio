@@ -6,10 +6,16 @@
  * main/ 런타임 import 금지 — main/setup-session/types.ts와 1:1 호환되는 렌더러 측 순수 타입을 선언한다.
  */
 
-import { useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import type { CliId } from '../../../../contracts/cli-adapter';
-import type { PersonalPlansConfig, ProjectRoleSpec } from '../../../../contracts/ipc-channels';
+import type { PersonalPlansConfig, ProjectRoleSpec, SetupAttachmentInputDto } from '../../../../contracts/ipc-channels';
+import { droppedAttachmentPath } from '../../data/bridge';
+import { describeAttachment } from '../../logic/attachments';
+import { filterDynamicModelsForCli, formatRendererModelDisplayName, mergeDynamicModelOptions, splitModelEffortSuffix } from '../../logic/dynamic-models';
+import { createImeGuard } from '../../logic/ime';
 import { cliToAi, PLAN_CATALOG } from '../../logic/wizard';
+import { applyAutoListContinuation } from '../session/Composer';
+import { SetupEnvPreflightCard, detectProjectEnvNeeds } from './SetupEnvPreflightCard';
 
 /* ───────────────────────── 렌더러 측 순수 타입 (main/setup-session/types.ts 1:1 호환) ───────────────────────── */
 
@@ -48,6 +54,8 @@ export interface SetupViewPlanSummary {
   readonly mvpFeatures: readonly string[];
   readonly stackAndConstraints: string;
   readonly outOfScope: string;
+  /** 첨부한 참조 자료의 프로젝트 상대 경로(`docs/references/…`). */
+  readonly referenceFiles?: readonly string[];
 }
 
 export interface SetupViewInterviewAxes {
@@ -57,6 +65,25 @@ export interface SetupViewInterviewAxes {
   readonly stackAndConstraints: boolean;
 }
 
+export type SetupViewInterviewDepth = 'quick' | 'deep';
+
+export interface SetupViewDecisionOption {
+  readonly id: string;
+  readonly label: string;
+  /** main 선택지에는 설명이 없을 수 있어 생략을 허용한다. */
+  readonly description?: string;
+  readonly value: string;
+  readonly recommended?: boolean;
+}
+
+export interface SetupViewDecisionNode {
+  readonly id: string;
+  readonly branch: string;
+  readonly question: string;
+  readonly options: readonly SetupViewDecisionOption[];
+  readonly roundHint?: string;
+}
+
 export interface SetupViewInterviewState {
   readonly round: number;
   readonly clarityPct: number;
@@ -64,6 +91,12 @@ export interface SetupViewInterviewState {
   readonly planDraft: SetupViewPlanSummary;
   readonly revisionCount: number;
   readonly lastQuestion: string | null;
+  /** 인터뷰 깊이. 생략하면 `quick`이다. */
+  readonly depth?: SetupViewInterviewDepth;
+  readonly maxRounds?: number;
+  readonly currentNode?: SetupViewDecisionNode | null;
+  readonly resolvedDecisionIds?: readonly string[];
+  readonly canFinishEarly?: boolean;
 }
 
 export type SetupViewEfficiencyStage = 1 | 2 | 3 | 4 | 5;
@@ -124,22 +157,22 @@ export interface SetupNoticeItem {
   readonly body: string;
 }
 
-/** 3단계 잠금 셋업 시작 전 필수 공고 3종(main `SETUP_NOTICE_TEXT`와 같은 의미·문구). */
+/** 3단계 자동 셋업 시작 전 필수 안내 3종(안심되는 일상 한국어). */
 export const SETUP_VIEW_NOTICE_ITEMS: readonly SetupNoticeItem[] = [
   {
     key: 'grant',
-    title: '권한 부여',
-    body: 'Set-UP 세션에 프로젝트 협업 문서(_ai_hub/, PLAN.md, ROSTER.md) 및 부서 세션 생성 권한이 자동 부여됩니다.',
+    title: '협업 문서 자동 준비',
+    body: 'Set-UP 세션이 프로젝트 협업 문서(_ai_hub/, PLAN.md, ROSTER.md)와 부서 세션을 자동으로 준비합니다.',
   },
   {
     key: 'lock',
-    title: '진행 중 사용자 개입 불가',
-    body: '셋업이 끝날 때까지 채팅 입력과 수동 조작이 잠깁니다. 이상 시 E-STOP 비상구는 언제든 사용할 수 있습니다.',
+    title: '자동 준비 중 잠시 대기',
+    body: '파일과 부서를 준비하는 동안 채팅 입력이 잠시 대기 상태가 됩니다. 보통 몇 초 안에 끝나며, 필요 시 언제든 중단할 수 있습니다.',
   },
   {
     key: 'estop',
-    title: 'E-STOP 비상구',
-    body: '이상 시 긴급 정지로 즉시 안전 중단할 수 있습니다. 이미 만든 파일은 삭제하지 않습니다.',
+    title: '언제든 안전 중단 가능',
+    body: '이상 시 E-STOP(긴급 정지)으로 즉시 안전하게 멈출 수 있습니다. 이미 만든 파일은 삭제하지 않습니다.',
   },
 ];
 
@@ -168,15 +201,15 @@ const CLI_LABEL: Readonly<Record<CliId, string>> = {
 
 const STEP_LABELS: Readonly<Record<SetupViewStep, string>> = {
   1: '기획 파악',
-  2: '조직도 · 권한 공고',
-  3: '잠금 자동 셋업',
+  2: '조직도 · 시작 안내',
+  3: '자동 셋업 실행',
   4: '완료 · Head 인계',
 };
 
 const STEP_DESCRIPTIONS: Readonly<Record<SetupViewStep, string>> = {
-  1: '목표·대상·기능·스택을 대화로 정리하고 PLAN.md 초안을 확인합니다.',
-  2: '작업 속도와 토큰 절약 단계를 고르고 조직도와 필수 공고를 확인합니다.',
-  3: '공고 확인 후 잠금 자동 셋업을 실행합니다. E-STOP은 유지됩니다.',
+  1: '무엇(What)을 만들지 — 목표와 핵심 기능 — 만 정하면 PLAN.md 초안을 확인할 수 있습니다.',
+  2: '작업 속도와 토큰 절약 단계를 고르고 조직도와 시작 안내를 확인합니다.',
+  3: '안내 확인 후 협업 문서와 부서를 자동으로 준비합니다. E-STOP으로 언제든 안전하게 멈출 수 있습니다.',
   4: 'Set-UP 세션을 퇴장하고 대화를 보관한 뒤 공식 Head로 인계합니다.',
 };
 
@@ -228,7 +261,69 @@ const AXIS_LABELS: Readonly<Record<keyof SetupViewInterviewAxes, string>> = {
   stackAndConstraints: '기술 스택 · 제약',
 };
 
+/** 꼭 필요한 축: "무엇(What)" — 목표와 핵심 기능. 나머지 축은 적지 않아도 된다(DEC-574). */
+const REQUIRED_AXES: readonly (keyof SetupViewInterviewAxes)[] = ['goal', 'mvpFeatures'];
+
+/** 답변 입력 상한(메인 IPC 스키마와 같은 값). */
+export const SETUP_ANSWER_MAX_LENGTH = 64_000;
+/** 첨부 상한(메인 `setup-session/attachments.ts`와 같은 값). */
+export const SETUP_ATTACHMENT_LIMITS = { count: 10, fileBytes: 20 * 1024 * 1024, totalBytes: 50 * 1024 * 1024 } as const;
+const SETUP_DRAFT_STORAGE_PREFIX = 'aistro:setup-draft:v1:';
+
 /* ───────────────────────── 순수 헬퍼 ───────────────────────── */
+
+/** 아직 채워지지 않은 필수 축("무엇")의 라벨 목록. */
+export function missingRequiredAxisLabels(axes: SetupViewInterviewAxes): string[] {
+  return REQUIRED_AXES.filter((axis) => !axes[axis]).map((axis) => AXIS_LABELS[axis]);
+}
+
+/** 새 파일을 기존 첨부에 더한다. 상한을 넘는 파일은 빼고 이유를 돌려준다. */
+export function mergeSetupFiles<T extends { readonly name: string; readonly size: number }>(
+  current: readonly T[],
+  added: readonly T[],
+): { readonly files: readonly T[]; readonly error: string | null } {
+  const files = [...current];
+  let total = files.reduce((sum, file) => sum + file.size, 0);
+  const errors = new Set<string>();
+  for (const file of added) {
+    if (files.length >= SETUP_ATTACHMENT_LIMITS.count) errors.add(`파일은 최대 ${SETUP_ATTACHMENT_LIMITS.count}개까지 첨부할 수 있습니다.`);
+    else if (file.size > SETUP_ATTACHMENT_LIMITS.fileBytes) errors.add(`파일 하나는 20MB까지 첨부할 수 있습니다: ${describeAttachment({ kind: 'file', name: file.name }).name}`);
+    else if (total + file.size > SETUP_ATTACHMENT_LIMITS.totalBytes) errors.add('첨부 파일은 모두 합쳐 50MB까지 보낼 수 있습니다.');
+    else {
+      files.push(file);
+      total += file.size;
+    }
+  }
+  return { files, error: errors.size > 0 ? [...errors].join(' ') : null };
+}
+
+/** 원본 경로를 알면 경로로, 모르면(붙여넣은 이미지 등) 본문 Base64로 보낸다. */
+export async function toSetupAttachment(file: File, resolvePath: (file: File) => string | null = droppedAttachmentPath): Promise<SetupAttachmentInputDto> {
+  const mimeType = file.type === '' ? {} : { mimeType: file.type };
+  const sourcePath = resolvePath(file);
+  if (sourcePath !== null) return { name: file.name, sourcePath, ...mimeType };
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return { name: file.name, bytesBase64: btoa(binary), ...mimeType };
+}
+
+function readSetupDraft(key: string): string {
+  try {
+    return (globalThis.window?.sessionStorage.getItem(SETUP_DRAFT_STORAGE_PREFIX + key) ?? '').slice(0, SETUP_ANSWER_MAX_LENGTH);
+  } catch {
+    return ''; // 저장소를 쓸 수 없으면 초안 없이 시작한다.
+  }
+}
+
+function writeSetupDraft(key: string, text: string): void {
+  try {
+    if (text === '') globalThis.window?.sessionStorage.removeItem(SETUP_DRAFT_STORAGE_PREFIX + key);
+    else globalThis.window?.sessionStorage.setItem(SETUP_DRAFT_STORAGE_PREFIX + key, text);
+  } catch {
+    // 저장소를 쓸 수 없어도 입력은 계속할 수 있다.
+  }
+}
 
 /** 4단계 스텝퍼의 짧은 단계 이름. */
 export function setupStepLabel(step: SetupViewStep): string {
@@ -327,15 +422,109 @@ function stepStatusText(step: SetupViewStep, state: SetupViewState): string {
   return '진행 중';
 }
 
+export const SETUP_EFFORT_OPTIONS = ['low', 'medium', 'high', 'xhigh'] as const;
+const ALL_SETUP_CLIS: readonly CliId[] = ['agy', 'claude', 'codex', 'copilot', 'deepseek', 'grok'];
+
+export function canCliLeadAsHead(cli: CliId): boolean {
+  return cli !== 'deepseek' && cli !== 'grok';
+}
+
+export function activeSetupClis(plans: PersonalPlansConfig, currentCli: CliId): readonly CliId[] {
+  const active = ALL_SETUP_CLIS.filter((cli) => {
+    const plan = plans[cliToAi(cli)];
+    return typeof plan === 'string' && plan.trim() !== '' && plan !== 'disabled';
+  });
+  if (!active.includes(currentCli)) return [currentCli, ...active];
+  return active;
+}
+
+export function modelsForSetupCli(
+  cli: CliId,
+  plans: PersonalPlansConfig,
+  currentModel: string,
+  dynamicModels?: readonly string[],
+): readonly string[] {
+  const ai = cliToAi(cli);
+  const catalog = PLAN_CATALOG[ai];
+  const planId = plans[ai];
+  const matchedPlan = catalog.plans.find((p) => p.id === planId) ?? catalog.plans.find((p) => p.models.length > 0);
+  const baseModels = matchedPlan?.models ?? [];
+  const filteredDynamic = filterDynamicModelsForCli(cli, dynamicModels ?? []);
+  const normalizedCurrent = cli === 'agy' ? splitModelEffortSuffix(currentModel).model : currentModel;
+  return mergeDynamicModelOptions(baseModels, filteredDynamic, normalizedCurrent);
+}
+
+/** 부서 직접 편집에서 특정 역할 필드를 갱신한다(Head 전환 시 기존 Head 자동 Body 전환 · AI 변경 시 모델 자동 정합). */
+export function applySetupRoleEdit(
+  roles: readonly ProjectRoleSpec[],
+  index: number,
+  patch: Partial<ProjectRoleSpec>,
+  plans: PersonalPlansConfig,
+  dynamicModelsByCli?: Readonly<Partial<Record<CliId, readonly string[]>>>,
+): readonly ProjectRoleSpec[] {
+  const target = roles[index];
+  if (!target) return roles;
+  const nextCli = patch.cli ?? target.cli;
+  const nextRank = patch.rank ?? target.rank;
+  if (nextRank === 'Head' && !canCliLeadAsHead(nextCli)) return roles;
+
+  let nextModel = patch.model ?? target.model;
+  if (patch.cli !== undefined && patch.cli !== target.cli && patch.model === undefined) {
+    nextModel = modelsForSetupCli(nextCli, plans, '', dynamicModelsByCli?.[nextCli])[0] ?? 'auto';
+  }
+
+  return roles.map((role, i) => {
+    if (i === index) {
+      return {
+        ...role,
+        ...patch,
+        cli: nextCli,
+        rank: nextRank,
+        model: nextModel,
+      };
+    }
+    if (patch.rank === 'Head' && role.rank === 'Head') {
+      return { ...role, rank: 'Body' };
+    }
+    return role;
+  });
+}
+
+export function validateSetupCustomRolesDraft(roles: readonly ProjectRoleSpec[]): string | null {
+  if (roles.length === 0) return '역할이 비어 있습니다. Head를 최소 1명 지정하세요.';
+  const heads = roles.filter((r) => r.rank === 'Head');
+  if (heads.length !== 1) return '지휘실(Head)은 정확히 1명이어야 합니다.';
+  if (!canCliLeadAsHead(heads[0]!.cli)) return `${CLI_LABEL[heads[0]!.cli]}는 Body 전용이라 Head를 맡을 수 없습니다.`;
+  const seen = new Set<string>();
+  for (const role of roles) {
+    const dept = role.dept.trim();
+    if (dept === '' || role.model.trim() === '' || role.effort.trim() === '') {
+      return '부서 이름·모델·추론 수준은 비울 수 없습니다.';
+    }
+    if (seen.has(dept)) return `부서 이름이 중복됩니다 (${dept}). 서로 다른 이름을 입력해 주세요.`;
+    seen.add(dept);
+  }
+  return null;
+}
+
 /* ───────────────────────── Props ───────────────────────── */
 
 export interface SetupSessionViewProps {
+  /** 원격 기기: 첨부 RPC가 PC 전용이라 첨부 UI를 숨긴다. */
+  readonly attachmentsDisabled?: boolean;
   readonly state: SetupViewState;
   /** Step 1 인터뷰 대화 로그(과거 발화 순서대로). */
   readonly transcript?: readonly SetupTranscriptTurn[];
   /** 3단계 마법사에서 선택한 Set-UP 담당 AI/모델 표시 라벨(예: `Gemini 4 Neon (추천 선택)`). */
   readonly selectedModelLabel?: string;
-  readonly onSubmitAnswer?: (answer: string) => void;
+  /** 실시간 CLI 모델 카탈로그(부서 직접 편집 드롭다운 최신 모델 표시용). */
+  readonly dynamicModelsByCli?: Readonly<Partial<Record<CliId, readonly string[]>>>;
+  /** 답변 전송. `false`를 돌려주면(메인 거부·실패) 입력과 첨부를 지우지 않는다. */
+  readonly onSubmitAnswer?: (answer: string, attachments?: readonly SetupAttachmentInputDto[]) => void | boolean | Promise<void | boolean>;
+  /** 초안 임시저장 구분 값(프로젝트 ID). 생략하면 프로젝트 이름을 쓴다. */
+  readonly draftKey?: string;
+  readonly onChangeInterviewDepth?: (depth: SetupViewInterviewDepth) => void;
+  readonly onFinishInterviewEarly?: () => void;
   readonly onRevisePlan?: (feedback: string) => void;
   readonly onConfirmPlan?: () => void;
   readonly onSelectOrgMode?: (mode: SetupViewOrgMode) => void;
@@ -346,6 +535,24 @@ export interface SetupSessionViewProps {
   readonly onEmergencyStop?: () => void;
   readonly onEnterHead?: () => void;
   readonly onRetry?: () => void;
+  /** 상단 비상구 선택 콜백: 나중에 이어서 하기 / 취소. */
+  readonly onDeferSetup?: () => void;
+  readonly onCancelSetup?: () => void;
+  /** 2단계(조직도) → 1단계(기획) 복귀 콜백. */
+  readonly onBackToPlanning?: () => void;
+  /** 오류 화면 → 2단계(조직도) 복귀 콜백. */
+  readonly onBackToOrgDesign?: () => void;
+  /** 요약 카드 항목별 직접 수정 콜백(미전달 시 onRevisePlan으로 전달). */
+  readonly onUpdatePlanDraft?: (patch: Partial<SetupViewPlanSummary>) => void;
+  /** DEC-568: Set-UP 통합 사전 환경 준비 카드 연동용 선택 props. */
+  readonly recommendedMcpIds?: readonly string[];
+  readonly workspaceHints?: readonly string[];
+  readonly envPresent?: Readonly<Record<string, boolean>>;
+  readonly onInstallAndroidSdk?: () => void | Promise<void>;
+  readonly onInstallAndroidEmulator?: () => void | Promise<void>;
+  readonly onWarmupMcp?: (
+    mcpIds: readonly string[],
+  ) => void | Promise<Readonly<Record<string, boolean>> | void>;
 }
 
 /* ───────────────────────── 내부 하위 뷰 ───────────────────────── */
@@ -371,11 +578,12 @@ function AxisChips({ axes }: { readonly axes: SetupViewInterviewAxes }) {
         return (
           <li
             key={axis}
-            className={`setup-axis-chip ${ok ? 'is-done' : 'is-missing'}`}
+            className={`setup-axis-chip ${ok ? 'is-done' : 'is-missing'}${!ok && !REQUIRED_AXES.includes(axis) ? ' is-optional' : ''}`}
             aria-label={`${AXIS_LABELS[axis]} ${ok ? '확인됨' : '부족'}`}
           >
             <span className="setup-axis-mark" aria-hidden="true">{ok ? '✓' : '○'}</span>
             <span>{AXIS_LABELS[axis]}</span>
+            {!ok && !REQUIRED_AXES.includes(axis) ? <span className="setup-axis-optional">(선택)</span> : null}
           </li>
         );
       })}
@@ -385,13 +593,130 @@ function AxisChips({ axes }: { readonly axes: SetupViewInterviewAxes }) {
 
 function RoleCard({
   role,
+  editable = false,
+  locked = false,
+  plans,
+  dynamicModelsByCli,
+  onChange,
+  onCommit,
   onRemove,
 }: {
   readonly role: ProjectRoleSpec;
+  readonly editable?: boolean;
+  readonly locked?: boolean;
+  readonly plans?: PersonalPlansConfig;
+  readonly dynamicModelsByCli?: Readonly<Partial<Record<CliId, readonly string[]>>>;
+  readonly onChange?: (patch: Partial<ProjectRoleSpec>, commitImmediately: boolean) => void;
+  readonly onCommit?: () => void;
   readonly onRemove?: () => void;
 }) {
   const isHead = role.rank === 'Head';
-  const modelLine = [CLI_LABEL[role.cli], role.model, role.effort].filter((part) => part.trim() !== '').join(' · ');
+  if (editable && plans && onChange) {
+    const cliOptions = activeSetupClis(plans, role.cli).filter((cli) => !isHead || canCliLeadAsHead(cli));
+    const modelOptions = modelsForSetupCli(role.cli, plans, role.model, dynamicModelsByCli?.[role.cli]);
+    const effortOptions: readonly string[] = SETUP_EFFORT_OPTIONS.includes(role.effort as (typeof SETUP_EFFORT_OPTIONS)[number])
+      ? SETUP_EFFORT_OPTIONS
+      : [role.effort, ...SETUP_EFFORT_OPTIONS];
+    const headCapable = canCliLeadAsHead(role.cli);
+
+    return (
+      <div className={`setup-role-card is-editing ${isHead ? 'head' : 'body'}`}>
+        <div className="setup-role-edit-row">
+          <input
+            type="text"
+            className="input setup-role-input"
+            aria-label="부서 이름"
+            value={role.dept}
+            disabled={locked}
+            placeholder="부서 이름"
+            onChange={(event) => onChange({ dept: event.target.value }, false)}
+            onBlur={() => onCommit?.()}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                onCommit?.();
+              }
+            }}
+          />
+          <select
+            className="select setup-role-select setup-role-rank"
+            aria-label="직책"
+            value={role.rank}
+            disabled={locked || isHead || !headCapable}
+            title={isHead ? '다른 부서를 Head로 지정하면 이 부서가 Body로 바뀝니다' : (!headCapable ? `${CLI_LABEL[role.cli]}는 Body 전용입니다` : '직책 선택')}
+            onChange={(event) => onChange({ rank: event.target.value as ProjectRoleSpec['rank'] }, true)}
+          >
+            <option value="Head" disabled={!headCapable}>Head</option>
+            <option value="Body">Body</option>
+          </select>
+          {onRemove ? (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm setup-role-remove"
+              disabled={locked || isHead}
+              title={isHead ? '지휘실(Head)은 최소 1명 유지해야 합니다' : '부서 삭제'}
+              onClick={onRemove}
+            >
+              삭제
+            </button>
+          ) : null}
+        </div>
+        <div className="setup-role-edit-grid">
+          <select
+            className="select setup-role-select"
+            aria-label="담당 AI"
+            value={role.cli}
+            disabled={locked}
+            onChange={(event) => onChange({ cli: event.target.value as CliId }, true)}
+          >
+            {cliOptions.map((cli) => (
+              <option key={cli} value={cli}>{CLI_LABEL[cli]}</option>
+            ))}
+          </select>
+          <select
+            className="select setup-role-select"
+            aria-label="모델"
+            value={role.model}
+            disabled={locked}
+            onChange={(event) => onChange({ model: event.target.value }, true)}
+          >
+            {modelOptions.map((model) => (
+              <option key={model} value={model}>{formatRendererModelDisplayName(model)}</option>
+            ))}
+          </select>
+          <select
+            className="select setup-role-select"
+            aria-label="추론 수준"
+            value={role.effort}
+            disabled={locked}
+            onChange={(event) => onChange({ effort: event.target.value }, true)}
+          >
+            {effortOptions.map((effort) => (
+              <option key={effort} value={effort}>{effort}</option>
+            ))}
+          </select>
+        </div>
+        <input
+          type="text"
+          className="input setup-role-input setup-role-scope-input"
+          aria-label="담당 범위"
+          value={role.scope ?? ''}
+          disabled={locked}
+          placeholder="담당 범위 (선택 · 예: 백엔드·API·테스트)"
+          onChange={(event) => onChange({ scope: event.target.value }, false)}
+          onBlur={() => onCommit?.()}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault();
+              onCommit?.();
+            }
+          }}
+        />
+      </div>
+    );
+  }
+
+  const modelLine = [CLI_LABEL[role.cli], formatRendererModelDisplayName(role.model), role.effort].filter((part) => part.trim() !== '').join(' · ');
   return (
     <div className={`setup-role-card ${isHead ? 'head' : 'body'}`}>
       <div className="setup-role-main">
@@ -430,14 +755,313 @@ function TranscriptLog({ turns }: { readonly turns: readonly SetupTranscriptTurn
   );
 }
 
+const INTERVIEW_DEPTHS: readonly { readonly id: SetupViewInterviewDepth; readonly label: string; readonly summary: string }[] = [
+  { id: 'quick', label: '빠른 다듬기', summary: '2~3회 · 핵심만 빠르게' },
+  { id: 'deep', label: '심층 기획 인터뷰', summary: '6~8회 · 빈틈없이 꼼꼼하게' },
+];
+
+export function SetupInterviewDepthToggle({ depth, disabled, onChange }: {
+  readonly depth: SetupViewInterviewDepth;
+  readonly disabled: boolean;
+  readonly onChange?: (depth: SetupViewInterviewDepth) => void;
+}) {
+  return (
+    <div className="setup-depth" role="group" aria-label="인터뷰 깊이">
+      {INTERVIEW_DEPTHS.map((item) => (
+        <button
+          key={item.id}
+          type="button"
+          className="setup-depth-btn"
+          aria-pressed={item.id === depth}
+          disabled={disabled || onChange === undefined}
+          onClick={() => {
+            if (item.id !== depth) onChange?.(item.id);
+          }}
+        >
+          <strong>{item.label}</strong>
+          <span className="setup-depth-summary">{item.summary}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function SetupDecisionCard({ node, disabled, onSelect }: {
+  readonly node: SetupViewDecisionNode;
+  readonly disabled: boolean;
+  readonly onSelect: (value: string) => void;
+}) {
+  return (
+    <ul className="setup-decision-list" aria-label="추천 답변 선택지">
+      {node.options.map((option) => (
+        <li key={option.id}>
+          <button type="button" className="setup-decision-option" disabled={disabled} onClick={() => onSelect(option.value)}>
+            <span className="setup-decision-title">
+              <strong>{option.label}</strong>
+              {option.recommended === true ? <span className="setup-badge accent setup-decision-rec">추천</span> : null}
+            </span>
+            {option.description ? <span className="setup-decision-desc">{option.description}</span> : null}
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function AnswerComposer({
+  draftKey,
+  onSubmitAnswer,
+  attachmentsDisabled = false,
+}: {
+  readonly attachmentsDisabled?: boolean;
+  readonly draftKey: string;
+  readonly onSubmitAnswer: SetupSessionViewProps['onSubmitAnswer'];
+}) {
+  const [text, setText] = useState(() => readSetupDraft(draftKey));
+  const [files, setFiles] = useState<readonly File[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [dragOver, setDragOver] = useState(false);
+  const [sending, setSending] = useState(false);
+  const sendingRef = useRef(false);
+  const mounted = useRef(true);
+  const fieldRef = useRef<HTMLTextAreaElement | null>(null);
+  const pickerRef = useRef<HTMLInputElement | null>(null);
+  const guard = useMemo(() => createImeGuard(), []);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const update = (next: string) => {
+    setText(next);
+    writeSetupDraft(draftKey, next);
+  };
+  const addFiles = (added: readonly File[]) => {
+    if (attachmentsDisabled || added.length === 0 || sendingRef.current) return;
+    const merged = mergeSetupFiles(files, added);
+    setFiles(merged.files);
+    setError(merged.error);
+  };
+
+  const submit = async () => {
+    const answer = text.trim();
+    if ((answer === '' && files.length === 0) || !onSubmitAnswer || sendingRef.current) return;
+    sendingRef.current = true;
+    setSending(true);
+    setError(null);
+    try {
+      const attachments = await Promise.all(files.map((file) => toSetupAttachment(file)));
+      const accepted = attachments.length > 0 ? await onSubmitAnswer(answer, attachments) : await onSubmitAnswer(answer);
+      if (accepted === false) {
+        if (mounted.current) setError('답변을 보내지 못했습니다. 입력한 내용과 첨부는 그대로 두었습니다.');
+        return;
+      }
+      writeSetupDraft(draftKey, ''); // 답변 뒤 다음 단계로 넘어가 이 입력창이 사라졌어도 초안은 지운다.
+      if (!mounted.current) return;
+      setText('');
+      setFiles([]);
+    } catch {
+      if (mounted.current) setError('첨부 파일을 읽지 못했습니다. 파일을 다시 첨부해 주세요.');
+    } finally {
+      sendingRef.current = false;
+      if (mounted.current) setSending(false);
+    }
+  };
+
+  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    const key = { key: e.key, shiftKey: e.shiftKey, isComposing: e.nativeEvent.isComposing, keyCode: e.keyCode };
+    if (guard.shouldSubmit(key)) {
+      e.preventDefault();
+      void submit();
+      return;
+    }
+    if (e.key !== 'Enter' || !e.shiftKey || !guard.shouldSubmit({ ...key, shiftKey: false })) return;
+    const field = e.currentTarget;
+    const list = applyAutoListContinuation(field.value, field.selectionStart, field.selectionEnd);
+    if (list === null || list.nextText.length > SETUP_ANSWER_MAX_LENGTH) return;
+    e.preventDefault();
+    update(list.nextText);
+    requestAnimationFrame(() => {
+      if (fieldRef.current === field && field.value === list.nextText) field.setSelectionRange(list.nextCursor, list.nextCursor);
+    });
+  };
+  const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const images = [...(e.clipboardData?.files ?? [])].filter((file) => file.type.startsWith('image/'));
+    if (images.length === 0) return;
+    e.preventDefault();
+    addFiles(images);
+  };
+  const onDragOver = (e: DragEvent<HTMLFormElement>) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    setDragOver(true);
+  };
+  const onDrop = (e: DragEvent<HTMLFormElement>) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    setDragOver(false);
+    addFiles([...e.dataTransfer.files]);
+  };
+
+  return (
+    <form
+      className={`setup-composer v201-setup-composer${dragOver ? ' is-drag-over' : ''}`}
+      onSubmit={(e: FormEvent<HTMLFormElement>) => {
+        e.preventDefault();
+        void submit();
+      }}
+      onDragOver={onDragOver}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false);
+      }}
+      onDrop={onDrop}
+    >
+      <label className="setup-sr-only" htmlFor="setup-answer-input">인터뷰 답변 입력</label>
+      <textarea
+        ref={fieldRef}
+        id="setup-answer-input"
+        className="textarea setup-composer-input v201-setup-answer"
+        rows={4}
+        maxLength={SETUP_ANSWER_MAX_LENGTH}
+        value={text}
+        readOnly={sending}
+        onChange={(e) => update(e.target.value)}
+        onKeyDown={onKeyDown}
+        onCompositionStart={() => guard.compositionStart()}
+        onCompositionEnd={() => guard.compositionEnd()}
+        onPaste={onPaste}
+        placeholder="무엇을 만들고 싶은지, 꼭 필요한 기능이 무엇인지 자유롭게 적어 주세요. 긴 기획서를 그대로 붙여넣어도 됩니다."
+      />
+      {files.length > 0 ? (
+        <ul className="v201-setup-files" aria-label="첨부 파일 목록">
+          {files.map((file, index) => {
+            const view = describeAttachment({ kind: 'file', name: file.name, sizeBytes: file.size });
+            return (
+              <li key={`${file.name}-${index}`} className="v201-setup-file">
+                <span aria-hidden="true">{view.icon}</span>
+                <span className="v201-setup-file-name" title={view.name}>{view.name}</span>
+                <span className="muted">{view.size}</span>
+                <button
+                  type="button"
+                  className="link-btn"
+                  aria-label={`${view.name} 첨부 제거`}
+                  disabled={sending}
+                  onClick={() => setFiles((prev) => prev.filter((item) => item !== file))}
+                >
+                  ×
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+      {error !== null ? <p className="v201-msg is-err" role="alert">{error}</p> : null}
+      <div className="v201-setup-composer-bar">
+        <input
+          ref={pickerRef}
+          type="file"
+          className="setup-sr-only"
+          accept="*/*"
+          multiple
+          tabIndex={-1}
+          aria-label="첨부할 파일 선택"
+          onChange={(e) => {
+            addFiles([...(e.target.files ?? [])]);
+            e.target.value = ''; // 같은 파일을 다시 고를 수 있게 비운다.
+          }}
+        />
+        {!attachmentsDisabled && (
+          <button type="button" className="btn btn-sm" disabled={sending} onClick={() => pickerRef.current?.click()}>📎 파일 첨부</button>
+        )}
+        <span className="setup-muted setup-hint">
+          {attachmentsDisabled
+            ? '파일 첨부는 집 PC에서만 할 수 있습니다 · Shift+Enter 줄바꿈'
+            : '파일을 끌어다 놓거나 Ctrl+V로 이미지를 붙여넣을 수 있습니다 · Shift+Enter 줄바꿈'}
+        </span>
+        <span className="v201-setup-count">
+          {text.length.toLocaleString('ko-KR')} / {SETUP_ANSWER_MAX_LENGTH.toLocaleString('ko-KR')}자
+        </span>
+        <button type="submit" className="btn btn-accent" disabled={sending}>답변 보내기</button>
+      </div>
+    </form>
+  );
+}
+
+type EditablePlanField = 'goal' | 'audience' | 'mvpFeatures' | 'stackAndConstraints' | 'outOfScope';
+
 function PlanSummaryCard({
   plan,
   revisionCount,
+  locked = false,
+  onSaveField,
 }: {
   readonly plan: SetupViewPlanSummary;
   readonly revisionCount: number;
+  readonly locked?: boolean;
+  readonly onSaveField?: (field: EditablePlanField, label: string, rawValue: string) => void;
 }) {
+  const [editingField, setEditingField] = useState<EditablePlanField | null>(null);
+  const [fieldDraft, setFieldDraft] = useState('');
   const dash = (value: string): string => (value.trim() === '' ? SETUP_EMPTY_VALUE : value);
+
+  const beginEdit = (field: EditablePlanField, initialValue: string) => {
+    setEditingField(field);
+    setFieldDraft(initialValue);
+  };
+
+  const commitEdit = (field: EditablePlanField, label: string) => {
+    onSaveField?.(field, label, fieldDraft);
+    setEditingField(null);
+    setFieldDraft('');
+  };
+
+  const renderEditableCell = (
+    field: EditablePlanField,
+    label: string,
+    display: ReactNode,
+    initialValue: string,
+    wide = false,
+  ) => (
+    <div className={`setup-plan-cell${wide ? ' setup-plan-cell-wide' : ''}`}>
+      <div className="row-between">
+        <h3>{label}</h3>
+        {onSaveField && !locked && editingField !== field && (
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost"
+            aria-label={`${label} 직접 수정`}
+            onClick={() => beginEdit(field, initialValue)}
+          >
+            직접 수정
+          </button>
+        )}
+      </div>
+      {editingField === field ? (
+        <div className="stack stack-tight">
+          <textarea
+            className="textarea"
+            rows={wide ? 3 : 2}
+            aria-label={`${label} 편집`}
+            value={fieldDraft}
+            onChange={(e) => setFieldDraft(e.target.value)}
+          />
+          <div className="row">
+            <button type="button" className="btn btn-sm btn-accent" onClick={() => commitEdit(field, label)}>
+              저장
+            </button>
+            <button type="button" className="btn btn-sm btn-ghost" onClick={() => setEditingField(null)}>
+              취소
+            </button>
+          </div>
+        </div>
+      ) : (
+        display
+      )}
+    </div>
+  );
+
   return (
     <section className="setup-plan-card" aria-label="이해한 기획 요약 카드">
       <header className="setup-plan-card-head">
@@ -448,17 +1072,12 @@ function PlanSummaryCard({
         <span className="setup-badge accent">수정 {revisionCount}차</span>
       </header>
       <div className="setup-plan-grid">
-        <div className="setup-plan-cell">
-          <h3>목표</h3>
-          <p>{dash(plan.goal)}</p>
-        </div>
-        <div className="setup-plan-cell">
-          <h3>대상 사용자</h3>
-          <p>{dash(plan.audience)}</p>
-        </div>
-        <div className="setup-plan-cell setup-plan-cell-wide">
-          <h3>핵심 MVP 기능</h3>
-          {plan.mvpFeatures.length > 0 ? (
+        {renderEditableCell('goal', '목표', <p>{dash(plan.goal)}</p>, plan.goal)}
+        {renderEditableCell('audience', '대상 사용자', <p>{dash(plan.audience)}</p>, plan.audience)}
+        {renderEditableCell(
+          'mvpFeatures',
+          '핵심 MVP 기능',
+          plan.mvpFeatures.length > 0 ? (
             <ul className="setup-plan-features">
               {plan.mvpFeatures.map((feature, index) => (
                 <li key={`${feature}-${index}`}>{feature}</li>
@@ -466,16 +1085,12 @@ function PlanSummaryCard({
             </ul>
           ) : (
             <p>{dash('')}</p>
-          )}
-        </div>
-        <div className="setup-plan-cell">
-          <h3>기술 스택 · 제약</h3>
-          <p>{dash(plan.stackAndConstraints)}</p>
-        </div>
-        <div className="setup-plan-cell">
-          <h3>제외 범위</h3>
-          <p>{dash(plan.outOfScope)}</p>
-        </div>
+          ),
+          plan.mvpFeatures.join('\n'),
+          true,
+        )}
+        {renderEditableCell('stackAndConstraints', '기술 스택 · 제약', <p>{dash(plan.stackAndConstraints)}</p>, plan.stackAndConstraints)}
+        {renderEditableCell('outOfScope', '제외 범위', <p>{dash(plan.outOfScope)}</p>, plan.outOfScope)}
       </div>
     </section>
   );
@@ -625,7 +1240,11 @@ export function SetupSessionView(props: SetupSessionViewProps) {
     state,
     transcript = [],
     selectedModelLabel,
+    dynamicModelsByCli,
     onSubmitAnswer,
+    draftKey,
+    onChangeInterviewDepth,
+    onFinishInterviewEarly,
     onRevisePlan,
     onConfirmPlan,
     onSelectOrgMode,
@@ -636,22 +1255,69 @@ export function SetupSessionView(props: SetupSessionViewProps) {
     onEmergencyStop,
     onEnterHead,
     onRetry,
+    onDeferSetup,
+    onCancelSetup,
+    onBackToPlanning,
+    onBackToOrgDesign,
+    onUpdatePlanDraft,
+    recommendedMcpIds,
+    workspaceHints,
+    envPresent,
+    onInstallAndroidSdk,
+    onInstallAndroidEmulator,
+    onWarmupMcp,
   } = props;
 
-  const [answer, setAnswer] = useState('');
   const [feedback, setFeedback] = useState('');
-
+  const [errorCopied, setErrorCopied] = useState(false);
   const { interview, org } = state;
+  const [draftRoles, setDraftRoles] = useState<readonly ProjectRoleSpec[]>(() => org.roles);
+  const [customRoleError, setCustomRoleError] = useState<string | null>(null);
+  const draftRolesRef = useRef<readonly ProjectRoleSpec[]>(org.roles);
+  useEffect(() => {
+    draftRolesRef.current = org.roles;
+    setDraftRoles(org.roles);
+    setCustomRoleError(null);
+  }, [org.roles, org.mode]);
+  const envNeeds = detectProjectEnvNeeds({
+    topic: interview.planDraft.topic,
+    summary: [
+      interview.planDraft.goal,
+      interview.planDraft.stackAndConstraints,
+      ...interview.planDraft.mvpFeatures,
+    ].join(' '),
+    mcpIds: recommendedMcpIds,
+    workspaceHints,
+  });
+  const decisionNode = state.step === 1 ? interview.currentNode : null;
   const locked = state.locked || state.phase === 'applying';
   const startAllowed = canStartSetupApply(org) && !locked;
   const confirmAllowed = canConfirmPlan(state);
 
-  const submitAnswer = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const text = answer.trim();
-    if (text === '' || !onSubmitAnswer) return;
-    onSubmitAnswer(text);
-    setAnswer('');
+  /* 선택지 클릭과 직접 입력이 겹쳐 답변이 두 번 가지 않게 한 번에 하나만 보낸다. */
+  const answeringRef = useRef(false);
+  const [answering, setAnswering] = useState(false);
+  const [optionError, setOptionError] = useState<string | null>(null);
+  const submitAnswer: SetupSessionViewProps['onSubmitAnswer'] = onSubmitAnswer && (async (answer, attachments) => {
+    if (answeringRef.current) return false;
+    answeringRef.current = true;
+    setAnswering(true);
+    setOptionError(null);
+    try {
+      return await (attachments ? onSubmitAnswer(answer, attachments) : onSubmitAnswer(answer));
+    } finally {
+      answeringRef.current = false;
+      setAnswering(false);
+    }
+  });
+  const selectOption = async (value: string) => {
+    let accepted: void | boolean = false;
+    try {
+      accepted = await submitAnswer?.(value);
+    } catch {
+      // 아래에서 실패로 안내한다.
+    }
+    if (accepted === false) setOptionError('답변을 보내지 못했습니다. 다시 선택해 주세요.');
   };
 
   const submitFeedback = (event: FormEvent<HTMLFormElement>) => {
@@ -662,14 +1328,86 @@ export function SetupSessionView(props: SetupSessionViewProps) {
     setFeedback('');
   };
 
+  const commitDraftRoles = (nextRoles: readonly ProjectRoleSpec[]) => {
+    if (!onUpdateCustomRoles) return;
+    const normalized = nextRoles.map((role) => {
+      const { scope: rawScope, ...rest } = role;
+      const trimmedScope = rawScope?.trim() ?? '';
+      return {
+        ...rest,
+        dept: role.dept.trim(),
+        model: role.model.trim(),
+        effort: role.effort.trim(),
+        ...(trimmedScope !== '' ? { scope: trimmedScope } : {}),
+      };
+    });
+    const error = validateSetupCustomRolesDraft(normalized);
+    if (error !== null) {
+      setCustomRoleError(error);
+      return;
+    }
+    setCustomRoleError(null);
+    onUpdateCustomRoles(normalized);
+  };
+
+  const editCustomRole = (index: number, patch: Partial<ProjectRoleSpec>, commitImmediately: boolean) => {
+    const next = applySetupRoleEdit(draftRolesRef.current, index, patch, state.plans, dynamicModelsByCli);
+    draftRolesRef.current = next;
+    setDraftRoles(next);
+    if (commitImmediately) {
+      commitDraftRoles(next);
+    } else {
+      const error = validateSetupCustomRolesDraft(next);
+      setCustomRoleError(error);
+    }
+  };
+
   const addCustomRole = () => {
     if (!onUpdateCustomRoles) return;
-    onUpdateCustomRoles([...org.roles, createCustomRole(org.roles)]);
+    const next = [...draftRolesRef.current, createCustomRole(draftRolesRef.current)];
+    draftRolesRef.current = next;
+    setDraftRoles(next);
+    commitDraftRoles(next);
   };
 
   const removeCustomRole = (index: number) => {
     if (!onUpdateCustomRoles) return;
-    onUpdateCustomRoles(org.roles.filter((_, i) => i !== index));
+    const next = draftRolesRef.current.filter((_, i) => i !== index);
+    draftRolesRef.current = next;
+    setDraftRoles(next);
+    commitDraftRoles(next);
+  };
+
+  const handleSavePlanField = (field: EditablePlanField, label: string, rawValue: string) => {
+    const trimmed = rawValue.trim();
+    if (onUpdatePlanDraft) {
+      if (field === 'mvpFeatures') {
+        const items = trimmed
+          .split(/\r?\n|,/)
+          .map((item) => item.trim())
+          .filter((item) => item !== '');
+        onUpdatePlanDraft({ mvpFeatures: items });
+      } else {
+        onUpdatePlanDraft({ [field]: trimmed });
+      }
+      return;
+    }
+    if (onRevisePlan && trimmed !== '') {
+      onRevisePlan(`${label} 수정: ${trimmed}`);
+    }
+  };
+
+  const copyLastError = async () => {
+    const text = state.lastError && state.lastError.trim() !== ''
+      ? state.lastError
+      : '알 수 없는 오류가 발생했습니다.';
+    try {
+      await globalThis.navigator?.clipboard?.writeText?.(text);
+      setErrorCopied(true);
+      window.setTimeout(() => setErrorCopied(false), 1800);
+    } catch {
+      setErrorCopied(false);
+    }
   };
 
   /* 좌측 가이드 팬 헤더 */
@@ -680,9 +1418,9 @@ export function SetupSessionView(props: SetupSessionViewProps) {
         return '1단계 · 기획 파악';
       case 'org-design':
       case 'notice-pending':
-        return '2단계 · 조직도 · 권한 공고';
+        return '2단계 · 조직도 · 시작 안내';
       case 'applying':
-        return '3단계 · 자동 셋업 실행 로그 (읽기 전용)';
+        return '3단계 · 자동 셋업 실행 로그';
       case 'completed':
         return '4단계 · Set-UP 퇴장 및 지휘실(Head) 자동 인계';
       case 'aborted':
@@ -701,9 +1439,9 @@ export function SetupSessionView(props: SetupSessionViewProps) {
       case 'org-design':
         return { text: '조직도 설계 중', cls: 'accent' };
       case 'notice-pending':
-        return { text: '공고 확인 완료', cls: 'accent' };
+        return { text: '안내 확인 완료', cls: 'accent' };
       case 'applying':
-        return { text: '사용자 개입 잠김', cls: 'warn' };
+        return { text: '자동 준비 진행 중', cls: 'warn' };
       case 'completed':
         return { text: 'Head 인계 완료', cls: 'done' };
       case 'aborted':
@@ -719,12 +1457,30 @@ export function SetupSessionView(props: SetupSessionViewProps) {
     <div className="setup-view">
       {/* 상단 Set-UP 세션 헤더 — 카드 테두리·단계 배지 없음 */}
       <header className="setup-header">
-        <h1 className="setup-project-name">{state.projectName}</h1>
-        <p className="setup-header-sub">
-          {selectedModelLabel && selectedModelLabel.trim() !== ''
-            ? `Set-UP 세션 · ${selectedModelLabel.trim()}`
-            : 'Set-UP 세션'}
-        </p>
+        <div className="row-between">
+          <div>
+            <h1 className="setup-project-name">{state.projectName}</h1>
+            <p className="setup-header-sub">
+              {selectedModelLabel && selectedModelLabel.trim() !== ''
+                ? `Set-UP 세션 · ${selectedModelLabel.trim()}`
+                : 'Set-UP 세션'}
+            </p>
+          </div>
+          {!locked && (onDeferSetup || onCancelSetup) && (
+            <div className="row">
+              {onDeferSetup && (
+                <button type="button" className="btn btn-sm" onClick={onDeferSetup}>
+                  나중에 이어서 하기
+                </button>
+              )}
+              {onCancelSetup && (
+                <button type="button" className="btn btn-sm btn-ghost" onClick={onCancelSetup}>
+                  취소
+                </button>
+              )}
+            </div>
+          )}
+        </div>
       </header>
 
       {/* 4단계 수평 진행 레일 */}
@@ -747,12 +1503,12 @@ export function SetupSessionView(props: SetupSessionViewProps) {
         })}
       </ol>
 
-      {/* Step 3 잠금 배너 */}
+      {/* Step 3 자동 준비 안내 배너 */}
       {showLockBanner ? (
         <div className="setup-lock-banner" role="alert">
           <div className="setup-lock-text">
-            <strong>자동 셋업 진행 중 — 사용자 입력이 잠겨 있습니다</strong>
-            <span>Set-UP 세션이 프로젝트 협업 문서(_ai_hub/ · PLAN.md · ROSTER.md)와 부서 세션을 생성 중입니다. 이상 시 E-STOP으로 즉시 안전 중단할 수 있습니다.</span>
+            <strong>자동 셋업 진행 중 — 잠시만 기다려 주세요</strong>
+            <span>협업 문서(_ai_hub/ · PLAN.md · ROSTER.md)와 부서 세션을 자동으로 준비하고 있습니다. 필요하면 E-STOP으로 즉시 안전 중단할 수 있습니다.</span>
           </div>
         </div>
       ) : null}
@@ -772,35 +1528,47 @@ export function SetupSessionView(props: SetupSessionViewProps) {
             {/* ── Step 1: interviewing ── */}
             {state.phase === 'interviewing' ? (
               <>
+                {state.step === 1 ? (
+                  <SetupInterviewDepthToggle depth={interview.depth ?? 'quick'} disabled={answering} onChange={onChangeInterviewDepth} />
+                ) : null}
                 <TranscriptLog turns={transcript} />
                 <div className="setup-question-box" aria-label="AI의 다음 인터뷰 질문">
-                  <div className="setup-question-label">다음 질문 · 라운드 {interview.round}</div>
+                  <div className="setup-question-label">
+                    다음 질문 · 라운드 {interview.round}{interview.maxRounds !== undefined ? ` / 최대 ${interview.maxRounds}` : ''}
+                  </div>
                   <p className="setup-question-text">
-                    {interview.lastQuestion ?? '다음 질문을 준비하고 있습니다.'}
+                    {decisionNode?.question ?? interview.lastQuestion ?? '다음 질문을 준비하고 있습니다.'}
                   </p>
+                  {decisionNode?.roundHint ? <p className="setup-muted setup-hint">{decisionNode.roundHint}</p> : null}
+                  {decisionNode ? (
+                    <SetupDecisionCard
+                      node={decisionNode}
+                      disabled={answering || onSubmitAnswer === undefined}
+                      onSelect={(value) => void selectOption(value)}
+                    />
+                  ) : null}
+                  {optionError !== null ? <p className="setup-role-error" role="alert">{optionError}</p> : null}
                 </div>
-                {missingAxisLabels(interview.axes).length > 0 ? (
+                {state.step === 1 && interview.canFinishEarly === true && onFinishInterviewEarly ? (
+                  <div className="setup-finish-early">
+                    <span>목표와 핵심 기능이 정리되었습니다. 지금 검토 화면으로 넘어갈 수 있습니다.</span>
+                    <button type="button" className="btn btn-accent" disabled={answering} onClick={() => onFinishInterviewEarly()}>
+                      기획 정리 바로 마치기
+                    </button>
+                  </div>
+                ) : null}
+                {missingRequiredAxisLabels(interview.axes).length > 0 ? (
                   <div className="setup-missing-axes" aria-label="부족한 기획 항목">
                     <span className="setup-missing-title">아직 부족한 항목:</span>
-                    {missingAxisLabels(interview.axes).map((label) => (
+                    {missingRequiredAxisLabels(interview.axes).map((label) => (
                       <span key={label} className="setup-badge warn">{label}</span>
                     ))}
                   </div>
                 ) : null}
-                <form className="setup-composer" onSubmit={submitAnswer}>
-                  <label className="setup-sr-only" htmlFor="setup-answer-input">인터뷰 답변 입력</label>
-                  <input
-                    id="setup-answer-input"
-                    className="input setup-composer-input"
-                    type="text"
-                    value={answer}
-                    onChange={(event) => setAnswer(event.target.value)}
-                    placeholder="예: 모바일 웹 대시보드이고 백엔드는 Supabase로 가고 싶어요..."
-                  />
-                  <button type="submit" className="btn btn-accent">답변 보내기</button>
-                </form>
+                <AnswerComposer key={draftKey ?? state.projectName} draftKey={draftKey ?? state.projectName} onSubmitAnswer={submitAnswer}
+                  attachmentsDisabled={props.attachmentsDisabled} />
                 <p className="setup-muted setup-hint">
-                  핵심 기능·대상 사용자·기술 스택이 정리되어 이해도가 {SETUP_VIEW_CLARITY_THRESHOLD}% 이상이 되면 요약 카드가 열립니다.
+                  무엇(What) — 목표와 핵심 기능 — 만 알려 주시면 이해도가 {SETUP_VIEW_CLARITY_THRESHOLD}% 이상이 되어 요약 카드가 열립니다. 대상 사용자·기술 스택은 적지 않아도 됩니다.
                 </p>
               </>
             ) : null}
@@ -809,7 +1577,12 @@ export function SetupSessionView(props: SetupSessionViewProps) {
             {state.phase === 'plan-review' ? (
               <>
                 <TranscriptLog turns={transcript} />
-                <PlanSummaryCard plan={interview.planDraft} revisionCount={interview.revisionCount} />
+                <PlanSummaryCard
+                  plan={interview.planDraft}
+                  revisionCount={interview.revisionCount}
+                  locked={locked}
+                  onSaveField={onUpdatePlanDraft || onRevisePlan ? handleSavePlanField : undefined}
+                />
                 <form className="setup-feedback-form" onSubmit={submitFeedback}>
                   <label className="setup-field-label" htmlFor="setup-feedback-input">
                     요약에서 고칠 부분을 알려주세요 (수정하면 다시 요약합니다)
@@ -865,14 +1638,21 @@ export function SetupSessionView(props: SetupSessionViewProps) {
 
                 <div className="setup-role-section">
                   <div className="setup-section-label">
-                    현재 편성된 역할 ({org.roles.length}개)
+                    현재 편성된 역할 ({(org.mode === 'custom' ? draftRoles : org.roles).length}개)
+                    {org.mode === 'custom' ? ' · 직접 편집 중' : ''}
                   </div>
-                  {org.roles.length > 0 ? (
+                  {(org.mode === 'custom' ? draftRoles : org.roles).length > 0 ? (
                     <div className="setup-role-list">
-                      {org.roles.map((role, index) => (
+                      {(org.mode === 'custom' ? draftRoles : org.roles).map((role, index) => (
                         <RoleCard
-                          key={`${role.rank}-${role.dept}-${index}`}
+                          key={org.mode === 'custom' ? `custom-role-${index}` : `${role.rank}-${role.dept}-${index}`}
                           role={role}
+                          editable={org.mode === 'custom' && onUpdateCustomRoles !== undefined}
+                          locked={locked}
+                          plans={state.plans}
+                          dynamicModelsByCli={dynamicModelsByCli}
+                          onChange={org.mode === 'custom' && onUpdateCustomRoles ? (patch, immediate) => editCustomRole(index, patch, immediate) : undefined}
+                          onCommit={org.mode === 'custom' && onUpdateCustomRoles ? () => commitDraftRoles(draftRolesRef.current) : undefined}
                           onRemove={org.mode === 'custom' && onUpdateCustomRoles ? () => removeCustomRole(index) : undefined}
                         />
                       ))}
@@ -880,6 +1660,9 @@ export function SetupSessionView(props: SetupSessionViewProps) {
                   ) : (
                     <p className="setup-muted">{SETUP_EMPTY_VALUE}</p>
                   )}
+                  {customRoleError !== null ? (
+                    <p className="setup-role-error" role="alert">{customRoleError}</p>
+                  ) : null}
                   {org.mode === 'custom' && onUpdateCustomRoles ? (
                     <button type="button" className="btn btn-sm setup-role-add" disabled={locked} onClick={addCustomRole}>
                       + 커스텀 역할 추가
@@ -887,8 +1670,8 @@ export function SetupSessionView(props: SetupSessionViewProps) {
                   ) : null}
                 </div>
 
-                <section className="setup-notice-card" aria-label="3단계 자동 셋업 시작 전 필수 공고">
-                  <strong className="setup-notice-title">3단계 자동 셋업 시작 전 필수 공고</strong>
+                <section className="setup-notice-card" aria-label="3단계 자동 셋업 시작 전 안내">
+                  <strong className="setup-notice-title">3단계 자동 셋업 시작 전 안내</strong>
                   <ul className="setup-notice-list">
                     {SETUP_VIEW_NOTICE_ITEMS.map((item) => (
                       <li key={item.key}>
@@ -904,23 +1687,31 @@ export function SetupSessionView(props: SetupSessionViewProps) {
                     onClick={onAcknowledgeNotice}
                   >
                     {org.noticeAcknowledged
-                      ? '✓ 필수 공고 확인 완료'
-                      : '위 권한 부여 및 개입 불가 사항 확인'}
+                      ? '✓ 시작 안내 확인 완료'
+                      : '위 안내를 확인했습니다'}
                   </button>
                 </section>
 
                 <div className="setup-start-row">
                   <button
                     type="button"
+                    className="btn btn-ghost"
+                    disabled={locked || onBackToPlanning === undefined}
+                    onClick={onBackToPlanning}
+                  >
+                    ← 1단계 기획으로 돌아가기
+                  </button>
+                  <button
+                    type="button"
                     className="btn btn-accent setup-start-btn"
                     disabled={!startAllowed}
                     onClick={onStartApply}
                   >
-                    잠금 자동 셋업 시작
+                    자동 셋업 시작
                   </button>
                   {!startAllowed ? (
                     <span className="setup-muted setup-hint">
-                      공고를 확인하고 역할을 편성해야 자동 셋업을 시작할 수 있습니다.
+                      안내를 확인하고 역할을 편성해야 자동 셋업을 시작할 수 있습니다.
                     </span>
                   ) : null}
                 </div>
@@ -1006,16 +1797,31 @@ export function SetupSessionView(props: SetupSessionViewProps) {
               <>
                 <section className="setup-error-banner" role="alert">
                   <h2>셋업 중 오류가 발생했습니다</h2>
-                  <p className="setup-error-message">
+                  <p className="setup-error-message selectable">
                     {state.lastError && state.lastError.trim() !== ''
                       ? state.lastError
                       : '알 수 없는 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.'}
                   </p>
                   <p className="setup-muted setup-hint">
-                    문제가 계속되면 앱을 다시 시작한 뒤 Set-UP을 이어서 진행해 주세요. 이미 만든 파일은 그대로 남아 있습니다.
+                    문제가 계속되면 2단계로 돌아가 구성을 확인하거나 오류 내용을 복사해 점검해 주세요. 이미 만든 파일은 그대로 남아 있습니다.
                   </p>
                 </section>
                 <div className="setup-action-row">
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={onBackToOrgDesign === undefined && onRetry === undefined}
+                    onClick={onBackToOrgDesign ?? onRetry}
+                  >
+                    2단계로 돌아가기
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => void copyLastError()}
+                  >
+                    {errorCopied ? '복사됨' : '오류 내용 복사'}
+                  </button>
                   <button
                     type="button"
                     className="btn btn-accent"
@@ -1076,6 +1882,16 @@ export function SetupSessionView(props: SetupSessionViewProps) {
                 <dt>제외 범위</dt>
                 <dd>{interview.planDraft.outOfScope.trim() === '' ? SETUP_EMPTY_VALUE : interview.planDraft.outOfScope}</dd>
               </dl>
+              {interview.planDraft.referenceFiles && interview.planDraft.referenceFiles.length > 0 ? (
+                <div className="v201-setup-refs">
+                  <strong>📎 참조 자료 (docs/references/)</strong>
+                  <ul>
+                    {interview.planDraft.referenceFiles.map((path) => (
+                      <li key={path}><code className="setup-file-path">{path.replace(/^docs\/references\//, '')}</code></li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
             </section>
 
             <section className="setup-bp-section">
@@ -1112,6 +1928,16 @@ export function SetupSessionView(props: SetupSessionViewProps) {
                 })}
               </ul>
             </section>
+
+            {envNeeds.items.length > 0 && state.phase !== 'applying' ? (
+              <SetupEnvPreflightCard
+                needs={envNeeds}
+                envPresent={envPresent}
+                onInstallAndroidSdk={onInstallAndroidSdk}
+                onInstallAndroidEmulator={onInstallAndroidEmulator}
+                onWarmupMcp={onWarmupMcp}
+              />
+            ) : null}
           </div>
         </aside>
       </div>

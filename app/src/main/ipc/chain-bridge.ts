@@ -1,6 +1,7 @@
 import type { HubEvent } from '../../../contracts/hub-events';
 import type { GateChoice, IpcEventChannel, IpcEventMap, IpcInvokeMap } from '../../../contracts/ipc-channels';
 import type { ChainOptions, ChainSnapshot, ReviewNotice } from '../chain-engine';
+import { archiveClosedTaskIds, CLOSED_TASK_STATUSES } from '../hub-watcher/plan-parser';
 import type { SessionInfo } from '../pty/session-manager';
 import type { HubProjection } from './hub-projection';
 
@@ -41,10 +42,17 @@ type ChainSession = Pick<SessionInfo, 'id' | 'cli' | 'role' | 'state'>;
 
 const AI_TO_CLI = { claude: 'claude', codex: 'codex', gemini: 'agy', copilot: 'copilot', deepseek: 'deepseek', grok: 'grok' } as const;
 const MAX_GATES = 256;
+const MAX_DIGESTS = 256;
 
 export function createChainBridge(deps: ChainBridgeDeps) {
   const digests = new Map<string, string>();
   const gates = new Map<string, string | null>();
+  let archivedTaskIds: ReadonlySet<string> | undefined;
+
+  function isDigestClosed(taskId: string): boolean {
+    const status = deps.hub.task(taskId)?.status;
+    return archivedTaskIds?.has(taskId) === true || (status !== undefined && CLOSED_TASK_STATUSES.has(status));
+  }
 
   function target(taskId: string): ChainSession | null {
     const task = deps.hub.task(taskId);
@@ -99,11 +107,27 @@ export function createChainBridge(deps: ChainBridgeDeps) {
     /** 허브 이벤트 → 투영 갱신 → 문서 해시 갱신 → 엔진 관찰(순서 보장). */
     async observe(event: HubEvent): Promise<void> {
       deps.hub.handle(event);
+      const archived = archiveClosedTaskIds(event);
       const taskId = eventTaskId(event);
-      if (taskId !== null) {
-        const digest = await deps.digestOf(taskId).catch(() => null);
-        if (digest !== null && /^[a-f0-9]{64}$/.test(digest)) digests.set(taskId, digest);
-        else digests.delete(taskId);
+      if (archived !== undefined) {
+        archivedTaskIds = archived;
+        for (const id of digests.keys()) {
+          if (archived.has(id)) digests.delete(id);
+        }
+      } else if (taskId !== null) {
+        if ((event.type === 'status.changed' && CLOSED_TASK_STATUSES.has(event.to)) || isDigestClosed(taskId)) {
+          digests.delete(taskId);
+        } else {
+          const digest = await deps.digestOf(taskId).catch(() => null);
+          if (!isDigestClosed(taskId)) {
+            if (digest !== null && /^[a-f0-9]{64}$/.test(digest)) {
+              digests.set(taskId, digest);
+              if (digests.size > MAX_DIGESTS) digests.delete(digests.keys().next().value!);
+            } else {
+              digests.delete(taskId);
+            }
+          }
+        }
       }
       engine.observeHub(event);
     },
@@ -132,6 +156,7 @@ export function createChainBridge(deps: ChainBridgeDeps) {
       }
     },
     reset(): void {
+      archivedTaskIds = undefined;
       digests.clear();
       gates.clear();
     },

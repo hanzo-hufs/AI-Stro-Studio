@@ -24,4 +24,5 @@ export {
   type ReuseOperation,
 } from './blockmap';
 export { compareSemver, isNewerVersion, normalizeVersion, parseSemver, type Semver } from './semver';
+export { createLocalBuildWatcher, isAiStroSelfProject } from './local-build-watcher';
 export * from './types';

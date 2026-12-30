@@ -1,6 +1,6 @@
 /**
  * TASK-160(v1.2.0 UI 마감): AI 잔여 한도 명칭·접기 · 6-AI 로고 단일색 1안 · 상태 점 색상 · 🌙 자리비움 모드 UI ·
- * 6-AI 설정 일치(Head 4종 / Body 6종 우선순위 · 규칙 파일 6종 · wizard removeRole canLeadAs 승격).
+ * 6-AI 설정 일치(Head 4종 / Body 6종 우선순위 · 규칙 파일 8종 · wizard removeRole canLeadAs 승격).
  */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -225,7 +225,7 @@ describe('REQ-2·3 SettingsView · ProjectManageModal · wizard', () => {
     refreshBgStatus: noop, updateSettings: () => Promise.resolve(null), setAwayMode: () => Promise.resolve(null), shutdownProgress: null, startShutdown: () => Promise.resolve(false), cancelShutdown: () => Promise.resolve(false), probe: () => Promise.resolve(true),
   });
   const renderSettings = () => renderToStaticMarkup(createElement(SettingsView, {
-    policy: null, diagnose: DEMO_DIAGNOSE, theme: 'nocturne', global: globalData(), projectId: 'demo',
+    policy: null, diagnose: DEMO_DIAGNOSE, theme: 'nocturne', global: globalData(), projectId: 'demo', initialTab: 'quota',
     onTheme: noop, onPolicy: noop, onOpenSetup: noop,
   }));
 
@@ -267,14 +267,13 @@ describe('REQ-2·3 SettingsView · ProjectManageModal · wizard', () => {
     expect(resolveAwayMode(undefined).autoOnScreenLock).toBe(true);
   });
 
-  it('RULE_FILES는 6개 규칙 파일(START · GEMINI · CLAUDE · GPT · DEEPSEEK · GROK)을 연다', () => {
-    expect(RULE_FILES).toEqual(['START.md', 'GEMINI.md', 'CLAUDE.md', 'GPT.md', 'DEEPSEEK.md', 'GROK.md']);
+  it('프로젝트 규칙 탭에서 지침 파일 8종을 연다', () => {
+    expect(RULE_FILES).toEqual(['START.md', 'GEMINI.md', 'CLAUDE.md', 'GPT.md', 'DEEPSEEK.md', 'GROK.md', 'AGENTS.md', 'COPILOT.md']);
     const html = renderToStaticMarkup(createElement(ProjectManageModal, {
       project: PROJECT, initialTab: 'rules', globalPlans: PROJECT.plans as PersonalPlansConfig, slotUse: null,
       onClose: noop, onUpdated: noop, onDeleted: noop,
     }));
-    for (const file of ['DEEPSEEK.md', 'GROK.md']) expect(html).toContain(`>${file}</button>`);
-    expect(html).toContain('6개 지침 파일');
+    for (const file of RULE_FILES) expect(html).toContain(`>${file}</button>`);
   });
 
   it('wizard removeRole: Head가 사라질 때 Body 전용 AI(deepseek·grok)는 건너뛰고 canLeadAs 역할을 Head로 승격한다', () => {
@@ -311,7 +310,7 @@ describe('REQ-2·3 SettingsView · ProjectManageModal · wizard', () => {
     expect(studio).toContain('복귀하기 (OFF)');
     expect(studio).toContain('자리비움 모드가 자동으로 켜졌습니다. 돌아오셨나요?');
     expect(studio).toContain('계속 유지');
-    expect(studio).toContain('디스코드 #컨펌함 알림 활성');
+    expect(studio).not.toContain('디스코드 #컨펌함 알림 활성');
     expect(studio).not.toContain('awayPrevActiveRef');
     expect(studio).toContain('onAwayMode={(next) => void global.setAwayMode(next)}');
     const global = src('data/useGlobal.ts');

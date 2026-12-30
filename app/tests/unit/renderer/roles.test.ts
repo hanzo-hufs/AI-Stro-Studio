@@ -25,16 +25,16 @@ import {
 const PLANS: PersonalPlansConfig = { claude: 'max', codex: 'plus', gemini: 'disabled' };
 const HEAD: ProjectRoleSpec = { rank: 'Head', dept: '기획·총괄', cli: 'claude', model: 'Opus 5.5', effort: 'high' };
 const DEV: ProjectRoleSpec = { rank: 'Body', dept: '개발', cli: 'codex', model: 'GPT-6.2 Sol', effort: 'medium' };
-const QA: ProjectRoleSpec = { rank: 'Body', dept: 'QA', cli: 'claude', model: 'Sonnet 5.5', effort: 'medium' };
+const QA: ProjectRoleSpec = { rank: 'Body', dept: 'QA', cli: 'claude', model: 'Sonnet 5.6', effort: 'medium' };
 const ROLES = [HEAD, DEV, QA];
-const draft = (patch: Partial<RoleDraft> = {}): RoleDraft => ({ dept: '디자인', cli: 'claude', model: 'Sonnet 5.5', effort: 'medium', ...patch });
+const draft = (patch: Partial<RoleDraft> = {}): RoleDraft => ({ dept: '디자인', cli: 'claude', model: 'Sonnet 5.6', effort: 'medium', ...patch });
 const errorOf = (r: { ok: boolean; error?: string }) => (r.ok ? '' : (r.error ?? ''));
 
 const proposal = (patch: Partial<RoleProposalPayload> = {}): RoleProposalPayload => ({
   proposalId: 'p1',
   proposedBy: 'head',
   reason: '지표 분석 담당이 필요합니다.',
-  role: { rank: 'Body', dept: '데이터 분석', cli: 'claude', model: 'Sonnet 5.5', effort: 'medium' },
+  role: { rank: 'Body', dept: '데이터 분석', cli: 'claude', model: 'Sonnet 5.6', effort: 'medium' },
   status: 'pending',
   createdAt: '2026-12-14T10:00:00+09:00',
   ...patch,
@@ -45,7 +45,7 @@ const project = { id: 'p', name: 'demo', roles: ROLES, plans: PLANS } as unknown
 describe('① 부서 추가 검증', () => {
   it('Body로 맨 뒤에 추가하고 이름 공백을 정리한다', () => {
     const r = addRole(ROLES, draft({ dept: '  디자인  ' }), PLANS);
-    expect(r.ok && r.roles).toEqual([...ROLES, { rank: 'Body', dept: '디자인', cli: 'claude', model: 'Sonnet 5.5', effort: 'medium' }]);
+    expect(r.ok && r.roles).toEqual([...ROLES, { rank: 'Body', dept: '디자인', cli: 'claude', model: 'Sonnet 5.6', effort: 'medium' }]);
   });
 
   it('빈 이름·중복 이름(대소문자 무시)은 막는다', () => {
@@ -62,8 +62,8 @@ describe('① 부서 추가 검증', () => {
       ['deepseek', false],
       ['grok', false],
     ]);
-    expect(errorOf(addRole(ROLES, draft({ cli: 'agy', model: 'gemini-4-neon' }), PLANS))).toContain('비활성');
-    expect(errorOf(addRole(ROLES, draft({ cli: 'copilot', model: 'auto', effort: 'medium' }), PLANS))).toContain('비활성');
+    expect(errorOf(addRole(ROLES, draft({ cli: 'agy', model: 'gemini-4-neon' }), PLANS))).toContain('요금제가 꺼져 있어 선택할 수 없습니다');
+    expect(errorOf(addRole(ROLES, draft({ cli: 'copilot', model: 'auto', effort: 'medium' }), PLANS))).toContain('요금제가 꺼져 있어 선택할 수 없습니다');
   });
 
   it('copilot 요금제가 켜지면 copilot 모델·추론 수준으로 부서를 추가할 수 있다', () => {
@@ -107,7 +107,7 @@ describe('② Head 삭제 차단 · 모델 변경', () => {
 
   it('켜진 세션이 있는 부서는 AI를 바꿀 수 없고(이전 AI로 전송되는 것을 막음) 모델은 바꿀 수 있다', () => {
     const toCodex = { dept: 'QA', cli: 'codex' as const, model: 'GPT-6.2 Sol', effort: 'medium' };
-    const sameAi = { dept: 'QA', cli: 'claude' as const, model: 'Opus 5.5', effort: 'high' };
+    const sameAi = { dept: 'QA', cli: 'claude' as const, model: 'Opus 5.6', effort: 'high' };
     expect(errorOf(updateRole(ROLES, 2, toCodex, PLANS, { ...IDLE_SLOTS, live: [2] }))).toContain('세션을 종료');
     expect(errorOf(updateRole(ROLES, 2, toCodex, PLANS, { ...IDLE_SLOTS, terminal: [2] }))).toContain('세션을 종료');
     expect(updateRole(ROLES, 2, sameAi, PLANS, { ...IDLE_SLOTS, live: [2] }).ok).toBe(true);
@@ -118,12 +118,12 @@ describe('② Head 삭제 차단 · 모델 변경', () => {
     const toCodex = { dept: 'QA', cli: 'codex' as const, model: 'GPT-6.2 Sol', effort: 'medium' };
     expect(errorOf(removeRole(ROLES, 2, null))).toContain('연 상태');
     expect(errorOf(updateRole(ROLES, 2, toCodex, PLANS, null))).toContain('연 상태');
-    expect(updateRole(ROLES, 2, { ...toCodex, cli: 'claude', model: 'Opus 5.5' }, PLANS, null).ok).toBe(true);
+    expect(updateRole(ROLES, 2, { ...toCodex, cli: 'claude', model: 'Opus 5.6' }, PLANS, null).ok).toBe(true);
   });
 
   it('Body의 모델은 바꿀 수 있고 Head는 이 화면에서 바꾸지 않는다', () => {
-    const r = updateRole(ROLES, 2, { dept: 'QA', cli: 'claude', model: 'Opus 5.5', effort: 'high' }, PLANS);
-    expect(r.ok && r.roles[2]).toEqual({ rank: 'Body', dept: 'QA', cli: 'claude', model: 'Opus 5.5', effort: 'high' });
+    const r = updateRole(ROLES, 2, { dept: 'QA', cli: 'claude', model: 'Opus 5.6', effort: 'high' }, PLANS);
+    expect(r.ok && r.roles[2]).toEqual({ rank: 'Body', dept: 'QA', cli: 'claude', model: 'Opus 5.6', effort: 'high' });
     expect(updateRole(ROLES, 0, draft(), PLANS).ok).toBe(false);
   });
 

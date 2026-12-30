@@ -120,7 +120,7 @@ describe('TASK-303 REQ-2 — 사전 runId · NativeChatView IPC', () => {
     expect(chat).toContain("ipc.invoke('shell:run-code-block'");
     expect(chat).toContain("ipc.invoke('shell:abort-code-block'");
     expect(chat).toContain('projectId');
-    expect(chat).toContain('getIpc()');
+    expect(chat).toContain('useIpc()');
     expect(chat).toContain('onRunCodeBlock={runCode?.onRunCodeBlock}');
   });
 });

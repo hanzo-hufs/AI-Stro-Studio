@@ -342,20 +342,30 @@ describe('종료 정리(고아 0건)', () => {
     expect(mgr.input(id, 'x', 'user')).toBe(false);
   });
 
-  it('taskkill 실패는 삼키지 않고 경고 이벤트로 알린 뒤 EXITED', async () => {
+  it('taskkill 실패는 경고 이벤트와 실패 상태로 남기고, 재시도가 성공하면 EXITED', async () => {
     const warnings: string[] = [];
+    const killTree = vi.fn(async (_pid: number) => {})
+      .mockRejectedValueOnce(new Error('Access is denied'));
     const { mgr, fake } = setup({
-      killTree: async () => {
-        throw new Error('Access is denied');
-      },
+      killTree,
       events: { onWarning: (w) => warnings.push(w.code) },
     });
     fake.setExitOnKill(false);
     const { id } = mgr.create(req());
-    const done = mgr.kill(id);
+    const failed = mgr.kill(id).catch((error: unknown) => error);
     await vi.advanceTimersByTimeAsync(3000);
-    await done;
+    const error = await failed;
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain('프로세스 트리 정리 실패');
     expect(warnings).toEqual(['KILL_TREE_FAILED']);
+    expect(mgr.getTerminationStatus(id)).toEqual({ attempts: 1, failed: true });
+    expect(mgr.get(id)?.state).not.toBe('EXITED');
+
+    const retried = mgr.kill(id);
+    await vi.advanceTimersByTimeAsync(3000);
+    await retried;
+    expect(killTree).toHaveBeenCalledTimes(2);
+    expect(mgr.getTerminationStatus(id)).toEqual({ attempts: 2, failed: false });
     expect(mgr.get(id)?.state).toBe('EXITED');
   });
 

@@ -95,8 +95,8 @@ describe('TASK-418 REQ-1: setup-session.css 스크롤 및 DEC-33 검증', () => 
 describe('TASK-418 REQ-2·REQ-3: Studio.tsx Set-UP 내비게이션 전환 및 화면보호기 수동 오픈', () => {
   const studio = readFileSync(STUDIO_PATH, 'utf8');
 
-  it('Set-UP 화면은 view === "session"일 때만 점유하고 타 뷰에서 복귀 바를 제공한다', () => {
-    expect(studio).toContain("const setupStageActive = showSetupSession && view === 'session';");
+  it('Set-UP 화면은 setupLocked이거나 view === "session"일 때 점유하고 잠금 해제 타 뷰에서 복귀 바를 제공한다', () => {
+    expect(studio).toContain("const setupStageActive = setupLocked || (showSetupSession && view === 'session');");
     expect(studio).toContain('{setupStageActive && (');
     expect(studio).toContain('{!setupStageActive && (<>');
     expect(studio).toContain('showSetupSession && !setupStageActive');
@@ -157,7 +157,9 @@ describe('TASK-420: PreviewPane 네이티브 WebContentsView 화면 가림 방�
   it('Studio.tsx의 타 화면 전환(onView·onSettings·openApprovals)이 열린 프리뷰어를 닫는다', () => {
     const openApprovalsBlock = studio.slice(studio.indexOf('const openApprovals ='), studio.indexOf('const openApprovals =') + 180);
     expect(openApprovalsBlock).toContain('setPreview(null);');
-    expect(studio).toContain("onSettings={() => {\n            setPreview(null);\n            setView('settings');\n          }}");
+    const openSettingsBlock = studio.slice(studio.indexOf('const openSettings ='), studio.indexOf('}, [project?.id, setupLocked]);'));
+    expect(openSettingsBlock).toContain('setPreview(null);');
+    expect(openSettingsBlock).toContain("setView('settings');");
     expect(studio).toContain("if (v !== 'session') setPreview(null);");
   });
 

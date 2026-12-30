@@ -109,13 +109,13 @@ async function boot(extra: Partial<AppServicesOptions> = {}) {
   };
 }
 
-describe('C-02 3.10.0 118채널 허용 목록·Zod', () => {
-  it('버전과 채널 수가 3.10.0 / 118이다', () => {
-    expect(IPC_CONTRACT_VERSION).toBe('3.10.0');
-    expect(INVOKE_CHANNELS).toHaveLength(86);
+describe('C-02 3.26.0 187채널 허용 목록·Zod', () => {
+  it('버전과 채널 수가 3.26.0 / 187이다', () => {
+    expect(IPC_CONTRACT_VERSION).toBe('3.26.0');
+    expect(INVOKE_CHANNELS).toHaveLength(143);
     expect(SEND_CHANNELS).toHaveLength(7);
-    expect(EVENT_CHANNELS).toHaveLength(25);
-    expect(ALL_CHANNELS).toHaveLength(118);
+    expect(EVENT_CHANNELS).toHaveLength(37);
+    expect(ALL_CHANNELS).toHaveLength(187);
   });
 
   it('신규 9채널 스키마가 계약과 같고 추가 키를 거부한다', () => {

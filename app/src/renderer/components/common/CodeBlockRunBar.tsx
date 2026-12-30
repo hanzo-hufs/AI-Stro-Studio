@@ -5,6 +5,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { copyTextToClipboard } from '../../logic/clipboard';
 
 export interface CodeBlockRunRequest {
   readonly lang: string;
@@ -213,14 +214,11 @@ export function CodeBlockRunBar({ lang, code, onRunCodeBlock, onAbortCodeBlock }
     setState(IDLE_RUN_STATE);
   }, [onAbortCodeBlock]);
 
-  const copy = useCallback(() => {
-    const done = () => {
-      setCopied(true);
-      clearTimeout(copyTimer.current);
-      copyTimer.current = setTimeout(() => setCopied(false), 1500);
-    };
-    const clip = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
-    if (clip?.writeText) void clip.writeText(code).then(done, () => undefined);
+  const copy = useCallback(async () => {
+    const copied = await copyTextToClipboard(code);
+    setCopied(copied);
+    clearTimeout(copyTimer.current);
+    if (copied) copyTimer.current = setTimeout(() => setCopied(false), 1500);
   }, [code]);
 
   return (

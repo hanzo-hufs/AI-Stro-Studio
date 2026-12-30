@@ -10,7 +10,7 @@
 import type { SessionState } from '../../../contracts/hub-events';
 import type { HeadReviewQueuedPayload } from '../../../contracts/ipc-channels';
 
-const TASK_ID = /^TASK-\d{3}(?:-(?:R|H)\d+)?$/;
+const TASK_ID = /^TASK-\d{3,}(?:-(?:R|H)\d+)?$/;
 const MAX_SEEN = 2_000;
 
 export interface ActiveHeadTarget {
@@ -21,7 +21,7 @@ export interface ActiveHeadTarget {
 export interface ReviewQueueDeps {
   readonly isStopped: () => boolean;
   readonly activeHead: (projectId: string) => ActiveHeadTarget | null;
-  readonly send: (sessionId: string, text: string) => Promise<{ readonly accepted: boolean }>;
+  readonly send: (sessionId: string, text: string) => Promise<{ readonly accepted: boolean; readonly reason?: string }>;
   readonly push: (payload: HeadReviewQueuedPayload) => void | boolean;
   readonly reportDigest: (projectId: string, ai: HeadReviewQueuedPayload['ai'], taskId: string) => Promise<string | null>;
   readonly notice?: (input: Pick<HeadReviewQueuedPayload, 'projectId' | 'ai' | 'taskId'>, level: 'info' | 'warning', text: string) => void;
@@ -61,7 +61,7 @@ export function createReviewQueue(deps: ReviewQueueDeps) {
     inflight.add(key);
     try {
       const outcome = await deliver(input).catch(() => 'failed' as const);
-      remember(seen, key);
+      if (outcome !== 'failed') remember(seen, key);
       if (outcome !== 'failed') remember(handled, `${input.projectId}\0${input.taskId}`);
       if (outcome === 'failed') {
         deps.notice?.(input, 'warning', `⚠ Head에게 보고 요청을 보내지 못했어요 (${input.taskId}) — Head 세션에 "${reviewPrompt(input.taskId)}"를 직접 보내 주세요`);
@@ -82,6 +82,9 @@ export function createReviewQueue(deps: ReviewQueueDeps) {
     if (head.sessionId !== null && head.state === 'IDLE_PROMPT') {
       const result = await deps.send(head.sessionId, prompt);
       if (result.accepted) return 'sent';
+      if (result.reason === 'busy' || result.reason === 'awaiting-approval' || result.reason === 'not-started') {
+        return deps.push({ ...input, prompt, queuedAt: (deps.now ?? (() => new Date()))().toISOString() }) === false ? 'failed' : 'queued';
+      }
       // 조회 직후 사용자 입력 등으로 BUSY가 된 경우에는 정상 대기열로 넘긴다.
       const current = deps.activeHead(input.projectId);
       if (deps.isStopped() || current === null || current.state === 'IDLE_PROMPT') return 'failed';

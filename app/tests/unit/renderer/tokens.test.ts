@@ -26,14 +26,14 @@ describe('C-05 토큰 → CSS 변수 (Nocturne / Paper)', () => {
     expect(pap['--accent']).toBe('#1E4D40');
     expect(noc['--accent-text']).toBe('#141518');
     expect(noc['--text-muted']).toBe('#8D919E');
-    expect(pap['--st-err']).toBe('#BD3138');
+    expect(pap['--st-err']).toBe('#A6262C');
   });
 
   it('알파 색은 8자리 HEX를 유지하고 camelCase는 kebab-case로 바꾼다', () => {
     const noc = themeVariables(tokens, 'nocturne');
     expect(noc['--accent-soft']).toBe('#E2B96F21');
-    expect(noc['--st-run-bg']).toBe('#5CA4D621');
-    expect(noc['--st-err-bg']).toBe('#E55B6024');
+    expect(noc['--st-run-bg']).toBe('#6AB0E021');
+    expect(noc['--st-err-bg']).toBe('#FF858924');
   });
 
   it('그림자 토큰을 CSS box-shadow 문자열로 합성한다', () => {
@@ -45,7 +45,7 @@ describe('C-05 토큰 → CSS 변수 (Nocturne / Paper)', () => {
     const a = Object.keys(themeVariables(tokens, 'nocturne')).sort();
     const b = Object.keys(themeVariables(tokens, 'paper')).sort();
     expect(a).toEqual(b);
-    expect(a.length).toBe(35); // 기존 23 + C-05 1.1.0 의미 별칭 12
+    expect(a.length).toBe(36); // 기존 23 + C-05 1.1.0 의미 별칭 12 + --line-control 1
     expect(THEME_NAMES).toEqual(['nocturne', 'paper']);
   });
 

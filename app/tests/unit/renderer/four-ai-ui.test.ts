@@ -103,13 +103,13 @@ describe('REQ-2 첫 실행 설치 마법사 — 4번째 도구', () => {
     expect(html).toContain('Git과 Gemini · Codex · Copilot 중 하나가 필요합니다.');
   });
 
-  it('미설치면 1클릭 자동 설치 버튼이 나온다', () => {
+  it('미설치면 자동 설치 버튼이 나온다', () => {
     const diag: SetupDiagnoseResult = {
       ...DEMO_DIAGNOSE,
       tools: DEMO_DIAGNOSE.tools.map((t) => (t.id === 'copilot' ? { ...t, installed: false, version: null, loggedIn: null } : t)),
     };
     const html = renderToStaticMarkup(createElement(FirstRunSetup, { initial: diag, onDiagnosed: noop, onEnter: noop }));
-    expect(html.match(/1클릭 자동 설치/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(html.match(/자동 설치/g)?.length).toBeGreaterThanOrEqual(2);
   });
 });
 
@@ -133,7 +133,7 @@ function globalData(quota: QuotaSnapshots | null, settings: GlobalAppSettings = 
 
 describe('REQ-4 설정 탭 1 — Copilot 행', () => {
   const render = (g: GlobalData) =>
-    renderToStaticMarkup(createElement(SettingsView, { policy: null, diagnose: DEMO_DIAGNOSE, theme: 'nocturne', global: g, projectId: 'demo', onTheme: noop, onPolicy: noop, onOpenSetup: noop }));
+    renderToStaticMarkup(createElement(SettingsView, { policy: null, diagnose: DEMO_DIAGNOSE, theme: 'nocturne', global: g, projectId: 'demo', initialTab: 'quota', onTheme: noop, onPolicy: noop, onOpenSetup: noop }));
 
   it('감지된 요금제 · 월간 프리미엄 한도 · 초기화 날짜 · 폴백 드롭다운', () => {
     const html = render(globalData(DEMO_QUOTA));

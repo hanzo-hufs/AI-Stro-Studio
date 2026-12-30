@@ -27,6 +27,7 @@ import type {
 import type { ChatTranscriptItem } from '../../../contracts/protocol-engine';
 import { checkProjectHeadRules, type ProjectHeadRulesStatus } from '../head-rules';
 import { buildReturnBrief, buildTakeoverBrief, type HandoverBriefInput } from './brief-builder';
+import { buildHeadRoleFramingPrompt } from '../protocol/drivers/head-delegation-guard';
 import { isOriginalRoleRecovered, selectActingRoleCandidate, type FailoverQuotaSnapshots } from './candidate-ranker';
 import type { HeadAppSnapshot } from './head-snapshot';
 import { matchEquivalentModel } from './model-tier-matcher';
@@ -504,6 +505,7 @@ export class RoleFailoverService {
   /** 담당 AI가 방전이어도 동급 대행 후보가 있으면 완주 가능(AutoDispatch 판단용). */
   canComplete(projectId: string, plans: PersonalPlansConfig, cli: CliId, priority?: readonly CliId[], bodyPriority?: readonly CliId[]): boolean {
     const snapshots = this.deps.quota();
+    if (snapshots?.[cli]?.loggedIn === false) return false;
     if (snapshots === null || snapshots[cli]?.condition !== 'exhausted') return true;
     if (this.deps.isQuotaFallbackAvailable?.(cli) === true) return true;
     return selectActingRoleCandidate({
@@ -901,10 +903,14 @@ export class RoleFailoverService {
       ...(switchMeta === undefined ? {} : { switchMeta }),
     };
     const build = kind === 'takeover' ? (this.deps.buildTakeover ?? buildTakeoverBrief) : (this.deps.buildReturn ?? buildReturnBrief);
-    return build(input).catch((error: unknown) => {
+    try {
+      return await build(input);
+    } catch (error) {
       this.deps.onError?.('failover.brief', error);
-      return '';
-    });
+      return role.rank === 'Head'
+        ? buildHeadRoleFramingPrompt({ hasBodyRoles: true, acting: true })
+        : '';
+    }
   }
 
   private publish(project: RoleFailoverProject | null, state: RoleFailoverStatePayload, sessionId: string | null = null): void {

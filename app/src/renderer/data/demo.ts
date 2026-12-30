@@ -39,8 +39,8 @@ export const DEMO_PROJECTS: readonly ProjectSummary[] = [
     orgPreset: 'B',
     plans: { claude: 'max', codex: 'plus', gemini: 'pro', copilot: 'pro_student' },
     roles: [
-      { rank: 'Head', dept: 'PM·아키텍처 지휘실', cli: 'claude', model: 'Opus 5.5', effort: 'high' },
-      { rank: 'Body', dept: '코어 구현팀', cli: 'claude', model: 'Opus 5.5', effort: 'high' },
+      { rank: 'Head', dept: 'PM·아키텍처 지휘실', cli: 'claude', model: 'Opus 5.6', effort: 'high' },
+      { rank: 'Body', dept: '코어 구현팀', cli: 'claude', model: 'Opus 5.6', effort: 'high' },
       { rank: 'Body', dept: '보안·테스트 QA팀', cli: 'codex', model: 'GPT-6.2 Sol', effort: 'high' },
       { rank: 'Body', dept: '디자인팀', cli: 'agy', model: 'gemini-4-neon', effort: 'medium' },
       { rank: 'Body', dept: '리서치·문서팀', cli: 'copilot', model: 'auto', effort: 'medium' },
@@ -127,12 +127,12 @@ function subagent(seq: number, id: string, label: string): NormalizedChatEvent {
 export function demoChat(roleIndex: number): ChatView {
   if (roleIndex === 0) {
     return applyChatEvents(chatViewFromTranscript(headTranscript(), true, 'IDLE_PROMPT'), [
-      ev(1, { type: 'session.bound', cli: 'claude', engine: 'claude-stream-json', providerSessionId: null, cliVersion: '2.1', model: 'Opus 5.5', effort: 'high', permissionMode: 'proactive', resumed: true }),
+      ev(1, { type: 'session.bound', cli: 'claude', engine: 'claude-stream-json', providerSessionId: null, cliVersion: '2.1', model: 'Opus 5.6', effort: 'high', permissionMode: 'proactive', resumed: true }),
     ]);
   }
   if (roleIndex === 1) {
     return applyChatEvents(chatViewFromTranscript([], false, 'STARTING'), [
-      ev(1, { type: 'session.bound', cli: 'claude', engine: 'claude-stream-json', providerSessionId: null, cliVersion: '2.1', model: 'Opus 5.5', effort: 'high', permissionMode: 'accept-edits', resumed: true }),
+      ev(1, { type: 'session.bound', cli: 'claude', engine: 'claude-stream-json', providerSessionId: null, cliVersion: '2.1', model: 'Opus 5.6', effort: 'high', permissionMode: 'accept-edits', resumed: true }),
       ev(2, { type: 'user.message', turnId: 'dt1', text: 'TASK-014 진행해', origin: 'chain', attachments: [] }),
       ev(3, { type: 'turn.started', turnId: 'dt1', origin: 'chain' }),
       ev(4, { type: 'text.delta', turnId: 'dt1', messageId: 'dm1', delta: '세부 단계 2/4 진행 중입니다. 테스트를 먼저 작성했고 하위 에이전트로 조사를 나눴습니다.' }),
@@ -236,8 +236,8 @@ export const DEMO_SWITCHES: readonly ModelSwitchStatePayload[] = [
   {
     switchId: 'demo-sw1',
     sessionId: 'demo-1',
-    from: { model: 'Opus 5.5', effort: 'high' },
-    to: { model: 'Opus 5.5', effort: 'xhigh' },
+    from: { model: 'Opus 5.6', effort: 'high' },
+    to: { model: 'Opus 5.6', effort: 'xhigh' },
     status: 'awaiting-approval',
     highCostUpgrade: true,
     detail: 'TASK-018 지시서 권장: Opus + xhigh',
@@ -379,6 +379,8 @@ export const DEMO_RULES: { readonly commonRules: string; readonly files: Readonl
     'GPT.md': null,
     'DEEPSEEK.md': null,
     'GROK.md': null,
+    'AGENTS.md': null,
+    'COPILOT.md': null,
   },
 };
 
@@ -417,7 +419,7 @@ export const DEMO_ROLE_PROPOSALS: readonly RoleProposalPayload[] = [
     proposalId: 'demo-rp1',
     proposedBy: 'head',
     reason: '산출물 지표를 정리할 담당이 필요합니다. 데이터 분석 부서를 신설할까요?',
-    role: { rank: 'Body', dept: '데이터 분석', cli: 'claude', model: 'Sonnet 5.5', effort: 'medium' },
+    role: { rank: 'Body', dept: '데이터 분석', cli: 'claude', model: 'Sonnet 5.6', effort: 'medium' },
     status: 'pending',
     createdAt: `${T}15Z`,
   },

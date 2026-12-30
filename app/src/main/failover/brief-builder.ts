@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { CliId } from '../../../contracts/cli-adapter';
 import type { ChatTranscriptItem } from '../../../contracts/protocol-engine';
 import { HEAD_RULES_MISMATCH_WARNING, HEAD_RULES_RELATIVE_PATH, HEAD_RULES_TEXT, verifyHeadRules } from '../head-rules';
+import { buildHeadRoleFramingPrompt } from '../protocol/drivers/head-delegation-guard';
 import { choiceQuestionId, extractUserChoiceBlock } from '../remote-approval/unified-confirm';
 import { redactSecrets } from '../shutdown/mask';
 import { formatHeadSnapshotMarkdown, type HeadAppSnapshot } from './head-snapshot';
@@ -988,11 +989,13 @@ async function buildHeadBrief(input: HandoverBriefInput, direction: '취임' | '
   const minutesAgo = memo.kind === 'ok' ? memo.minutesAgo : null;
   const volatileOf = (turns: number): string => volatileSnapshotBlock(turns, requested, switchAt, minutesAgo);
 
-  const header = (): string => [
+  const header = [
     `# Head 권한대행 ${direction} 브리핑`,
     `원래 담당: ${input.originalCli} · 대행 담당: ${input.actingCli}`,
     `역할: Head / ${input.originalRoleKey} → ${input.actingRoleKey}`,
   ].join('\n');
+  const roleFraming = buildHeadRoleFramingPrompt({ hasBodyRoles: true, acting: true });
+  const heading = [header, roleFraming].join(SECTION_SEPARATOR);
   const levels = { decisions: 0, roster: 0, active: 0, state: 0 };
   const stateText = (): string => stateBlock(memo, levels.state, snapshot);
   const opsText = (): string => ['## 프로젝트 운영 정보', activeBlock(digest, levels.active, snapshot), decisionsBlock(decisions, levels.decisions), rosterBlock(roster, contract, levels.roster)].join(SECTION_SEPARATOR);
@@ -1003,11 +1006,11 @@ async function buildHeadBrief(input: HandoverBriefInput, direction: '취임' | '
   const headingBytes = byteLength('## 최근 대화\n');
   const context = requiredContext(input.recentItems);
   const contextReserveMax = Math.min(REQUIRED_CONTEXT_MAX_BYTES, Math.max(0, Math.floor(budget * 0.5)));
-  const protectedPrefix = (): string => [header(), meta, previous ?? '', revisions ?? ''].filter((part) => part !== '').join(SECTION_SEPARATOR);
+  const protectedPrefix = (): string => [heading, meta, previous ?? '', revisions ?? ''].filter((part) => part !== '').join(SECTION_SEPARATOR);
   const idealOthers = byteLength(stateText()) + byteLength(opsText()) + byteLength(protectedPrefix()) + byteLength(volatileReserve);
   const drawConversation = (reserveBytes: number, conversationBudgetOverride?: number): ConversationResult => {
     const availableBudget = Math.max(0, budget - reserveBytes);
-    const available = Math.max(0, availableBudget - markerBytes - 5 * SECTION_SEPARATOR.length - byteLength(header()) - byteLength(meta) - byteLength(previous ?? '') - byteLength(revisions ?? '') - byteLength(volatileReserve));
+    const available = Math.max(0, availableBudget - markerBytes - 5 * SECTION_SEPARATOR.length - byteLength(heading) - byteLength(meta) - byteLength(previous ?? '') - byteLength(revisions ?? '') - byteLength(volatileReserve));
     const conversationBudget = conversationBudgetOverride ?? Math.max(Math.min(CONVERSATION_MIN_BYTES, available), available - idealOthers);
     return buildConversation(input.recentItems, requestedTurns, Math.max(0, conversationBudget - headingBytes), context);
   };
@@ -1019,7 +1022,7 @@ async function buildHeadBrief(input: HandoverBriefInput, direction: '취임' | '
   let conversation = contextPart === null ? scanConversation : drawConversation(contextBytes);
   const assembleStable = (talk: ConversationResult, state: string, ops: string): string => {
     const conversationBlock = `## 최근 대화\n${talk.text}`;
-    return [header(), meta, previous ?? '', contextPart === null ? '' : contextPart.text, state, revisions ?? '', conversationBlock, ops].filter((part) => part !== '').join(SECTION_SEPARATOR).trimEnd();
+    return [heading, meta, previous ?? '', contextPart === null ? '' : contextPart.text, state, revisions ?? '', conversationBlock, ops].filter((part) => part !== '').join(SECTION_SEPARATOR).trimEnd();
   };
   const assemble = (talk: ConversationResult, state: string, ops: string): string => {
     const stable = assembleStable(talk, state, ops);
@@ -1053,7 +1056,7 @@ async function buildHeadBrief(input: HandoverBriefInput, direction: '취임' | '
   if (over()) {
     truncated = true;
     const volatile = volatileOf(conversation.turns);
-    const protectedBytes = byteLength([header(), meta, previous ?? '', contextPart === null ? '' : contextPart.text].filter((part) => part !== '').join(SECTION_SEPARATOR));
+    const protectedBytes = byteLength([heading, meta, previous ?? '', contextPart === null ? '' : contextPart.text].filter((part) => part !== '').join(SECTION_SEPARATOR));
     const leftover = Math.max(0, budget - protectedBytes - byteLength(`## 최근 대화\n${conversation.text}`) - byteLength(volatile) - 5 * SECTION_SEPARATOR.length - markerBytes);
     state = limitBytes(state, Math.max(0, leftover));
     ops = limitBytes(ops, Math.max(0, leftover - byteLength(state) - SECTION_SEPARATOR.length));

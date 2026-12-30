@@ -4,11 +4,12 @@ import { copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, rmdir,
 import path from 'node:path';
 import { z } from 'zod';
 import type { GlobalAppSettings, IpcInvokeMap, PersonalPlansConfig, ProjectCreateRequest, ProjectRoleSpec, ProjectSummary } from '../../../contracts/ipc-channels';
-import type { ChatPermissionMode } from '../../../contracts/protocol-engine';
+import type { ChatPermissionMode, CustomPermissionProfile } from '../../../contracts/protocol-engine';
+import { CUSTOM_PERMISSION_CATEGORIES, normalizeCustomPermissionName } from '../failover/custom-permission';
 import { PERSONAL_PLANS_SCHEMA, PROJECT_ROLES_SCHEMA } from '../ipc/schemas';
 import { needsSetupSession } from '../setup-session';
-import { initialDirectories, initialDocuments, initialRootDocuments } from '../setup/project-documents';
-import { renameWithRetry } from './atomic-file';
+import { initialAutoloadDocuments, initialDirectories, initialDocuments, initialRootDocuments, initialTemplateDocuments } from '../setup/project-documents';
+import { renameWithRetry, writeFileAtomically } from './atomic-file';
 import { stageOrganizationUpdate } from './organization';
 import type { PlanFileChange } from './plan-files';
 
@@ -52,10 +53,27 @@ const requestSchema = z.strictObject({
     }
   }
 });
-const PERMISSION_MODE_SCHEMA = z.enum(['ask', 'accept-edits', 'proactive', 'plan', 'full-access']);
+const PERMISSION_MODE_SCHEMA = z.enum(['ask', 'accept-edits', 'proactive', 'plan', 'full-access', 'custom']);
+const GRANT_IDS = CUSTOM_PERMISSION_CATEGORIES.flatMap((category) => category.items.map((item) => item.id));
+const customProfileSchema = z.object({
+  name: z.unknown().transform(normalizeCustomPermissionName),
+  // 아는 항목의 참·거짓 값만 남긴다.
+  grants: z.record(z.string(), z.unknown()).transform((grants) => Object.fromEntries(GRANT_IDS.map((id) => [id, grants[id] === true]))),
+  updatedAt: z.string().optional().catch(undefined),
+});
+/** DEC-677: 프로젝트 권한 정책. 형식이 깨진 값은 버린다(항목이 없으면 사용자 확인으로 동작하고, 프로젝트 목록은 계속 읽힌다). */
+const permissionPolicyShape = {
+  customPermissionProfile: customProfileSchema.optional().catch(undefined),
+  allowHighCostAutoDispatch: z.boolean().optional().catch(undefined),
+};
+/** 옛 정책 파일(`project-permission-policies.json`)의 형식. */
+const legacyPoliciesSchema = z.object({
+  projects: z.record(z.string(), z.object({ customMode: z.literal(true).optional().catch(undefined), ...permissionPolicyShape }).catch({})),
+});
 const summarySchema = z.strictObject({ ...metadata, id: z.string(), initials: z.string(), hasHub: z.boolean(),
   hasGit: z.boolean(), lastOpenedAt: z.iso.datetime(), customPlansOverride: z.boolean().optional(),
   permissionMode: PERMISSION_MODE_SCHEMA.optional(),
+  ...permissionPolicyShape,
   savedSessionKeys: z.array(z.string()).optional(), kickoffEligible: z.boolean().optional(),
   roleKeys: z.array(z.string().regex(/^role-[a-z0-9-]+$/)).optional(),
   setupPending: z.boolean().optional(),
@@ -66,6 +84,11 @@ const summarySchema = z.strictObject({ ...metadata, id: z.string(), initials: z.
 
 type ProjectResult = IpcInvokeMap['project:create']['response'];
 export type RegisteredProject = ProjectSummary & { readonly kickoffEligible?: boolean; readonly roleKeys?: readonly string[] };
+/** 생략한 값은 유지한다. `customPermissionProfile: null`은 저장된 항목을 지운다. */
+export interface PermissionPolicyPatch {
+  readonly customPermissionProfile?: CustomPermissionProfile | null | undefined;
+  readonly allowHighCostAutoDispatch?: boolean | undefined;
+}
 export type AfterRolesSaved = (prior: RegisteredProject, next: RegisteredProject) => Promise<void>;
 const systemFs = { copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, rmdir, stat, writeFile };
 type ProjectFs = typeof systemFs;
@@ -215,6 +238,12 @@ export function createProjectService(options: ProjectDependencies) {
   const registry = localPath(options.registryPath);
   const now = options.now ?? Date.now;
   const errorResult = (message: string): ProjectResult => ({ ok: false, project: null, error: message });
+  /** 마지막으로 읽거나 저장한 목록의 사용자지정 권한(동기 조회용). */
+  let permissionProfiles = new Map<string, CustomPermissionProfile>();
+
+  function rememberProfiles(entries: readonly RegisteredProject[]): void {
+    permissionProfiles = new Map(entries.flatMap(({ id, customPermissionProfile: profile }) => profile ? [[id, profile] as const] : []));
+  }
 
   async function isDir(filename: string): Promise<boolean> {
     try { return (await fs.stat(filename)).isDirectory(); }
@@ -243,6 +272,23 @@ export function createProjectService(options: ProjectDependencies) {
     }
   }
 
+  /** 하위 폴더 문서의 부모 폴더를 만든다. 링크·파일이 자리를 차지했으면 사용자의 것이므로 false. */
+  async function ensureParentFolder(root: string, relative: string, created: string[]): Promise<boolean> {
+    let directory = root;
+    for (const segment of path.dirname(relative).split('/').filter((part) => part !== '.')) {
+      directory = path.join(directory, segment);
+      const info = await fs.lstat(directory).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (info === null) {
+        await fs.mkdir(directory);
+        created.push(directory);
+      } else if (!info.isDirectory()) return false;
+    }
+    return true;
+  }
+
   async function hasGit(directory: string): Promise<boolean> {
     try {
       const entry = await fs.stat(path.join(directory, '.git'));
@@ -258,9 +304,44 @@ export function createProjectService(options: ProjectDependencies) {
     };
   }
 
+  const backupPath = `${registry}.bak`;
+  const parseEntries = (raw: Buffer) =>
+    z.array(summarySchema).parse(JSON.parse(raw.toString('utf8'))).map(normalizeLoadedProject);
+
+  async function readRegistryFile(file: string): Promise<Buffer | null> {
+    try { return await fs.readFile(file); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    }
+  }
+
   async function readEntries(): Promise<RegisteredProject[]> {
-    try { return z.array(summarySchema).parse(JSON.parse(await fs.readFile(registry, 'utf8'))).map(normalizeLoadedProject); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
+    const raw = await readRegistryFile(registry);
+    if (raw !== null) {
+      let entries: RegisteredProject[] | undefined;
+      try { entries = parseEntries(raw); }
+      catch {
+        await writeFileAtomically(`${registry}.corrupt-${Date.now()}-${randomUUID()}`, raw);
+      }
+      if (entries !== undefined) {
+        rememberProfiles(entries);
+        return entries;
+      }
+    }
+
+    const backup = await readRegistryFile(backupPath);
+    if (raw === null && backup === null) return [];
+    let recovered: RegisteredProject[];
+    try {
+      if (backup === null) throw new Error('registry.json.bak 파일이 없습니다.');
+      recovered = parseEntries(backup);
+    } catch {
+      throw new Error('프로젝트 레지스트리를 복구하지 못했습니다. 정상 백업이 없거나 손상되었습니다.');
+    }
+    await publishRegistry(backup);
+    rememberProfiles(recovered);
+    return recovered;
   }
 
   function listRegistered(): Promise<readonly RegisteredProject[]> {
@@ -289,18 +370,61 @@ export function createProjectService(options: ProjectDependencies) {
     return { ...project, plans: await options.globalPlans() };
   }
 
-  async function saveEntries(entries: readonly RegisteredProject[]): Promise<void> {
-    await fs.mkdir(path.dirname(registry), { recursive: true });
-    const temp = path.join(path.dirname(registry), '.ai-stro-registry-' + randomUUID() + '.tmp');
+  function readTransferRecord(id: string): Promise<RegisteredProject | null> {
+    return serialized(pathKey(registry), async () => (await readEntries()).find(entry => entry.id === id) ?? null);
+  }
+
+  function registerTransfer(
+    input: unknown,
+    destination: string,
+    name: string | undefined,
+    stateExists: (id: string) => Promise<boolean>,
+    restore: (project: RegisteredProject) => Promise<() => Promise<void>>,
+  ): Promise<RegisteredProject> {
+    return serialized(pathKey(registry), async () => {
+      const entries = await readEntries();
+      if (entries.some(entry => pathKey(entry.dirPath) === pathKey(destination))) {
+        throw new Error('대상 폴더가 이미 프로젝트 목록에 있습니다.');
+      }
+      const source = summarySchema.parse(input);
+      let id = source.id;
+      while (entries.some(entry => entry.id.toLowerCase() === id.toLowerCase()) || await stateExists(id)) id = randomUUID();
+      // 다른 PC에서 온 프로젝트는 자동 착수(kickoff) 대상이 아니다.
+      const project = summarySchema.parse({ ...source, id, dirPath: destination, name: name ?? source.name,
+        lastOpenedAt: new Date(options.now?.() ?? Date.now()).toISOString(), savedSessionKeys: [], kickoffEligible: false });
+      const rollback = await restore(project);
+      try {
+        await saveEntries([project, ...entries]);
+      } catch (error) {
+        await rollback();
+        throw error;
+      }
+      // 요금제는 이 PC의 전역 설정을 따른다(저장 뒤에 적용: 조회 실패가 복원을 되돌리지 않는다).
+      return applyGlobalPlans(project).catch(() => project);
+    });
+  }
+
+  async function publishRegistry(content: string | Buffer): Promise<void> {
+    const temp = path.join(path.dirname(registry), `.ai-stro-registry-${randomUUID()}.tmp`);
     let owned = false;
     try {
-      await fs.writeFile(temp, JSON.stringify(entries, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+      await fs.writeFile(temp, content, { flag: 'wx', mode: 0o600 });
       owned = true;
       await renameWithRetry(temp, registry, (source, dest) => fs.rename(source, dest));
-    } catch (error) {
+    } finally {
       if (owned) await fs.rm(temp, { force: true }).catch(() => undefined);
-      throw error;
     }
+  }
+
+  async function saveEntries(entries: readonly RegisteredProject[]): Promise<void> {
+    await fs.mkdir(path.dirname(registry), { recursive: true });
+    const previous = await readRegistryFile(registry);
+    if (previous !== null) {
+      parseEntries(previous);
+      await writeFileAtomically(backupPath, previous);
+    }
+    await publishRegistry(JSON.stringify(entries, null, 2) + '\n');
+    rememberProfiles(entries);
   }
 
   function save(project: RegisteredProject, entries: readonly RegisteredProject[]): Promise<void> {
@@ -327,17 +451,26 @@ export function createProjectService(options: ProjectDependencies) {
     let published = false;
     // 이번 실행이 대상 폴더에 새로 만든 루트 문서(실패 시 되돌릴 대상). 원래 있던 파일은 여기에 들어가지 않는다.
     const rootMoved: string[] = [];
+    const foldersMade: string[] = [];
     try {
       const hub = path.join(stage, '_ai_hub');
       for (const folder of initialDirectories) await fs.mkdir(path.join(hub, folder), { recursive: true });
       for (const [filename, content] of Object.entries(initialDocuments(request))) {
         await fs.writeFile(path.join(hub, '00_plan', filename), content, { encoding: 'utf8', flag: 'wx' });
       }
-      // 루트 문서(START.md · 역할 지침 3종)도 먼저 스테이징한다(DEC-35).
-      const rootDocs = Object.entries(initialRootDocuments(request));
+      for (const [filename, content] of Object.entries(initialTemplateDocuments())) {
+        await fs.writeFile(path.join(hub, 'templates', filename), content, { encoding: 'utf8', flag: 'wx' });
+      }
+      await fs.writeFile(path.join(hub, '00_plan', 'CONTRACTS.md'), [
+        '# 계약 목록 (CONTRACTS)', '', '- **현황판 리비전:** `rev-1`', '',
+        '공식 계약 등록·SHA-256 고정은 Head가 `_ai_hub/00_plan/CONTRACTS.md`에 이어 적습니다.', '',
+      ].join('\n'), { encoding: 'utf8', flag: 'wx' });
+      // 루트 문서(START.md · 역할 지침)와 하위 폴더 자동 로드 안내도 먼저 스테이징한다(DEC-35).
+      const rootDocs = Object.entries({ ...initialRootDocuments(request), ...initialAutoloadDocuments(request) });
       const rootStage = path.join(stage, 'root');
       await fs.mkdir(rootStage);
       for (const [filename, content] of rootDocs) {
+        await fs.mkdir(path.dirname(path.join(rootStage, filename)), { recursive: true });
         await fs.writeFile(path.join(rootStage, filename), content, { encoding: 'utf8', flag: 'wx' });
       }
       if (needsGit) {
@@ -356,7 +489,7 @@ export function createProjectService(options: ProjectDependencies) {
       for (const [filename] of rootDocs) {
         const target = path.join(destination, filename);
         // 같은 이름이 이미 있으면(파일·폴더 무엇이든) 사용자의 것이므로 건드리지 않는다.
-        if (await publishIfAbsent(path.join(rootStage, filename), target)) rootMoved.push(target);
+        if (await ensureParentFolder(destination, filename, foldersMade) && await publishIfAbsent(path.join(rootStage, filename), target)) rootMoved.push(target);
       }
       await renameWithRetry(hub, targetHub, (source, dest) => fs.rename(source, dest));
       published = true;
@@ -365,6 +498,8 @@ export function createProjectService(options: ProjectDependencies) {
         if (!published) {
           // 되돌리기는 항목별로 끝까지 시도한다(하나가 잠겨 있어도 나머지 정리와 .git 복귀를 막지 않는다).
           for (const target of rootMoved) await fs.rm(target, { force: true }).catch(() => undefined);
+          // rmdir은 빈 폴더만 지우므로 그 사이 사용자가 넣은 파일은 남는다.
+          for (const folder of foldersMade.toReversed()) await fs.rmdir(folder).catch(() => undefined);
           if (gitMoved) {
             await renameWithRetry(path.join(destination, '.git'), path.join(stage, '.git'), (source, dest) => fs.rename(source, dest))
               .catch(() => undefined);
@@ -519,8 +654,8 @@ export function createProjectService(options: ProjectDependencies) {
     });
   }
 
-  /** DEC-51: 프로젝트에서 사용자가 고른 편집 권한 모드를 projects.json에 원자 저장한다(재시작·새 세션·핫스왑 시 유지). */
-  function updatePermissionMode(id: string, mode: ChatPermissionMode): Promise<{ readonly ok: boolean; readonly error: string | null }> {
+  /** DEC-51 · DEC-677: 사용자가 고른 권한 모드와 권한 정책을 projects.json에 원자 저장한다(재시작·새 세션·핫스왑 시 유지). */
+  function updatePermissionMode(id: string, mode: ChatPermissionMode, patch: PermissionPolicyPatch = {}): Promise<{ readonly ok: boolean; readonly error: string | null }> {
     return serialized(pathKey(registry), async () => {
       try {
         const parsed = PERMISSION_MODE_SCHEMA.safeParse(mode);
@@ -528,12 +663,52 @@ export function createProjectService(options: ProjectDependencies) {
         const entries = await readEntries();
         const prior = entries.find((entry) => entry.id === id);
         if (prior === undefined) return { ok: false, error: '등록된 프로젝트를 찾을 수 없습니다.' };
-        if (prior.permissionMode === parsed.data) return { ok: true, error: null };
-        await saveEntries(entries.map((entry) => entry.id === id ? { ...prior, permissionMode: parsed.data } : entry));
+        const { customPermissionProfile: profile, allowHighCostAutoDispatch: highCost } = patch;
+        if (prior.permissionMode === parsed.data && profile === undefined && highCost === undefined) return { ok: true, error: null };
+        const updated: RegisteredProject = {
+          ...prior,
+          permissionMode: parsed.data,
+          ...(profile === undefined ? {} : { customPermissionProfile: profile === null ? undefined
+            : customProfileSchema.parse({ ...profile, updatedAt: new Date(now()).toISOString() }) }),
+          ...(highCost === undefined ? {} : { allowHighCostAutoDispatch: highCost }),
+        };
+        await saveEntries(entries.map((entry) => entry.id === id ? updated : entry));
         return { ok: true, error: null };
       } catch (error) {
         options.onError?.('project.updatePermissionMode', error, { projectId: id });
         return { ok: false, error: '프로젝트 권한 모드를 저장하지 못했습니다.' };
+      }
+    });
+  }
+
+  /**
+   * DEC-677: 옛 정책 파일을 projects.json으로 한 번 옮긴다. 저장에 성공한 뒤에만 원본을 `.migrated`로 바꿔 보관한다.
+   * 이미 새 형식의 정책이 있는 프로젝트는 덮어쓰지 않는다. 실패해도 앱 시작을 막지 않고 다음 시작 때 다시 시도한다.
+   */
+  function migratePermissionPolicies(legacyPath: string): Promise<void> {
+    return serialized(pathKey(registry), async () => {
+      try {
+        const raw = await fs.readFile(legacyPath, 'utf8').catch((error: NodeJS.ErrnoException) => {
+          if (error.code === 'ENOENT') return null;
+          throw error;
+        });
+        if (raw === null) return;
+        let policies: z.infer<typeof legacyPoliciesSchema>['projects'] = {};
+        try { policies = legacyPoliciesSchema.parse(JSON.parse(raw)).projects; }
+        catch (error) { options.onError?.('project.permission-policy.read', error); }
+        const entries = await readEntries();
+        let changed = false;
+        const next = entries.map((entry): RegisteredProject => {
+          const policy = Object.hasOwn(policies, entry.id) ? policies[entry.id] : undefined;
+          if (policy === undefined || entry.customPermissionProfile || entry.allowHighCostAutoDispatch !== undefined) return entry;
+          changed = true;
+          const { customMode, ...fields } = policy;
+          return { ...entry, ...fields, ...(customMode === true && entry.permissionMode === 'ask' ? { permissionMode: 'custom' as const } : {}) };
+        });
+        if (changed) await saveEntries(next);
+        await renameWithRetry(legacyPath, `${legacyPath}.migrated`, (source, dest) => fs.rename(source, dest));
+      } catch (error) {
+        options.onError?.('project.permission-policy.migrate', error);
       }
     });
   }
@@ -559,8 +734,10 @@ export function createProjectService(options: ProjectDependencies) {
           return errorResult('비활성 CLI에 역할을 배정할 수 없습니다.');
         }
         const roleKeys = assignRoleKeys(prior, roles);
-        const updated = { ...prior, roles, roleKeys, setupPending: false };
-        const effectiveUpdated = { ...effectivePrior, roles, roleKeys, setupPending: false };
+        // Set-UP을 막 마친 프로젝트만 첫 Head 킥오프 대상이 된다. 이미 정해진 값(불러온 프로젝트의 false 등)은 그대로 둔다.
+        const kickoff = prior.setupPending === true && prior.kickoffEligible === undefined ? { kickoffEligible: true } : {};
+        const updated = { ...prior, roles, roleKeys, setupPending: false, ...kickoff };
+        const effectiveUpdated = { ...effectivePrior, roles, roleKeys, setupPending: false, ...kickoff };
         const organization = await stageOrganizationUpdate(effectiveUpdated);
         if (organization !== null) documents.push(organization);
         if (stageCompanion !== undefined) documents.push(await stageCompanion(effectivePrior));
@@ -632,5 +809,6 @@ export function createProjectService(options: ProjectDependencies) {
     }
   }
 
-  return { create, open, list, listRegistered, find, updatePlans, updatePermissionMode, updateRoles, deleteProject };
+  return { create, open, list, listRegistered, find, updatePlans, updatePermissionMode, updateRoles, deleteProject,
+    migratePermissionPolicies, permissionProfile: (id: string) => permissionProfiles.get(id), readTransferRecord, registerTransfer };
 }

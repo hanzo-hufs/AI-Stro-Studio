@@ -22,6 +22,23 @@ Pretendard — SIL Open Font License 1.1
 app/resources/fonts/Pretendard-LICENSE.txt
 https://github.com/orioncactus/pretendard
 
+chokidar — MIT
+https://github.com/paulmillr/chokidar
+
+jsQR — Apache-2.0
+https://github.com/cozmo/jsQR
+
+Capacitor (@capacitor/android, @capacitor/core, @capacitor/local-notifications) — MIT
+https://github.com/ionic-team/capacitor
+
+TinyASR — Apache-2.0
+https://github.com/dkaraush/tinyasr
+TinyASR 한국어 모델 (TelegramMessenger/TinyASR) — Apache-2.0
+https://huggingface.co/TelegramMessenger/TinyASR
+
+Silero VAD — MIT
+https://github.com/snakers4/silero-vad
+
 Git for Windows / MinGit — Git: GPL-2.0
 MinGit에 포함된 지원 구성 요소에는 각 업스트림 라이선스가 적용됩니다.
 Supporting components in MinGit carry their respective upstream licenses.

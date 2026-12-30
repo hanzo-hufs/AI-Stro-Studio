@@ -1,21 +1,13 @@
 /**
- * TASK-461 (DEC-545 · Q-359): 전역 설정(전역 7탭만) vs 프로젝트 설정(프로젝트 6탭 + 전역 7탭 2그룹) 분리
- * 및 디스코드 프로젝트별 송신/대화 채널 오버라이드(`projectChannels`) 회귀 TDD.
+ * TASK-461 (DEC-545 · Q-359): 전역 설정(전역 7탭만) vs 프로젝트 설정(프로젝트 5탭 + 전역 9탭 2그룹) 분리
  */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import type { GlobalAppSettings, RemoteApprovalSettings } from '../../contracts/ipc-channels';
-import {
-  createHeadChatBridge,
-  headChatChannel,
-  resolveProjectApprovalChannel,
-  resolveProjectChatChannel,
-} from '../../src/main/remote-approval/discord/head-chat-bridge';
+import type { GlobalAppSettings } from '../../contracts/ipc-channels';
 import { SettingsView } from '../../src/renderer/components/views/SettingsView';
-import { DiscordHeadChatSettings } from '../../src/renderer/components/settings/DiscordHeadChatSettings';
 import { DeveloperModePanel } from '../../src/renderer/components/dev-mode/DeveloperModePanel';
 import type { GlobalData } from '../../src/renderer/data/useGlobal';
 import type { PolicySummary } from '../../src/renderer/logic/policy';
@@ -85,22 +77,26 @@ function renderSettingsView(options: {
   );
 }
 
-describe('TASK-461 REQ-1/REQ-2 — 전역 설정(7탭) vs 프로젝트 설정(6+7 2그룹) 분리', () => {
-  it('logic/settings: 전역 7탭·프로젝트 6탭 목록 및 스코프별 기본·허용 탭 판정이 정확하다', () => {
+describe('TASK-461 REQ-1/REQ-2 — 전역 설정 12탭 · 프로젝트 설정 5탭', () => {
+  it('logic/settings: 전역 12탭·프로젝트 5탭 목록 및 스코프별 기본·허용 탭 판정이 정확하다', () => {
     expect(GLOBAL_SETTINGS_TABS.map((t) => t.id)).toEqual([
+      'helper',
       'quota',
       'dispatch',
       'security',
       'away',
       'display',
       'system',
+      'remote-host',
+      'remote-pc',
+      'plugins',
+      'labs',
       'guide',
     ]);
     expect(PROJECT_SETTINGS_TABS.map((t) => t.id)).toEqual([
       'project-general',
-      'project-discord',
       'project-mcp',
-      'project-backup',
+      'project-plugins',
       'project-dev',
       'project-activity',
     ]);
@@ -116,11 +112,11 @@ describe('TASK-461 REQ-1/REQ-2 — 전역 설정(7탭) vs 프로젝트 설정(6+
     }
   });
 
-  it('scope === global: 전역 7탭만 표시되고 프로젝트 전용 6탭·전용 카드는 노출되지 않는다', () => {
-    const html = renderSettingsView({ scope: 'global' });
+  it('scope === global (프로젝트 미선택): 전역 12탭을 표시한다', () => {
+    const html = renderSettingsView({ scope: 'global', projectId: '' });
     expect(html).toContain('전역 / 클라이언트 설정');
     expect(html).not.toContain('이 프로젝트 설정');
-    expect(html.match(/role="tab"/g)).toHaveLength(7);
+    expect(html.match(/role="tab"/g)).toHaveLength(12);
     for (const t of GLOBAL_SETTINGS_TABS) {
       expect(html).toContain(`<span class="settings-nav-label">${t.label}</span>`);
     }
@@ -129,27 +125,33 @@ describe('TASK-461 REQ-1/REQ-2 — 전역 설정(7탭) vs 프로젝트 설정(6+
       expect(html).not.toContain(`<span class="settings-nav-label">${t.label}</span>`);
     }
 
-    // global 스코프에서 프로젝트 전용 탭을 initialTab으로 넘겨도 기본값(quota)으로 안전 폴백한다.
-    const fallbackHtml = renderSettingsView({ scope: 'global', initialTab: 'project-discord' });
+    // 프로젝트 미선택 상태의 global 스코프에서 프로젝트 전용 탭을 initialTab으로 넘겨도 기본값(quota)으로 안전 폴백한다.
+    const fallbackHtml = renderSettingsView({ scope: 'global', projectId: '', initialTab: 'project-dev' });
     expect(fallbackHtml).not.toContain('remote-approval-settings');
     expect(fallbackHtml).toContain('AI 요금제 · 실시간 한도 자동 감지');
 
     // global security 탭에서는 전역 개발자 토글·CLI 오버라이드만 나오고 프로젝트 전용 카드(자동 체이닝·MCP·백업·예외 규칙)는 나오지 않는다.
-    const securityHtml = renderSettingsView({ scope: 'global', initialTab: 'security' });
+    const securityHtml = renderSettingsView({ scope: 'global', projectId: '', initialTab: 'security' });
     expect(securityHtml).toContain('6-AI CLI 오버라이드');
     expect(securityHtml).not.toContain('자동 체이닝');
     expect(securityHtml).not.toContain('v16-mcp-panel');
     expect(securityHtml).not.toContain('대용량 파일 스캔');
     expect(securityHtml).not.toContain('프로젝트별 예외 규칙');
+
+    // DEC-570: 프로젝트가 열려 있으면 scope === 'global'이어도 통합 2그룹(17탭)을 표시한다.
+    const unifiedHtml = renderSettingsView({ scope: 'global', projectId: 'proj-a', projectName: '알파 프로젝트' });
+    expect(unifiedHtml).toContain('data-settings-group="project">이 프로젝트 설정');
+    expect(unifiedHtml).toContain('data-settings-group="global">전역 / 클라이언트 설정');
+    expect(unifiedHtml.match(/role="tab"/g)).toHaveLength(17);
   });
 
-  it('scope === project: 이 프로젝트 설정 6탭 + 구분선 + 전역 / 클라이언트 설정 7탭 2그룹이 모두 노출된다', () => {
+  it('scope === project: 프로젝트 설정 5탭과 전역 설정 12탭을 두 그룹에 표시한다', () => {
     const html = renderSettingsView({ scope: 'project', projectName: '알파 프로젝트' });
     expect(html).toContain('프로젝트 설정 · 알파 프로젝트');
     expect(html).toContain('data-settings-group="project">이 프로젝트 설정');
     expect(html).toContain('class="settings-nav-sep"');
     expect(html).toContain('data-settings-group="global">전역 / 클라이언트 설정');
-    expect(html.match(/role="tab"/g)).toHaveLength(13);
+    expect(html.match(/role="tab"/g)).toHaveLength(17);
     for (const t of [...PROJECT_SETTINGS_TABS, ...GLOBAL_SETTINGS_TABS]) {
       expect(html).toContain(`<span class="settings-nav-label">${t.label}</span>`);
     }
@@ -180,123 +182,29 @@ describe('TASK-461 REQ-1/REQ-2 — 전역 설정(7탭) vs 프로젝트 설정(6+
   });
 });
 
-describe('TASK-461 REQ-3 — 디스코드 프로젝트별 송신/대화 채널 오버라이드 및 폴백', () => {
-  const GLOBAL_APPROVAL = '100000000000000001';
-  const GLOBAL_CHAT = '100000000000000002';
-  const PROJ_A_APPROVAL = '200000000000000001';
-  const PROJ_A_CHAT = '200000000000000002';
-  const PROJ_B_APPROVAL = '300000000000000001';
+describe('TASK-661 (DEC-646) / TASK-696 (DEC-669) — 드라이브 백업은 실험실(labs) 탭 카드(기본 OFF)', () => {
+  const card = 'data-testid="drive-backup-lab-card"';
 
-  const settings: RemoteApprovalSettings = {
-    enabled: true,
-    channelId: GLOBAL_APPROVAL,
-    chatChannelId: GLOBAL_CHAT,
-    chatBridgeEnabled: true,
-    allowedUserIds: ['900000000000000001'],
-    autoRejectMinutes: 30,
-    projectChannels: {
-      'proj-a': { channelId: PROJ_A_APPROVAL, chatChannelId: PROJ_A_CHAT },
-      'proj-b': { channelId: PROJ_B_APPROVAL },
-    },
-  };
-
-  it('resolveProjectApprovalChannel / resolveProjectChatChannel: 프로젝트 A·B 오버라이드 및 미설정 C 전역 폴백', () => {
-    expect(resolveProjectApprovalChannel(settings, 'proj-a')).toBe(PROJ_A_APPROVAL);
-    expect(resolveProjectChatChannel(settings, 'proj-a')).toBe(PROJ_A_CHAT);
-    expect(headChatChannel(settings, 'proj-a')).toBe(PROJ_A_CHAT);
-
-    // proj-b는 channelId만 지정 → 대화 채널도 proj-b.channelId로 폴백
-    expect(resolveProjectApprovalChannel(settings, 'proj-b')).toBe(PROJ_B_APPROVAL);
-    expect(resolveProjectChatChannel(settings, 'proj-b')).toBe(PROJ_B_APPROVAL);
-    expect(headChatChannel(settings, 'proj-b')).toBe(PROJ_B_APPROVAL);
-
-    // 미설정 proj-c는 전역 기본 채널로 폴백
-    expect(resolveProjectApprovalChannel(settings, 'proj-c')).toBe(GLOBAL_APPROVAL);
-    expect(resolveProjectChatChannel(settings, 'proj-c')).toBe(GLOBAL_CHAT);
-    expect(headChatChannel(settings, 'proj-c')).toBe(GLOBAL_CHAT);
-
-    // 프로토타입 키는 무시하고 전역 폴백
-    expect(resolveProjectApprovalChannel(settings, '__proto__')).toBe(GLOBAL_APPROVAL);
-    expect(resolveProjectChatChannel(settings, 'constructor')).toBe(GLOBAL_CHAT);
+  it('기본 OFF: 카드와 마스터 토글만 있고 상세 백업 폼은 접혀 있다', () => {
+    for (const scope of ['global', 'project'] as const) {
+      const html = renderSettingsView({ scope, initialTab: 'labs' });
+      expect(html).toContain(card);
+      expect(html).toContain('실험실 · 대용량 파일 드라이브 백업 (기본 OFF)');
+      expect(html).toContain('대용량 파일 드라이브 백업 켜기 (실험 기능 — 기본 꺼짐)');
+      expect(html).not.toContain('대용량 파일 스캔');
+      expect(html).not.toContain('백업 설정 저장');
+    }
   });
 
-  it('createHeadChatBridge: 활성 프로젝트 A·B·C 전환에 따라 각 프로젝트 채널로만 송수신·진행 중계된다', async () => {
-    let activeProjectId: string | null = 'proj-a';
-    const sent: { channelId: string; content: string }[] = [];
-    const askHead = vi.fn(async (text: string) => `echo:${text}`);
-    const bridge = createHeadChatBridge({
-      settings: () => settings,
-      getActiveProjectId: () => activeProjectId,
-      botUserId: () => '800000000000000001',
-      isEstopActive: () => false,
-      isAwayActive: () => true,
-      askHead,
-      rest: {
-        createMessage: async (channelId, body) => {
-          sent.push({ channelId, content: body.content ?? '' });
-          return { id: '700000000000000001', channelId };
-        },
-      },
-      now: () => 1_700_000_000_000,
-      audit: noop,
-      onError: noop,
+  it('enabled === true: 카드 안에 상세 패널이 펼쳐진다', () => {
+    const html = renderSettingsView({
+      initialTab: 'labs',
+      settingsOver: { driveBackup: { enabled: true, mode: 'local-folder', minFileSizeMb: 10 } },
     });
-
-    const makeMsg = (id: string, channelId: string, content: string) => ({
-      id,
-      type: 0,
-      channel_id: channelId,
-      guild_id: '500000000000000001',
-      author: { id: '900000000000000001', bot: false },
-      content,
-    });
-
-    // proj-a 활성: B 채널 메시지는 무시, A 채널 메시지만 수용·회신
-    await bridge(makeMsg('600000000000000001', PROJ_B_APPROVAL, 'wrong-channel'));
-    expect(askHead).not.toHaveBeenCalled();
-
-    await bridge(makeMsg('600000000000000002', PROJ_A_CHAT, 'hello-a'));
-    expect(askHead).toHaveBeenCalledWith('hello-a');
-    expect(sent).toEqual([{ channelId: PROJ_A_CHAT, content: 'echo:hello-a' }]);
-
-    await bridge.relayProgress('progress-a');
-    expect(sent[sent.length - 1]).toEqual({ channelId: PROJ_A_CHAT, content: 'progress-a' });
-
-    // proj-b 전환: A 채널은 무시, B 채널로 송수신·진행 중계
-    activeProjectId = 'proj-b';
-    await bridge(makeMsg('600000000000000003', PROJ_A_CHAT, 'ignored-a'));
-    expect(askHead).toHaveBeenCalledTimes(1);
-
-    await bridge(makeMsg('600000000000000004', PROJ_B_APPROVAL, 'hello-b'));
-    expect(askHead).toHaveBeenCalledWith('hello-b');
-    expect(sent[sent.length - 1]).toEqual({ channelId: PROJ_B_APPROVAL, content: 'echo:hello-b' });
-
-    await bridge.relayProgress('progress-b');
-    expect(sent[sent.length - 1]).toEqual({ channelId: PROJ_B_APPROVAL, content: 'progress-b' });
-
-    // 미설정 proj-c 전환: 전역 기본 대화 채널(GLOBAL_CHAT)로 폴백
-    activeProjectId = 'proj-c';
-    await bridge(makeMsg('600000000000000005', GLOBAL_CHAT, 'hello-c'));
-    expect(askHead).toHaveBeenCalledWith('hello-c');
-    expect(sent[sent.length - 1]).toEqual({ channelId: GLOBAL_CHAT, content: 'echo:hello-c' });
-  });
-
-  it('DiscordHeadChatSettings: 프로젝트 전용 승인/대화 채널 ID 입력 2칸과 초기화 버튼을 렌더한다', () => {
-    const html = renderToStaticMarkup(
-      createElement(DiscordHeadChatSettings, {
-        settings,
-        save: noop,
-        projectId: 'proj-a',
-        projectName: '알파 프로젝트',
-      }),
-    );
-    expect(html).toContain('data-testid="project-discord-channels"');
-    expect(html).toContain('이 프로젝트 승인 채널 ID');
-    expect(html).toContain('이 프로젝트 실시간 대화 채널 ID');
-    expect(html).toContain(PROJ_A_APPROVAL);
-    expect(html).toContain(PROJ_A_CHAT);
-    expect(html).toContain('전역 기본값 사용(초기화)');
-    expect(html).not.toMatch(/\sstyle=/);
+    expect(html).toContain(card);
+    expect(html).toContain('대용량 파일 스캔');
+    expect(html).toContain('백업 설정 저장');
+    expect(html).not.toContain('백업 활성화</label>');
   });
 });
 
@@ -307,7 +215,6 @@ describe('TASK-461 REQ-4 — DEC-33 정적 가드 (HEX 0 · 인라인 style= 0)'
       'src/renderer/logic/settings.ts',
       'src/renderer/components/views/SettingsView.tsx',
       'src/renderer/components/dev-mode/DeveloperModePanel.tsx',
-      'src/renderer/components/settings/DiscordHeadChatSettings.tsx',
       'src/renderer/components/shell/OrgSidebar.tsx',
     ];
     for (const rel of tsxFiles) {

@@ -177,7 +177,9 @@ describe('ChatService', () => {
     const { sessionId } = await service.open(OPEN);
     const driver = drivers[0]!;
     await expect(service.send(sessionId!, TEXT)).resolves.toMatchObject({ accepted: true });
-    expect(driver.sendTurn).toHaveBeenLastCalledWith(TEXT, 'user');
+    expect(driver.sendTurn).toHaveBeenLastCalledWith([
+      { type: 'text', text: expect.stringContaining('사용자와의 대화가 최우선') }, ...TEXT,
+    ], 'user');
     await expect(service.sendInternal(sessionId!, TEXT, 'chain')).resolves.toEqual({ accepted: false, reason: 'busy' });
     driver.finish();
     await expect(service.sendInternal(sessionId!, TEXT, 'chain')).resolves.toMatchObject({ accepted: true });
@@ -296,7 +298,10 @@ describe('ChatService', () => {
   it('신규 프로젝트 Head의 첫 IDLE에서 킥오프를 보내고 새 대화에서도 다시 보내지 않는다', async () => {
     const { store, service, drivers } = await setup(true);
     const opened = await service.open(OPEN);
-    expect(drivers[0]?.sendTurn).toHaveBeenCalledExactlyOnceWith([{ type: 'text', text: expect.stringContaining('START.md') }], 'kickoff');
+    expect(drivers[0]?.sendTurn).toHaveBeenCalledExactlyOnceWith([
+      { type: 'text', text: expect.stringContaining('사용자와의 대화가 최우선') },
+      { type: 'text', text: expect.stringContaining('START.md') },
+    ], 'kickoff');
     await expect(store.getSession(KEY.projectId, KEY.roleKey)).resolves.toMatchObject({ kickoffSent: true });
     const next = await service.newChat(KEY);
     expect(next).toMatchObject({ sessionId: expect.any(String), error: null });

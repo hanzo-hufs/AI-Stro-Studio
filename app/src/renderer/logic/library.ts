@@ -13,6 +13,43 @@ export const UNKNOWN_DEPT_LABEL = '출처 미상';
 export const UNKNOWN_DAY_KEY = 'unknown-day';
 export const UNKNOWN_DAY_LABEL = '날짜 미상';
 
+/** TASK-641: 배지 표시 상한(999 초과는 `999+`) · 모바일·태블릿 원격 라이브러리 최신 슬라이스 기본 건수. */
+export const LIBRARY_BADGE_CAP = 999;
+export const REMOTE_LIBRARY_MAX_ENTRIES = 100;
+
+/** 건수 배지 문자열. 0 이하는 `'0'`, 999 초과는 `'999+'`, 그 외는 내림 정수 문자열. */
+export function formatLibraryCount(count: number): string {
+  if (Number.isNaN(count) || count <= 0) return '0';
+  const whole = Math.floor(count);
+  return whole > LIBRARY_BADGE_CAP ? `${LIBRARY_BADGE_CAP}+` : String(whole);
+}
+
+export interface RemoteLibrarySlice {
+  /** 최신순으로 자른 최대 `maxCount`건. */
+  readonly entries: readonly PreviewEntry[];
+  readonly totalCount: number;
+  readonly visibleCount: number;
+  readonly hiddenCount: number;
+  readonly hasMore: boolean;
+  readonly badgeLabel: string;
+}
+
+/** 원격(모바일·태블릿) 라이브러리용 순수 슬라이스. `detectedAt` 내림차순(같으면 입력 순서)으로 최대 `maxCount`건만 남긴다. */
+export function sliceRemoteLibraryEntries(entries: readonly PreviewEntry[], maxCount: number = REMOTE_LIBRARY_MAX_ENTRIES): RemoteLibrarySlice {
+  const limit = Number.isFinite(maxCount) && maxCount > 0 ? Math.floor(maxCount) : 0;
+  const ranked = entries
+    .map((entry, index) => {
+      const ms = Date.parse(entry.detectedAt);
+      return { entry, index, ms: Number.isFinite(ms) ? ms : Number.NEGATIVE_INFINITY };
+    })
+    .sort((a, b) => (b.ms === a.ms ? a.index - b.index : b.ms > a.ms ? 1 : -1));
+  const visible = ranked.slice(0, limit).map((r) => r.entry);
+  const totalCount = entries.length;
+  const visibleCount = visible.length;
+  const hiddenCount = totalCount - visibleCount;
+  return { entries: visible, totalCount, visibleCount, hiddenCount, hasMore: hiddenCount > 0, badgeLabel: formatLibraryCount(totalCount) };
+}
+
 const DAY_MS = 86_400_000;
 const AI_FOLDERS: ReadonlySet<string> = new Set(['claude', 'codex', 'gemini', 'copilot', 'deepseek', 'grok']);
 

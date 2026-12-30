@@ -6,8 +6,8 @@
 
 import { useState } from 'react';
 import type { CliId } from '../../../../contracts/cli-adapter';
-import type { PersonalPlansConfig, ProjectRoleSpec, ProjectSummary } from '../../../../contracts/ipc-channels';
-import { CLI_LABEL, getIpc } from '../../data/bridge';
+import type { AiStroIpcBridge, PersonalPlansConfig, ProjectRoleSpec, ProjectSummary } from '../../../../contracts/ipc-channels';
+import { CLI_LABEL, useIpc } from '../../data/bridge';
 import { saveRoles } from '../../data/roles';
 import {
   addRole,
@@ -17,16 +17,18 @@ import {
   effortChoices,
   modelChoices,
   updateRole,
-  withCli,
+  type RoleModelsByCli,
   type RoleDraft,
   type RolesResult,
   type SlotUse,
 } from '../../logic/roles';
 import type { CanRetireRoleResult } from '../../logic/role-retire';
+import { formatRendererModelDisplayName } from '../../logic/dynamic-models';
 import { isHighCostSelection } from '../../logic/wizard';
 import { RoleFields } from './RoleFields';
 
 interface Props {
+  readonly dynamicModelsByCli?: RoleModelsByCli | undefined;
   readonly project: ProjectSummary;
   readonly plans: PersonalPlansConfig;
   /** 자리별 세션 사용 상태. 열려 있지 않은 프로젝트면 null. */
@@ -36,21 +38,27 @@ interface Props {
   readonly onUpdated: (p: ProjectSummary) => void;
   readonly retirementEligibility?: Readonly<Record<string, CanRetireRoleResult>>;
   readonly onRetireRole?: (key: string) => void;
+  /** 원격(태블릿) 브리지. 생략하면 PC preload 브리지를 쓴다. */
+  readonly ipc?: AiStroIpcBridge | null;
 }
 
-export function OrgTab({ project, plans, slotUse, saving, run, onUpdated, retirementEligibility = {}, onRetireRole }: Props) {
+export function OrgTab({ project, plans, dynamicModelsByCli, slotUse, saving, run, onUpdated, retirementEligibility = {}, onRetireRole, ipc }: Props) {
+  const contextIpc = useIpc();
   const [editing, setEditing] = useState<{ readonly index: number; readonly draft: RoleDraft } | null>(null);
-  const [adding, setAdding] = useState<RoleDraft>(() => defaultDraft(plans));
+  const [adding, setAdding] = useState<RoleDraft>(() => defaultDraft(plans, dynamicModelsByCli));
   // TASK-179(DEC-260): 다중 선택된 Body 부서 자리(순번)와 일괄 변경 대상 AI/모델/추론 수준.
   const [selected, setSelected] = useState<ReadonlySet<number>>(() => new Set<number>());
   const [batchCli, setBatchCli] = useState<CliId>(() => cliChoices(plans).find((c) => c.enabled)?.cli ?? 'claude');
-  const [batchModel, setBatchModel] = useState<string>(() => modelChoices(cliChoices(plans).find((c) => c.enabled)?.cli ?? 'claude', plans)[0] ?? '');
+  const [selectedBatchModel, setBatchModel] = useState<string | null>(null);
+  const batchModels = modelChoices(batchCli, plans, undefined, dynamicModelsByCli);
+  const batchModel = selectedBatchModel ?? batchModels[0] ?? '';
+  const batchModelAvailable = batchModels.includes(batchModel);
   const [batchEffort, setBatchEffort] = useState<string>(() => effortChoices(cliChoices(plans).find((c) => c.enabled)?.cli ?? 'claude')[0] ?? '');
 
   const apply = (result: RolesResult, okText: string, after: () => void) =>
     run(async () => {
       if (!result.ok) return result.error;
-      const r = await saveRoles(getIpc(), project, result.roles);
+      const r = await saveRoles(ipc === undefined ? contextIpc : ipc, project, result.roles);
       if (!r.ok || !r.project) return r.error ?? '저장 거부';
       onUpdated(r.project);
       after();
@@ -76,14 +84,13 @@ export function OrgTab({ project, plans, slotUse, saving, run, onUpdated, retire
 
   const changeBatchCli = (cli: CliId) => {
     setBatchCli(cli);
-    const models = modelChoices(cli, plans);
     const efforts = effortChoices(cli);
-    setBatchModel(models[0] ?? '');
+    setBatchModel(null);
     setBatchEffort(efforts.includes('medium') ? 'medium' : (efforts[0] ?? ''));
   };
 
   const runBatch = () => {
-    const result = batchUpdateRoles(project.roles, selectedBody, { cli: batchCli, model: batchModel, effort: batchEffort }, plans, slotUse);
+    const result = batchUpdateRoles(project.roles, selectedBody, { cli: batchCli, model: batchModel, effort: batchEffort }, plans, slotUse, dynamicModelsByCli);
     return apply(result, `${selectedBody.length}개 부서의 모델을 일괄 변경했습니다.`, () => setSelected(new Set<number>()));
   };
 
@@ -106,8 +113,9 @@ export function OrgTab({ project, plans, slotUse, saving, run, onUpdated, retire
             </select>
             <label className="label" htmlFor="org-batch-model">모델</label>
             <select id="org-batch-model" className="select" value={batchModel} disabled={saving} onChange={(e) => setBatchModel(e.target.value)}>
-              {modelChoices(batchCli, plans).map((m) => (
-                <option key={m} value={m}>{m}</option>
+              {!batchModelAvailable && <option value={batchModel} disabled>사용 가능한 모델을 선택해 주세요</option>}
+              {batchModels.map((m) => (
+                <option key={m} value={m}>{formatRendererModelDisplayName(m)}</option>
               ))}
             </select>
             <label className="label" htmlFor="org-batch-effort">추론 수준</label>
@@ -121,7 +129,7 @@ export function OrgTab({ project, plans, slotUse, saving, run, onUpdated, retire
             <p className="small muted">G-19 초고비용 조합입니다. 세션을 시작할 때 동의를 한 번 더 받습니다.</p>
           )}
           <div className="row">
-            <button type="button" className="btn btn-accent btn-sm" disabled={saving || selectedBody.length === 0} onClick={() => void runBatch()}>
+            <button type="button" className="btn btn-accent btn-sm" disabled={saving || !batchModelAvailable} onClick={() => void runBatch()}>
               선택 {selectedBody.length}개 부서 모델 일괄 변경
             </button>
             <button type="button" className="btn btn-sm" disabled={saving} onClick={() => setSelected(new Set<number>())}>
@@ -161,6 +169,7 @@ export function OrgTab({ project, plans, slotUse, saving, run, onUpdated, retire
             ) : editing?.index === index ? (
               <>
                 <RoleFields
+                  dynamicModelsByCli={dynamicModelsByCli}
                   draft={editing.draft}
                   plans={plans}
                   currentModel={editing.draft.cli === role.cli ? role.model : undefined}
@@ -182,7 +191,7 @@ export function OrgTab({ project, plans, slotUse, saving, run, onUpdated, retire
                     type="button"
                     className="btn btn-accent btn-sm"
                     disabled={saving}
-                    onClick={() => void apply(updateRole(project.roles, index, editing.draft, plans, slotUse), savedText(role, index), () => setEditing(null))}
+                    onClick={() => void apply(updateRole(project.roles, index, editing.draft, plans, slotUse, dynamicModelsByCli), savedText(role, index), () => setEditing(null))}
                   >
                     저장
                   </button>
@@ -218,12 +227,12 @@ export function OrgTab({ project, plans, slotUse, saving, run, onUpdated, retire
         <div className="ins-head">
           <span>부서 추가</span>
         </div>
-        <RoleFields draft={adding} plans={plans} disabled={saving} onChange={setAdding} />
+        <RoleFields dynamicModelsByCli={dynamicModelsByCli} draft={adding} plans={plans} disabled={saving} onChange={setAdding} />
         <button
           type="button"
           className="btn btn-accent btn-sm"
           disabled={saving || adding.dept.trim() === ''}
-          onClick={() => void apply(addRole(project.roles, adding, plans), '부서를 추가했습니다.', () => setAdding(defaultDraft(plans)))}
+          onClick={() => void apply(addRole(project.roles, adding, plans, dynamicModelsByCli), '부서를 추가했습니다.', () => setAdding(defaultDraft(plans, dynamicModelsByCli)))}
         >
           부서 추가
         </button>

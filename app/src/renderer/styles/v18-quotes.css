@@ -298,7 +298,7 @@
   width: 100%;
   min-width: 0;
   padding: 5px 8px;
-  border: 1px solid var(--line-hair);
+  border: 1px solid var(--line-control, var(--line-strong));
   border-radius: var(--radius-xs);
   background: var(--bg-stage);
   color: var(--text-primary);
@@ -312,8 +312,9 @@
 }
 
 .composer-quote-comment-input:focus {
-  outline: none;
   border-color: var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .composer-quote-comment-input:disabled {

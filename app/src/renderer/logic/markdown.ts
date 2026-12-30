@@ -17,7 +17,7 @@ export type MdBlock =
   | { readonly type: 'heading'; readonly level: 1 | 2 | 3 | 4 | 5 | 6; readonly children: readonly MdInline[] }
   | { readonly type: 'paragraph'; readonly children: readonly MdInline[] }
   | { readonly type: 'code'; readonly lang: string; readonly text: string }
-  | { readonly type: 'list'; readonly ordered: boolean; readonly items: readonly (readonly MdInline[])[] }
+  | { readonly type: 'list'; readonly ordered: boolean; readonly start?: number; readonly items: readonly (readonly MdInline[])[] }
   | { readonly type: 'blockquote'; readonly children: readonly MdBlock[] }
   | { readonly type: 'hr' }
   | { readonly type: 'table'; readonly header: readonly (readonly MdInline[])[]; readonly rows: readonly (readonly (readonly MdInline[])[])[] };
@@ -247,12 +247,14 @@ function parseLines(lines: readonly string[], depth: number): MdBlock[] {
     const ordered = OL_RE.test(line);
     if (ordered || UL_RE.test(line)) {
       const re = ordered ? OL_RE : UL_RE;
+      const startNum = ordered ? Number(/^\s*(\d+)\.\s+/.exec(line)?.[1] ?? '1') : undefined;
+      const start = startNum !== undefined && Number.isFinite(startNum) && startNum !== 1 ? startNum : undefined;
       const items: MdInline[][] = [];
       while (i < lines.length && re.test(lines[i] ?? '')) {
         items.push(parseInline(re.exec(lines[i] ?? '')?.[1] ?? ''));
         i += 1;
       }
-      blocks.push({ type: 'list', ordered, items });
+      blocks.push(start !== undefined ? { type: 'list', ordered, start, items } : { type: 'list', ordered, items });
       continue;
     }
 

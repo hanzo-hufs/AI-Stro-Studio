@@ -8,7 +8,7 @@ import type { AppUpdateStatePayload, AwayModeSettings, GlobalAppSettings, Shutdo
 import { toBgStatusMap, type BgStatusMap } from '../logic/bg-status';
 import { mergeSettings, DEFAULT_GLOBAL_SETTINGS } from '../logic/settings';
 import { mergeQuotaSnapshots, type QuotaSnapshots } from '../logic/quota';
-import { errorText, getIpc } from './bridge';
+import { errorText, useIpc, useIsRemoteIpc } from './bridge';
 import { DEMO_BG_STATUS, DEMO_QUOTA, DEMO_SETTINGS } from './demo';
 
 export interface GlobalData {
@@ -48,7 +48,9 @@ export interface GlobalData {
 }
 
 export function useGlobal(): GlobalData {
-  const ipc = getIpc();
+  const ipc = useIpc();
+  // 안전 종료·업데이트 설치는 그 PC 앞에서만 되는 동작이라 원격에서는 부르지 않는다.
+  const isRemote = useIsRemoteIpc();
   const [settings, setSettings] = useState<GlobalAppSettings>(ipc ? DEFAULT_GLOBAL_SETTINGS : DEMO_SETTINGS);
   const [quota, setQuota] = useState<QuotaSnapshots | null>(ipc ? null : DEMO_QUOTA);
   const [probedAt, setProbedAt] = useState<string | null>(null);
@@ -61,9 +63,9 @@ export function useGlobal(): GlobalData {
   const [shutdownProgress, setShutdownProgress] = useState<ShutdownProgressPayload | null>(null);
 
   useEffect(() => {
-    if (ipc === null) return;
+    if (ipc === null || isRemote) return;
     return ipc.on('app:shutdown-progress', (progress) => setShutdownProgress(progress));
-  }, [ipc]);
+  }, [ipc, isRemote]);
 
   // TASK-269(Q-284:1 · DEC-442): 앱 업데이터 상태 — 초기 조회 + 메인 푸시(app:update-changed) 실시간 반영.
   const [updateState, setUpdateState] = useState<AppUpdateStatePayload | null>(null);
@@ -98,17 +100,17 @@ export function useGlobal(): GlobalData {
   }, [ipc]);
 
   const downloadUpdate = useCallback(async (): Promise<void> => {
-    if (ipc === null) return;
+    if (ipc === null || isRemote) return;
     try {
       const r = await ipc.invoke('app:update-download', {});
       setUpdateState(r.state);
     } catch {
       /* 위와 동일 */
     }
-  }, [ipc]);
+  }, [ipc, isRemote]);
 
   const installUpdate = useCallback(async (): Promise<boolean> => {
-    if (ipc === null) return false;
+    if (ipc === null || isRemote) return false;
     setUpdateInstalling(true);
     try {
       const r = await ipc.invoke('app:update-install', {});
@@ -119,11 +121,11 @@ export function useGlobal(): GlobalData {
       setUpdateInstalling(false);
       return false;
     }
-  }, [ipc]);
+  }, [ipc, isRemote]);
 
   /** 사용자 클릭/창 닫기에서만 호출한다(C-02 보안 규칙 2). */
   const startShutdown = useCallback(async (force = false): Promise<boolean> => {
-    if (ipc === null) return false;
+    if (ipc === null || isRemote) return false;
     try {
       const r = await ipc.invoke('app:shutdown-start', force ? { force: true } : {});
       if (r.progress) setShutdownProgress(r.progress);
@@ -131,11 +133,11 @@ export function useGlobal(): GlobalData {
     } catch {
       return false;
     }
-  }, [ipc]);
+  }, [ipc, isRemote]);
 
   /** 사용자 클릭에서만 호출한다. S3(세션 종료) 시작 전까지만 취소할 수 있다. */
   const cancelShutdown = useCallback(async (): Promise<boolean> => {
-    if (ipc === null) return false;
+    if (ipc === null || isRemote) return false;
     try {
       const r = await ipc.invoke('app:shutdown-cancel', {});
       if (r.progress) setShutdownProgress(r.progress);
@@ -143,7 +145,7 @@ export function useGlobal(): GlobalData {
     } catch {
       return false;
     }
-  }, [ipc]);
+  }, [ipc, isRemote]);
 
   const refreshBgStatus = useCallback(() => {
     if (ipc === null) return;

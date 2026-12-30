@@ -1,0 +1,553 @@
+/* TASK-676 (DEC-653 · DEC-33): PC ↔ PC 원격 연결 독립 패널 · 좌측 레일 바로가기 · Windows 방화벽 안내 스타일.
+ * HEX 리터럴 0건 — tokens.css CSS 변수만 사용해 Nocturne(다크)·Paper(라이트) 양쪽 가독성을 유지한다. */
+
+.pc-connect-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+}
+
+.pc-connect-status-card,
+.pc-connect-quick-card,
+.pc-connect-host-cta {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pc-connect-status-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pc-connect-status-meta {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-md);
+}
+
+.pc-connect-meta-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.pc-connect-status-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.pc-connect-disconnect-btn {
+  border-color: var(--sem-danger);
+  color: var(--sem-danger);
+  background: var(--sem-danger-bg);
+}
+
+.pc-connect-disconnect-btn:hover:not(:disabled) {
+  background: var(--sem-danger);
+  color: var(--bg-stage);
+}
+
+.pc-connect-inline-error {
+  margin: 0;
+  color: var(--sem-danger);
+}
+
+.pc-connect-steps-guide {
+  margin: 0;
+  padding: 10px 12px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-md);
+  font-size: var(--fs-md);
+  line-height: var(--lh-body);
+  color: var(--text-primary);
+}
+
+.pc-connect-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pc-connect-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.pc-connect-label {
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+  color: var(--text-secondary);
+}
+
+.pc-connect-optional-tag {
+  font-weight: var(--fw-regular);
+  color: var(--text-muted);
+}
+
+.pc-connect-input,
+.pc-connect-textarea,
+.pc-connect-otp-input,
+.pc-connect-code-input {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.pc-connect-textarea {
+  padding: 10px 12px;
+  background: var(--bg-terminal);
+  color: var(--text-primary);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: var(--fs-md);
+  line-height: var(--lh-body);
+  resize: vertical;
+}
+
+.pc-connect-textarea:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.pc-connect-otp-input,
+.pc-connect-code-input {
+  max-width: 240px;
+  font-family: var(--font-mono);
+  letter-spacing: 0.12em;
+}
+
+.pc-connect-code-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-body);
+}
+
+.pc-connect-code-hint.is-valid {
+  background: var(--sem-success-bg);
+  color: var(--sem-success);
+  border: 1px solid var(--sem-success);
+}
+
+.pc-connect-code-hint.is-invalid {
+  background: var(--sem-caution-bg);
+  color: var(--sem-caution);
+  border: 1px solid var(--sem-caution);
+}
+
+.pc-connect-error {
+  padding: 10px 12px;
+  background: var(--sem-danger-bg);
+  color: var(--sem-danger);
+  border: 1px solid var(--sem-danger);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-md);
+  line-height: var(--lh-body);
+}
+
+.pc-connect-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.pc-connect-submit-btn {
+  min-width: 140px;
+}
+
+.pc-connect-advanced {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pc-connect-advanced-summary {
+  cursor: pointer;
+  user-select: none;
+  font-size: var(--fs-body);
+  font-weight: var(--fw-semibold);
+  color: var(--text-primary);
+}
+
+.pc-connect-advanced-desc {
+  margin: 8px 0 4px;
+}
+
+.pc-connect-host-cta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pc-connect-host-cta-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+/* 좌측 ProjectRail [다른 PC 연결] 바로가기 버튼 */
+.proj-remote-pc {
+  font-size: var(--fs-xs);
+  letter-spacing: -0.04em;
+}
+
+.proj-remote-pc.is-connected {
+  border-color: var(--st-done);
+  color: var(--text-primary);
+}
+
+.proj-remote-pc-dot {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 9px;
+  height: 9px;
+  border-radius: var(--radius-pill);
+  background: var(--st-done);
+  border: 2px solid var(--bg-shell);
+}
+
+/* RemoteHostPanel Windows 방화벽 TCP 48712 안내 카드 */
+.remote-firewall-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.remote-firewall-summary {
+  cursor: pointer;
+  user-select: none;
+  font-size: var(--fs-body);
+  font-weight: var(--fw-semibold);
+  color: var(--text-primary);
+}
+
+.remote-firewall-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.remote-firewall-cmd {
+  display: block;
+  padding: 8px 10px;
+  background: var(--bg-terminal);
+  color: var(--text-primary);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-body);
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  user-select: all;
+}
+
+/* TASK-690: PC ↔ PC 버전 일치 게이트 · 피어 허용 단계 · 원격 기기 제어 · R2/R3 확인 모달 */
+.pc-version-gate-shell {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--bg-shell);
+}
+
+.pc-version-gate-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  max-width: 560px;
+}
+
+.pc-version-gate-title {
+  margin: 0;
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-semibold);
+  color: var(--text-primary);
+}
+
+.pc-version-gate-desc {
+  margin: 0;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  color: var(--text-secondary);
+}
+
+.pc-version-gate-meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-md);
+}
+
+.pc-version-gate-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.pc-version-gate-inline {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--sem-caution-bg);
+  border: 1px solid var(--sem-caution);
+  border-radius: var(--radius-md);
+  color: var(--text-primary);
+}
+
+.pc-version-gate-inline p {
+  margin: 0;
+}
+
+.pc-connect-peer-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.peer-allow-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.peer-allow-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 11px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+}
+
+.peer-allow-option.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.peer-allow-option-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.peer-device-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line-hair);
+}
+
+.peer-device-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.peer-device-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-sm);
+}
+
+.peer-device-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.peer-device-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.remote-peer-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.remote-peer-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.remote-peer-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  background: var(--bg-card);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+}
+
+.remote-peer-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.remote-peer-notice {
+  margin: 0;
+  padding: 8px 10px;
+  background: var(--sem-caution-bg);
+  color: var(--sem-caution);
+  border: 1px solid var(--sem-caution);
+  border-radius: var(--radius-sm);
+}
+
+.remote-peer-feedback {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-hair);
+  background: var(--bg-elevated);
+}
+
+.remote-peer-feedback.is-ok {
+  border-color: var(--sem-success);
+  background: var(--sem-success-bg);
+  color: var(--sem-success);
+}
+
+.remote-peer-feedback.is-warn {
+  border-color: var(--sem-caution);
+  background: var(--sem-caution-bg);
+  color: var(--sem-caution);
+}
+
+.remote-peer-feedback.is-err {
+  border-color: var(--sem-danger);
+  background: var(--sem-danger-bg);
+  color: var(--sem-danger);
+}
+
+.peer-confirm-modal {
+  max-width: 520px;
+}
+
+.peer-confirm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.peer-confirm-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 10px 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-md);
+}
+
+.peer-confirm-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.peer-confirm-meta-row dt,
+.peer-confirm-meta-row dd {
+  margin: 0;
+}
+
+.peer-confirm-mono {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  word-break: break-all;
+}
+
+.peer-confirm-command-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.peer-confirm-code {
+  margin: 0;
+  padding: 10px 12px;
+  background: var(--bg-terminal);
+  color: var(--text-primary);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-body);
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.peer-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}

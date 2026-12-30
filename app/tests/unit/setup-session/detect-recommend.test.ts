@@ -64,9 +64,9 @@ describe('REQ-1 needsSetupSession', () => {
 });
 
 describe('REQ-1 recommendSetupModel', () => {
-  it('Claude Max는 Opus 5.5를 1순위로 추천하고 다른 후보는 비활성', () => {
+  it('Claude Max는 Opus 5.6를 1순위로 추천하고 다른 후보는 비활성', () => {
     const result = recommendSetupModel(plans({ claude: 'max' }));
-    expect(result.primary).toMatchObject({ aiKey: 'claude', model: 'Opus 5.5', recommended: true, plan: 'max' });
+    expect(result.primary).toMatchObject({ aiKey: 'claude', model: 'Opus 5.6', recommended: true, plan: 'max' });
     expect(result.candidates).toHaveLength(1);
     expect(result.candidates[0]?.recommended).toBe(true);
   });
@@ -105,7 +105,7 @@ describe('REQ-1 recommendSetupModel', () => {
   it('Claude Max + Gemini Pro면 성능 상위 Claude Opus가 1순위, Gemini는 후보', () => {
     const result = recommendSetupModel(plans({ claude: 'max', gemini: 'pro' }));
     expect(result.primary?.aiKey).toBe('claude');
-    expect(result.primary?.model).toBe('Opus 5.5');
+    expect(result.primary?.model).toBe('Opus 5.6');
     expect(result.candidates.map((item) => item.aiKey)).toEqual(['claude', 'gemini']);
     expect(result.candidates.filter((item) => item.recommended)).toHaveLength(1);
   });
@@ -116,7 +116,7 @@ describe('REQ-1 recommendSetupModel', () => {
     });
     expect(result.candidates).toHaveLength(6);
     expect(result.primary?.aiKey).toBe('claude');
-    expect(result.primary?.model).toBe('Opus 5.5');
+    expect(result.primary?.model).toBe('Opus 5.6');
     expect(result.candidates[0]?.recommended).toBe(true);
     expect(result.candidates.slice(1).every((item) => item.recommended === false)).toBe(true);
   });

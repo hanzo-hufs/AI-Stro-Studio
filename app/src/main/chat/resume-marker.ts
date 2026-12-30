@@ -14,11 +14,28 @@ export interface ResumeMarkerDecision {
   readonly reason: string;
 }
 
+/** SEC-CL14: 코드펜스(``` / ~~~) 안에 예시로 적힌 마커는 무시한다(unified-confirm.ts `visibleMarkerBodies`와 같은 방식). */
+function stripFenced(text: string): string {
+  const lines = text.split('\n');
+  const kept: string[] = [];
+  let fence: string | undefined;
+  for (const line of lines) {
+    const token = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+    if (token) {
+      if (fence === undefined) fence = token[1];
+      else if (fence[0] === token[1]![0] && token[1]!.length >= fence.length && !token[2]?.trim()) fence = undefined;
+      continue;
+    }
+    kept.push(fence === undefined ? line : '');
+  }
+  return kept.join('\n');
+}
+
 export function parseResumeTasksMarker(text: string): { readonly ids: readonly string[]; readonly malformed: readonly string[] } {
   const ids: string[] = [];
   const malformed: string[] = [];
   const seen = new Set<string>();
-  for (const match of text.matchAll(RESUME_TASKS_MARKER)) {
+  for (const match of stripFenced(text).matchAll(RESUME_TASKS_MARKER)) {
     const body = match[1] ?? '';
     for (const part of body.split(/[,，]/)) {
       const token = part.trim();

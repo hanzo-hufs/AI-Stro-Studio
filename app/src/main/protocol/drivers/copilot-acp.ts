@@ -11,6 +11,7 @@
  *   새 값이 기준보다 작으면(세션 리셋·턴 델타) 음수 없이 현재 스냅샷을 그대로 쓴다.
  */
 
+import { publishAvailableModels, type ProviderModelListener } from '../../models/provider-probes';
 import { randomUUID } from 'node:crypto';
 import { readFile as readFileFromDisk } from 'node:fs/promises';
 import path from 'node:path';
@@ -46,12 +47,14 @@ import { attachmentReferenceText, isPathInputPart, pathAttachmentMeta } from '..
 import { ProtocolDriverError, classifyTurnError, type DriverLogger } from '../core/errors';
 import { ChatEventBus } from '../core/event-bus';
 import { approvalGateRules } from '../core/gate-patterns';
+import { headDelegationDenial } from './head-delegation-guard';
 import { LEASE_ENV, LEASE_SESSION_ENV } from '../../computer-use/types';
-import { JsonRpcClient, type JsonRpcId, type JsonRpcInboundRequest, type JsonRpcNotification } from '../core/jsonrpc-client';
+import { JsonRpcClient, JsonRpcError, type JsonRpcId, type JsonRpcInboundRequest, type JsonRpcNotification } from '../core/jsonrpc-client';
 import { createNdjsonJsonReader } from '../core/ndjson-framer';
 import { ProcessRunner, createLaunchEnv, resolveSpawnTarget, type ProcessExit, type ProcessTreeKiller, type SpawnLike } from '../core/process-runner';
 import { limitApprovalDetail, limitDiff, limitToolInput, limitToolOutput, redactEmails, stringifyForDisplay, truncateChars } from '../core/truncate';
 import { checkCliVersion, versionGateEvent, versionGateMessage } from '../core/version-guard';
+import { redactSecrets } from '../../shutdown/mask';
 
 const ENGINE = 'copilot-acp' as const;
 const CLI_NAME = 'copilot' as const;
@@ -61,6 +64,7 @@ const PROMPT_IDLE_MS = 10 * 60_000;
 const PROMPT_MAX_MS = 90 * 60_000;
 const CANCEL_GRACE_MS = 5_000;
 const CANCEL_EXPIRED = Symbol('copilot-cancel-expired');
+const STDERR_TAIL_CHARS = 2_000;
 
 const MODE_AGENT = 'https://agentclientprotocol.com/protocol/session-modes#agent';
 const MODE_PLAN = 'https://agentclientprotocol.com/protocol/session-modes#plan';
@@ -68,12 +72,16 @@ const MODE_PLAN = 'https://agentclientprotocol.com/protocol/session-modes#plan';
 function approvalOriginAllowed(origin: ApprovalOrigin, mode: ChatPermissionMode, decision: ApprovalDecision): boolean {
   if (origin === 'user-click') return true;
   if (origin === 'full-access' && mode === 'full-access' && decision === 'allow-once') return true;
+  if (origin === 'custom-permission' && mode === 'custom' && decision === 'allow-once') return true;
   if (origin === 'proactive-policy' && (mode === 'proactive' || mode === 'full-access') && decision === 'allow-once') return true;
   if (origin === 'head-delegate' && (mode === 'proactive' || mode === 'full-access') && (decision === 'allow-once' || decision === 'deny')) return true;
   return false;
 }
 
 export interface CopilotAcpDriverDeps {
+  readonly onAvailableModels?: ProviderModelListener;
+  readonly sessionRole?: 'Head' | 'Body';
+  readonly hasBodyRoles?: boolean;
   readonly command: string;
   readonly probeVersion: () => Promise<string | null>;
   readonly baseEnv?: Readonly<Record<string, string | undefined>>;
@@ -124,6 +132,11 @@ function normalizeSlashCommands(raw: unknown): ProtocolSlashCommand[] {
 
 function str(value: unknown): string | null {
   return typeof value === 'string' && value.trim() !== '' ? value : null;
+}
+
+/** 스트리밍 조각 전용: 공백·줄바꿈만 있는 조각도 본문이므로 버리지 않는다(`str`은 식별자용). */
+function chunkText(value: unknown): string | null {
+  return typeof value === 'string' && value !== '' ? value : null;
 }
 
 function num(value: unknown): number | null {
@@ -222,6 +235,8 @@ interface ActivePrompt {
   readonly turnId: string;
   readonly expireCancel: () => void;
   readonly turnStartUsage: TurnUsage | null;
+  /** 문맥 압축(`/compact`) 프롬프트: 턴 이벤트(`turn.completed`·`turn.error`)를 내지 않는다. */
+  readonly compact?: true;
   idleTimer?: ReturnType<typeof setTimeout>;
   maxTimer?: ReturnType<typeof setTimeout>;
   cancelTimer?: ReturnType<typeof setTimeout>;
@@ -267,6 +282,7 @@ export class CopilotAcpDriver implements ProtocolSessionDriver {
   private readonly replayEvents: NormalizedChatEvent[] = [];
   private replaying = false;
   private lastRawUsage: TurnUsage | null = null;
+  private stderrTail = '';
   private advertisedCommands: ProtocolSlashCommand[] = [];
   private compacting: {
     resolve: (result: { readonly ok: boolean; readonly error?: string }) => void;
@@ -294,7 +310,8 @@ export class CopilotAcpDriver implements ProtocolSessionDriver {
   launchSpec(request: DriverStartRequest): ProtocolLaunchSpec {
     const env = createLaunchEnv(this.deps.baseEnv ?? process.env, this.deps.registryPathDirs ?? [], this.platform);
     const comSpec = this.deps.comSpec ?? env['ComSpec'] ?? env['COMSPEC'] ?? 'cmd.exe';
-    const target = resolveSpawnTarget(this.deps.command, PROTOCOL_BASE_ARGS[ENGINE], this.platform, comSpec);
+    const args = [...PROTOCOL_BASE_ARGS[ENGINE], '--disable-builtin-mcps'];
+    const target = resolveSpawnTarget(this.deps.command, args, this.platform, comSpec);
     return {
       engine: ENGINE,
       command: target.command,
@@ -311,14 +328,15 @@ export class CopilotAcpDriver implements ProtocolSessionDriver {
     return () => { this.earlyListeners.delete(listener); };
   }
 
-  private mcpServersForSession(): readonly { readonly name: string; readonly command: string; readonly args: readonly string[]; readonly env?: Readonly<Record<string, string>> }[] {
+  private mcpServersForSession(): readonly { readonly name: string; readonly command: string; readonly args: readonly string[]; readonly env: readonly { readonly name: string; readonly value: string }[] }[] {
     const sessionId = this.appSessionId;
     return (this.deps.mcpServers ?? []).map((server) => {
       const env = { ...(server.env ?? {}) };
       if (typeof env[LEASE_ENV] === 'string' && env[LEASE_ENV] !== '' && sessionId !== '') {
         env[LEASE_SESSION_ENV] = sessionId;
       }
-      return { ...server, env };
+      // ACP McpServerStdio 규격: `env`는 `EnvVariable[]` (`[{ name, value }]`)다.
+      return { ...server, env: Object.entries(env).map(([name, value]) => ({ name, value })) };
     });
   }
 
@@ -364,7 +382,9 @@ export class CopilotAcpDriver implements ProtocolSessionDriver {
       killWaitMs: this.timeouts.killWaitMs,
       onStdout: (chunk) => framer.push(chunk),
       onStderr: (chunk) => {
-        const text = truncateChars(redactEmails(Buffer.from(chunk).toString('utf8').trim()), 300);
+        const raw = Buffer.from(chunk).toString('utf8');
+        this.stderrTail = (this.stderrTail + raw).slice(-STDERR_TAIL_CHARS);
+        const text = truncateChars(redactSecrets(redactEmails(raw.trim())), 300);
         if (text !== '') this.deps.log?.({ level: 'warn', message: 'copilot.stderr', detail: { text } });
       },
       onExit: (exit) => this.handleProcessExit(exit),
@@ -378,8 +398,21 @@ export class CopilotAcpDriver implements ProtocolSessionDriver {
       onRequest: (req) => this.handleInboundRequest(req),
     });
 
-    this.runner.start();
-    await this.rpc.request('initialize', { protocolVersion: ACP_PROTOCOL_VERSION, clientCapabilities: {} }, this.timeouts.handshakeMs);
+    try {
+      this.runner.start();
+      await this.rpc.request('initialize', { protocolVersion: ACP_PROTOCOL_VERSION, clientCapabilities: {} }, this.timeouts.handshakeMs);
+    } catch (error) {
+      // 핸드셰이크 실패 시 프로세스를 남기지 않는다(고아 프로세스 0).
+      this.closed = true;
+      this.rpc?.close('시작 실패');
+      const runner = this.runner;
+      this.rpc = null;
+      this.runner = null;
+      await runner?.close().catch(() => undefined);
+      const reason = truncateChars(redactSecrets(redactEmails(error instanceof Error ? error.message : String(error))), 200);
+      const detail = this.stderrSummary();
+      throw new ProtocolDriverError('HANDSHAKE_FAILED', `Copilot 세션을 시작하지 못했습니다: ${reason}${detail === '' ? '' : ` (${detail})`}`, 'G-17');
+    }
 
     let resumed = false;
     if (request.resume !== null && isProviderSessionId(request.resume)) {
@@ -460,12 +493,14 @@ export class CopilotAcpDriver implements ProtocolSessionDriver {
     const turnId = this.newId();
     this.activeTurnId = turnId;
     this.cancelledBeforePrompt = false;
+    this.stderrTail = '';
     this.activeMsgId = this.newId();
     this.activeThinkId = this.newId();
 
     try {
       if (this.providerSessionId === null) {
         const created = rec(await rpc.request('session/new', { cwd: this.cwd, mcpServers: this.mcpServersForSession() }, this.timeouts.requestMs));
+        publishAvailableModels(this.deps.onAvailableModels, rec(created?.['models']));
         const sid = str(created?.['sessionId']) ?? str(created?.['id']);
         if (!sid) throw new ProtocolDriverError('HANDSHAKE_FAILED', 'Copilot session/new 응답에 sessionId가 없습니다.', 'G-17');
         this.providerSessionId = sid;
@@ -547,12 +582,20 @@ export class CopilotAcpDriver implements ProtocolSessionDriver {
       this.settleCompact(prompt.turnId, false, null, 'exited');
       return;
     }
+    if (prompt.compact) {
+      const failed = result.value === CANCEL_EXPIRED || result.error !== null || prompt.stop !== undefined;
+      const raw = parseUsage(rec(result.value)?.['usage']);
+      if (raw !== null) this.lastRawUsage = raw;
+      this.settleCompact(prompt.turnId, !failed, raw?.contextUsed ?? this.lastRawUsage?.contextUsed ?? null, result.error instanceof Error ? result.error.message : 'compact-failed');
+      // 종료 확인이 없는 연결은 재사용하지 않는다(시간 초과로 이미 결과를 돌려준 압축도 같다).
+      if (result.value === CANCEL_EXPIRED) void this.close('crash').catch(() => undefined);
+      return;
+    }
     // ACP 취소 알림의 확인 신호는 원래 prompt의 최종 응답이다.
     if (result.value === CANCEL_EXPIRED || prompt.stop === 'idle' || prompt.stop === 'limit' || (result.error !== null && prompt.stop !== 'interrupt')) {
       const error = prompt.stop === 'idle' ? new Error('Copilot이 10분 동안 활동하지 않아 턴을 취소했습니다.')
         : prompt.stop === 'limit' ? new Error('Copilot의 90분 턴 제한에 도달해 취소했습니다.')
         : result.error ?? new Error('Copilot이 취소 후 종료 응답을 보내지 않았습니다.');
-      if (this.settleCompact(prompt.turnId, false, null, error instanceof Error ? error.message : 'compact-failed')) return;
       // 종료 확인이 없는 연결을 재사용하면 뒤늦은 승인 요청을 다음 턴에 잘못 연결할 수 있다.
       if (result.value === CANCEL_EXPIRED) {
         this.shutdownError = { turnId: prompt.turnId, error };
@@ -563,7 +606,6 @@ export class CopilotAcpDriver implements ProtocolSessionDriver {
       const stopReason = prompt.stop === 'interrupt' ? 'interrupted' : mapStopReason(str(response?.['stopReason']));
       const raw = parseUsage(response?.['usage']);
       if (raw !== null) this.lastRawUsage = raw;
-      if (this.settleCompact(prompt.turnId, true, raw?.contextUsed ?? this.lastRawUsage?.contextUsed ?? null)) return;
       this.bus?.emit({
         type: 'turn.completed',
         turnId: prompt.turnId,
@@ -575,7 +617,26 @@ export class CopilotAcpDriver implements ProtocolSessionDriver {
 
   private emitTurnError(turnId: string, error: unknown): void {
     const message = truncateChars(redactEmails(error instanceof Error ? error.message : String(error)), 400);
-    const classified = classifyTurnError(message);
+    let classified = classifyTurnError(message);
+    // ACP `AUTH_REQUIRED`(-32000)는 문구와 무관하게 로그인 문제다(한도 문구는 quota 유지 — agy-acp와 같은 규칙).
+    if (error instanceof JsonRpcError && error.code === -32000 && classified.code !== 'quota') {
+      classified = { code: 'auth', retryable: false, gateRule: 'G-16' };
+    }
+    this.bus?.emit({ type: 'turn.error', turnId, code: classified.code, message, retryable: classified.retryable, gateRule: classified.gateRule });
+  }
+
+  private stderrSummary(): string {
+    const lastLine = this.stderrTail.trim().split(/\r?\n/).pop() ?? '';
+    return truncateChars(redactSecrets(redactEmails(lastLine.trim())), 300);
+  }
+
+  /** 프롬프트 도중 프로세스가 끝났다: stderr 꼬리로 원인을 분류해 `turn.error`를 낸다. */
+  private emitCrashError(turnId: string, exit: ProcessExit): void {
+    const detail = this.stderrSummary();
+    const found = classifyTurnError(this.stderrTail);
+    const classified = found.code === 'unknown' ? { code: 'provider' as const, retryable: true, gateRule: null } : found;
+    const cause = exit.spawnError ?? `종료 코드 ${exit.code ?? exit.signal ?? '알 수 없음'}`;
+    const message = truncateChars(`Copilot이 응답 도중 끝났습니다(${cause}).${detail === '' ? '' : ` ${detail}`}`, 400);
     this.bus?.emit({ type: 'turn.error', turnId, code: classified.code, message, retryable: classified.retryable, gateRule: classified.gateRule });
   }
 
@@ -721,16 +782,13 @@ export class CopilotAcpDriver implements ProtocolSessionDriver {
     this.activeThinkId = this.newId();
     let expireCancel!: () => void;
     const cancelDeadline = new Promise<typeof CANCEL_EXPIRED>(resolve => { expireCancel = () => resolve(CANCEL_EXPIRED); });
-    const prompt: ActivePrompt = { turnId, expireCancel, turnStartUsage: this.lastRawUsage };
+    const prompt: ActivePrompt = { turnId, expireCancel, turnStartUsage: this.lastRawUsage, compact: true };
     this.prompt = prompt;
     const waiter = new Promise<{ readonly ok: boolean; readonly error?: string }>((resolve) => {
       const timer = setTimeout(() => {
-        if (this.compacting?.turnId === turnId) {
-          this.compacting = null;
-          if (this.prompt === prompt) this.prompt = null;
-          if (this.activeTurnId === turnId) this.activeTurnId = null;
-          resolve({ ok: false, error: 'timeout' });
-        }
+        // 먼저 취소를 보낸다. `prompt`는 `finishPrompt`가 비운다 — 그 전의 새 입력은 busy가 되어 뒤늦은 정리가 새 턴을 덮지 않는다.
+        this.cancelPrompt(prompt, 'limit');
+        this.settleCompact(turnId, false, null, 'timeout');
       }, this.timeouts.compactMs);
       this.compacting = { resolve, emitted: false, preTokens: this.lastRawUsage?.contextUsed ?? null, timer, turnId };
     });
@@ -791,7 +849,10 @@ export class CopilotAcpDriver implements ProtocolSessionDriver {
   private async applyPermissionMode(mode: ChatPermissionMode): Promise<void> {
     if (!this.rpc || !this.providerSessionId) return;
     const modeUri = mode === 'plan' ? MODE_PLAN : MODE_AGENT;
-    const allowAll = mode === 'accept-edits' || mode === 'full-access' ? 'on' : 'off';
+    // DEC-604: 공급자가 위임 도구를 실행하기 전에 앱의 권한 요청 가드를 통과해야 한다.
+    const guardDelegation = this.deps.sessionRole === 'Head' && this.deps.hasBodyRoles === true;
+    // SEC-CL06: allow_all은 full-access 전용으로 좁힌다. accept-edits에서는 셸 명령이 무승인 자동 실행되지 않게 'off'를 유지한다.
+    const allowAll = !guardDelegation && mode === 'full-access' ? 'on' : 'off';
     await this.rpc.request('session/set_config_option', {
       sessionId: this.providerSessionId,
       configId: 'mode',
@@ -824,7 +885,7 @@ export class CopilotAcpDriver implements ProtocolSessionDriver {
 
     if (kind === 'user_message_chunk') {
       const content = rec(update['content']);
-      const text = str(content?.['text']);
+      const text = chunkText(content?.['text']);
       if (text !== null && this.replaying) {
         this.replayEvents.push({
           type: 'user.message',
@@ -842,7 +903,7 @@ export class CopilotAcpDriver implements ProtocolSessionDriver {
 
     if (kind === 'agent_message_chunk') {
       const content = rec(update['content']);
-      const text = str(content?.['text']);
+      const text = chunkText(content?.['text']);
       if (text !== null) {
         const messageId = this.activeMsgId || 'replay-msg';
         if (this.replaying) {
@@ -864,7 +925,7 @@ export class CopilotAcpDriver implements ProtocolSessionDriver {
 
     if (kind === 'agent_thought_chunk') {
       const content = rec(update['content']);
-      const text = str(content?.['text']);
+      const text = chunkText(content?.['text']);
       if (text !== null && !this.replaying) {
         this.bus.emit({
           type: 'thinking.delta',
@@ -975,6 +1036,16 @@ export class CopilotAcpDriver implements ProtocolSessionDriver {
       })
       .filter((o): o is { optionId: string; kind: string } => o !== null);
 
+    const toolName = str(toolCall?.['name']) ?? title;
+    const input = rec(toolCall?.['rawInput']) ?? rec(toolCall?.['args']) ?? {};
+    const command = str(toolCall?.['rawInput']) ?? str(toolCall?.['command']);
+    if (headDelegationDenial(this.deps, toolName, input, toolKind, command) !== null) {
+      const reject = options.find(option => option.kind === 'reject_once');
+      this.rpc.respond(req.id, { outcome: reject === undefined
+        ? { outcome: 'cancelled' }
+        : { outcome: 'selected', optionId: reject.optionId } });
+      return;
+    }
     const approvalId = this.newId();
     const turnId = prompt.turnId;
     const allowed: ApprovalDecision[] = ['allow-once', 'deny'];
@@ -999,6 +1070,8 @@ export class CopilotAcpDriver implements ProtocolSessionDriver {
   private handleProcessExit(exit: ProcessExit): void {
     if (this.closed) return;
     this.closed = true;
+    // 의도한 종료가 아닌데 프롬프트가 진행 중이면 조용히 끝내지 않는다. 압축 대기는 `finishPrompt`가 'exited'로 정리한다.
+    const crashed = !this.closing && this.shutdownError === null && this.prompt?.compact !== true ? this.prompt : null;
     this.expireApprovals();
     this.rpc?.close('Copilot 세션이 종료되었습니다.');
     const reason: SessionExitReason = this.closing ? this.closeReason : 'crash';
@@ -1006,6 +1079,7 @@ export class CopilotAcpDriver implements ProtocolSessionDriver {
       this.emitTurnError(this.shutdownError.turnId, this.shutdownError.error);
       this.shutdownError = null;
     }
+    if (crashed !== null) this.emitCrashError(crashed.turnId, exit);
     this.bus?.emit({ type: 'session.exited', exitCode: exit.code, signal: exit.signal, reason });
   }
 }

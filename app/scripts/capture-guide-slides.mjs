@@ -3,6 +3,7 @@
  * 기존 설치본·사용자 데이터와 격리된 임시 폴더에서 이미 빌드된 app/dist 를 띄워
  * WebP 슬라이드를 app/src/renderer/assets/guide-slides/ 에 저장한다.
  * `--only=v18` 이면 기존 01~10 은 덮어쓰지 않고 v1.8.0 신기능 11~14 만 생성한다.
+ * `--only=v242` 이면 기존 01~14 를 보존하고 15~18 만 생성한다.
  */
 import { execFile, execFileSync } from 'node:child_process';
 import {
@@ -38,6 +39,7 @@ const WINDOW_SIZE = { width: 1280, height: 800 };
 const WEBP_QUALITY = 0.86;
 const MAX_SLIDE_BYTES = 400 * 1024;
 const ONLY_V18 = process.argv.includes('--only=v18');
+const ONLY_V242 = process.argv.includes('--only=v242');
 const CLOSE_TIMEOUT_MS = 25_000;
 const ORPHAN_WAIT_MS = 15_000;
 const SYSTEM_ROOT = process.env.SystemRoot ?? 'C:\\Windows';
@@ -67,6 +69,12 @@ const V18_SLIDE_IDS = [
   '12-mcp-toolbox',
   '13-body-progress-model',
   '14-org-proposal-mcp',
+];
+const V242_SLIDE_IDS = [
+  '15-remote-mobile-pair',
+  '16-project-import-export',
+  '17-tablet-portrait-office',
+  '18-settings-labs',
 ];
 const pinLog = [];
 
@@ -318,23 +326,25 @@ async function redactPii(page) {
   }, PII_RE.source);
 }
 
-async function pngToWebp(page, png) {
+async function pngToWebp(page, png, quality, frameWidth) {
   const b64 = png.toString('base64');
-  const dataUrl = await page.evaluate(async ({ payload, quality }) => {
+  const dataUrl = await page.evaluate(async ({ payload, quality, frameWidth }) => {
     const binary = atob(payload);
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
     const blob = new Blob([bytes], { type: 'image/png' });
     const bitmap = await createImageBitmap(blob);
     const canvas = document.createElement('canvas');
-    canvas.width = bitmap.width;
+    canvas.width = frameWidth ?? bitmap.width;
     canvas.height = bitmap.height;
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('canvas 2d 없음');
-    ctx.drawImage(bitmap, 0, 0);
+    ctx.fillStyle = '#101114';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(bitmap, Math.floor((canvas.width - bitmap.width) / 2), 0);
     bitmap.close();
     return canvas.toDataURL('image/webp', quality);
-  }, { payload: b64, quality: WEBP_QUALITY });
+  }, { payload: b64, quality, frameWidth });
   if (!dataUrl.startsWith('data:image/webp;base64,')) {
     throw new Error(`WebP data URL이 아닙니다: ${dataUrl.slice(0, 40)}`);
   }
@@ -365,7 +375,7 @@ async function capturePng(page, app) {
   }
 }
 
-async function captureSlide(page, app, id, { overwrite = true } = {}) {
+async function captureSlide(page, app, id, { overwrite = true, fitGuideFrame = false } = {}) {
   const dest = path.join(OUT_DIR, `${id}.webp`);
   if (!overwrite && existsSync(dest)) {
     log(`skip existing ${id}.webp`);
@@ -376,41 +386,30 @@ async function captureSlide(page, app, id, { overwrite = true } = {}) {
   await redactPii(page);
   const png = await capturePng(page, app);
   const dim = pngSize(png);
-  log(`png ${id} ${dim.w}x${dim.h}`);
-  let webp = await pngToWebp(page, png);
+  const frameWidth = fitGuideFrame ? Math.max(dim.w, Math.round(dim.h * 1.6)) : dim.w;
+  log(`png ${id} ${dim.w}x${dim.h}, frame ${frameWidth}x${dim.h}`);
   let quality = WEBP_QUALITY;
+  let webp = await pngToWebp(page, png, quality, frameWidth);
   while (webp.length > MAX_SLIDE_BYTES && quality > 0.55) {
     quality -= 0.08;
-    const dataUrl = await page.evaluate(async ({ payload, q }) => {
-      const binary = atob(payload);
-      const bytes = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-      const blob = new Blob([bytes], { type: 'image/png' });
-      const bitmap = await createImageBitmap(blob);
-      const canvas = document.createElement('canvas');
-      canvas.width = bitmap.width;
-      canvas.height = bitmap.height;
-      canvas.getContext('2d').drawImage(bitmap, 0, 0);
-      bitmap.close();
-      return canvas.toDataURL('image/webp', q);
-    }, { payload: png.toString('base64'), q: quality });
-    webp = Buffer.from(dataUrl.slice('data:image/webp;base64,'.length), 'base64');
+    webp = await pngToWebp(page, png, quality, frameWidth);
   }
   assertWebp(webp, id);
+  if (webp.length >= MAX_SLIDE_BYTES) throw new Error(`${id}: WebP 용량 제한 초과`);
   writeFileSync(dest, webp);
   log(`saved ${id}.webp ${webp.length} bytes q=${quality.toFixed(2)} png=${dim.w}x${dim.h}`);
   return dest;
 }
 
-async function setWindowSize(app) {
+async function setWindowSize(app, size = WINDOW_SIZE) {
   await app.evaluate(({ BrowserWindow }, size) => {
     const win = BrowserWindow.getAllWindows()[0];
     if (!win) return;
-    win.setMinimumSize(1024, 640);
+    win.setMinimumSize(Math.min(1024, size.width), 640);
     if (typeof win.setContentSize === 'function') win.setContentSize(size.width, size.height);
     else win.setSize(size.width, size.height, false);
     win.center();
-  }, WINDOW_SIZE);
+  }, size);
 }
 
 async function dismissFirstRun(page) {
@@ -895,6 +894,147 @@ async function openSettingsTab(page, name) {
   await sleep(250);
 }
 
+async function captureV242Slide(page, app, id, targets) {
+  await dismissBanners(page);
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  const { width, height } = await page.evaluate(() => ({
+    width: window.innerWidth,
+    height: window.innerHeight,
+  }));
+  // 가이드 뷰어가 16:10으로 표시하므로 세로 화면은 좌우 여백을 넣어 창 전체를 보존한다.
+  const frameWidth = Math.max(width, Math.round(height * 1.6));
+  const left = Math.floor((frameWidth - width) / 2);
+  const pins = [];
+  for (const [label, target, placement = 'center'] of targets) {
+    await waitVisible(target, 8_000);
+    const box = await target.first().boundingBox();
+    if (!box) throw new Error(`${id}: ${label} 위치 없음`);
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    const unobscured = await target.first().evaluate((el, point) => {
+      const hit = document.elementFromPoint(point.x, point.y);
+      // 오피스 SVG 표지는 클릭 대상이 아니므로 아래쪽 캔버스가 hit test에 잡힌다.
+      return el.contains(hit) || (el.closest('.office-svg-overlay') !== null &&
+        el.closest('.office-floor')?.contains(hit));
+    }, { x, y });
+    if (x < 0 || x > width || y < 0 || y > height || !unobscured) {
+      throw new Error(`${id}: ${label}이 촬영 영역에서 가려져 있습니다 (${x},${y})`);
+    }
+    // 가이드 뷰어의 핀 외곽 반경은 3.6%다. QR과 버튼 글자는 핀 밖에 둔다.
+    const horizontalGap = frameWidth * 0.039;
+    const pinX = placement === 'left' ? box.x - horizontalGap
+      : placement === 'right' ? box.x + box.width + horizontalGap : x;
+    const pinY = placement === 'above' ? box.y - height * 0.039 : y;
+    pins.push({ label, xPct: clampPct((pinX + left) / frameWidth * 100), yPct: clampPct(pinY / height * 100) });
+  }
+  await captureSlide(page, app, id, { fitGuideFrame: true });
+  log(`PINSET ${id} ${JSON.stringify(pins)}`);
+}
+
+async function installDemoRemoteHost(app, userDataDir) {
+  await app.evaluate(({ app, ipcMain }, profile) => {
+    if (app.getPath('userData').toLowerCase() !== profile.toLowerCase()) {
+      throw new Error('캡처 프로필 격리를 확인하지 못했습니다.');
+    }
+    const status = {
+      enabled: false, running: false, tunnelMode: 'lan',
+      lanUrl: null, tailscaleUrl: null, namedTunnelDomain: null, quickTunnelUrl: null,
+      gistId: null, gistLastSyncAt: null, lastError: null, connectedDevices: 0, devices: [],
+      hasNamedTunnelToken: false, hasGithubToken: false, encryptionAvailable: true,
+    };
+    // 화면만 재현한다. 네트워크 리스너, 터널, USB, 실제 페어링 세션을 생성하지 않는다.
+    const handlers = {
+      'remote-host:status': () => status,
+      'remote-host:config-update': (_event, update) => {
+        status.enabled = status.running = update.enabled === true && update.tunnelMode === 'lan';
+        status.lanUrl = status.running ? 'http://ai-stro-demo.invalid:48712' : null;
+        return { ok: true, status };
+      },
+      'remote-host:pair-begin': () => status.running ? {
+        ok: true,
+        pairSessionId: 'demo',
+        pairingCode: '123456',
+        expiresAt: new Date(Date.now() + 120_000).toISOString(),
+        qrPayloadJson: 'https://ai-stro-demo.invalid/pairing-example',
+      } : { ok: false, error: 'remote-host-not-running' },
+    };
+    for (const [channel, handler] of Object.entries(handlers)) {
+      ipcMain.removeHandler(channel);
+      ipcMain.handle(channel, handler);
+    }
+  }, userDataDir);
+}
+
+async function captureProjectImport(page, app) {
+  const wizard = page.getByRole('dialog', { name: '새 프로젝트 만들기' });
+  await wizard.getByRole('button', { name: /프로젝트 불러오기/ }).click();
+  const dialog = page.getByRole('dialog', { name: '프로젝트 불러오기' });
+  await captureV242Slide(page, app, V242_SLIDE_IDS[1], [
+    ['파일 · 위험검사', dialog.getByText('파일 · 위험검사', { exact: true }), 'above'],
+    ['복원 위치 · 충돌 확인', dialog.getByText('복원 위치 · 충돌 확인', { exact: true }), 'above'],
+    ['복원 실행', dialog.getByText('복원 실행', { exact: true }), 'above'],
+    ['압축 파일 선택', dialog.getByRole('button', { name: /압축 파일 선택/ }), 'left'],
+  ]);
+}
+
+async function seedV242Project(page, demoDir) {
+  const result = await invokeIpc(page, 'project:create', {
+    mode: 'new', name: 'AI-Stro Demo', dirPath: demoDir, initGit: false,
+    kitVersion: 'v1.0', orgPreset: 'B', topic: '오피스 화면을 설명하는 예시 프로젝트',
+    plans: { claude: 'disabled', codex: 'plus', gemini: 'disabled' },
+    roles: ['지휘실', '기획팀', '디자인팀', '개발팀', '문서팀', '검증팀', '지원팀'].map((dept, index) => ({
+      rank: index === 0 ? 'Head' : 'Body', dept, cli: 'codex', model: 'gpt-6.2', effort: 'medium',
+    })),
+  });
+  if (!result.ok) throw new Error(`예시 프로젝트 생성 실패: ${String(result.error).replace(PII_RE, '[demo]')}`);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+}
+
+async function runV242Captures(page, app) {
+  const officeButton = page.getByRole('button', { name: /2D 오피스/ });
+  const officeRegion = page.getByLabel('2D 픽셀 오피스');
+  await waitVisible(officeButton, 12_000).catch(async (error) => {
+    await dumpPage(page, 'v242-project');
+    throw error;
+  });
+  if (!(await officeRegion.isVisible())) await officeButton.first().click();
+  await setWindowSize(app, { width: 760, height: 1040 });
+  const office = page.locator('.office.layout-portrait');
+  await captureV242Slide(page, app, V242_SLIDE_IDS[2], [
+    ['지휘 브리지', office.getByText('지휘실', { exact: true })],
+    ['통합 컨펌 보드', office.getByText(/컨펌 보드/)],
+    ['2열 스튜디오', office.getByText('실무 사무실', { exact: true })],
+    ['보건실과 야외 묘지', office.getByText('보건실', { exact: true })],
+  ]);
+
+  await setWindowSize(app, { width: 1280, height: 960 });
+  await openSettingsTab(page, /원격 호스트 · 모바일/);
+  const panel = page.getByRole('region', { name: '원격 호스트 설정' });
+  await panel.getByRole('checkbox', { name: /원격 호스트 활성화/ }).check();
+  await panel.getByRole('button', { name: '원격 호스트 설정 저장' }).click();
+  const pair = panel.getByRole('button', { name: /새 기기 등록/ });
+  await pair.click();
+  const qr = panel.getByRole('button', { name: /QR 코드 확대/ });
+  await waitVisible(qr.locator('svg path'));
+  const code = panel.getByText('123456', { exact: true });
+  await page.evaluate(() => { document.body.style.zoom = '0.8'; });
+  const quick = panel.getByRole('button', { name: /Quick\+Gist 자동 설치·연동/ });
+  await quick.scrollIntoViewIfNeeded();
+  await captureV242Slide(page, app, V242_SLIDE_IDS[0], [
+    ['QR 코드', qr, 'left'], ['6자리 코드', code, 'right'],
+    ['USB 바로 연결', panel.getByRole('button', { name: /USB 기기 바로 연결/ }), 'left'],
+    ['Quick+Gist', quick, 'right'],
+  ]);
+
+  await page.getByRole('tab', { name: /시스템 · CLI · 업데이트/ }).click();
+  await captureV242Slide(page, app, V242_SLIDE_IDS[3], [
+    ['시스템 탭', page.getByRole('tab', { name: /시스템 · CLI · 업데이트/ }), 'right'],
+    ['디자인·전문 용어 도우미', page.getByTestId('design-lexicon-lab-card').getByText(/실험실 · 디자인·전문 용어 실시간 도우미/), 'right'],
+    ['대용량 파일 드라이브 백업', page.getByTestId('drive-backup-lab-card').getByText(/실험실 · 대용량 파일 드라이브 백업/), 'right'],
+    ['Claude Code Mode', page.getByTestId('claude-code-mode-toggle').getByText('Claude Code Mode (실험 · 기본 OFF)', { exact: true }), 'right'],
+  ]);
+}
+
 async function runCaptures(page, app) {
   await dismissFirstRun(page);
   await dismissBanners(page);
@@ -1006,22 +1146,20 @@ async function runCaptures(page, app) {
 
 async function closeApp(app, pid, marker) {
   let forced = false;
+  const captureProcesses = () => listProcesses().filter((p) => String(p.commandLine ?? '').includes(marker));
   if (app) {
     const closed = app.close().then(() => true, () => true);
     const done = await Promise.race([closed, sleep(CLOSE_TIMEOUT_MS).then(() => false)]);
-    if (!done && pid !== undefined) {
+    if (!done && pid !== undefined && captureProcesses().some((p) => p.pid === pid)) {
       forced = true;
       await killTree(pid);
     }
-  } else if (pid !== undefined) {
-    forced = true;
-    await killTree(pid);
   }
   const deadline = Date.now() + ORPHAN_WAIT_MS;
   let orphans = [];
   while (Date.now() < deadline) {
     try {
-      orphans = listProcesses().filter((p) => String(p.commandLine ?? '').includes(marker));
+      orphans = captureProcesses();
     } catch {
       orphans = [];
       break;
@@ -1042,10 +1180,16 @@ async function main() {
     if (!existsSync(built)) throw new Error(`빌드본이 없습니다(${path.relative(APP_ROOT, built)}). 이미 빌드된 app/dist 가 필요합니다.`);
   }
   mkdirSync(OUT_DIR, { recursive: true });
-  log(`mode ${ONLY_V18 ? 'v18-only' : 'all'}`);
+  log(`mode ${ONLY_V242 ? 'v242-only' : ONLY_V18 ? 'v18-only' : 'all'}`);
 
-  const tmpRoot = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'aistro-guide-capture-')));
+  // Windows의 기본 Temp는 AppData 아래에 있어 프로젝트 등록 보호 규칙에 걸린다.
+  const tempBase = ONLY_V242 ? os.homedir() : os.tmpdir();
+  const resolvedTempBase = realpathSync.native(tempBase);
+  const tmpRoot = realpathSync.native(mkdtempSync(path.join(resolvedTempBase, 'aistro-guide-capture-')));
   const marker = path.basename(tmpRoot);
+  if (path.dirname(tmpRoot) !== resolvedTempBase || !marker.startsWith('aistro-guide-capture-')) {
+    throw new Error('임시 캡처 폴더 경계를 확인하지 못했습니다.');
+  }
   const userDataDir = path.join(tmpRoot, 'userData');
   const projectsDir = path.join(tmpRoot, 'projects');
   const demoDir = path.join(projectsDir, 'demo-workspace');
@@ -1054,9 +1198,7 @@ async function main() {
   seedWorkspace(demoDir);
   seedMcpToolbox(userDataDir);
   const { binDir, sharedDir, homeDir } = prepareFakeCli(tmpRoot);
-  log(`tmp ${tmpRoot}`);
-  log(`electron ${executablePath}`);
-  log(`main ${DIST_MAIN}`);
+  log(`isolated profile ${marker}`);
 
   let app = null;
   let pid;
@@ -1083,6 +1225,14 @@ async function main() {
     await sleep(400);
 
     await dismissFirstRun(page);
+    if (ONLY_V242) {
+      await installDemoRemoteHost(app, userDataDir);
+      await captureProjectImport(page, app);
+      await seedV242Project(page, demoDir);
+      await runV242Captures(page, app);
+      log(`slides ${V242_SLIDE_IDS.length}/${V242_SLIDE_IDS.length}: ${V242_SLIDE_IDS.join(', ')}`);
+      return;
+    }
     await createDemoProject(page, demoDir, { disableExtra: ONLY_V18 ? ['agy'] : [] });
     await driveSetupAndCaptureWizard(page, app, {
       captureWizard: !ONLY_V18,

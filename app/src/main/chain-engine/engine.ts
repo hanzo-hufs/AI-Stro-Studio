@@ -180,7 +180,8 @@ export class ChainEngine {
       Object.assign(facts, { overall: event.overall, reportState: event.state,
         questionCount: Math.max(event.section6Questions ?? 0, snap.facts.questionCount ?? 0) });
     }
-    if (rule === 'A-2') Object.assign(facts, { modelConfirmation: true });
+    // DEC-52 (TASK-499): 새 지시서 발행(A-2)만으로 G-02(추천 모델 확인)를 자동 발동하지 않는다.
+    // 명시적 modelConfirmation 사실(스냅샷)이 있을 때만 G-02가 평가된다.
     if (rule === 'A-3') Object.assign(facts, { gitMutation: true });
     const gates = evaluateGates(this.policy, facts);
     const finalReport = event.type === 'report.state' && event.state === 'COMPLETE'
@@ -190,7 +191,8 @@ export class ChainEngine {
     const fingerprint = JSON.stringify([snap.projectId, snap.taskId, snap.sessionId, snap.planRev, snap.digest, rule,
       event.type === 'report.state' ? event.state : event.to]);
 
-    if (gates.length || this.policy.dryRun) {
+    const dryRunReviewPreview = this.policy.dryRun && finalReport && event.overall === '완료';
+    if (gates.length || dryRunReviewPreview) {
       const allowedReviewDecision = finalReport && gates.length > 0 && gates.every((gate) => gate === 'G-01' || gate === 'G-04');
       if (this.open(snap, gates[0] ?? 'G-02', rule, allowedReviewDecision, epoch,
         finalReport ? snap.taskId + ' 보고 확인해' : null, gates, fingerprint)) {

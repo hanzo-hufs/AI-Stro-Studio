@@ -4,10 +4,10 @@
  * 무대에서 보이지 않는 세션(slot 'hidden')도 화면만 숨기고 그대로 둔다(logic/stage.ts) — 터미널 출력 유실 방지.
  */
 
-import { Suspense, lazy, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Suspense, lazy, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { CliId, ModelSelection } from '../../../../contracts/cli-adapter';
 import type { SessionState } from '../../../../contracts/hub-events';
-import type { AiStroIpcBridge, McpRoleRuntimeStatus, PersonalPlansConfig, RemoteApprovalSettings, RoleFailoverStatePayload } from '../../../../contracts/ipc-channels';
+import type { AiStroIpcBridge, DesignLexiconPackId, McpRoleRuntimeStatus, PersonalPlansConfig, RemoteApprovalSettings, RoleFailoverStatePayload } from '../../../../contracts/ipc-channels';
 import type { ApprovalDecision, ChatPermissionMode, ProtocolSlashCommand, SessionSurface } from '../../../../contracts/protocol-engine';
 import { CLI_GLYPH, CLI_LABEL } from '../../data/bridge';
 import { demoRaw } from '../../data/demo';
@@ -20,7 +20,7 @@ import { resolvePermissionMode } from '../../logic/settings';
 import type { StageSlot } from '../../logic/stage';
 import type { RetirePhase } from '../../logic/role-retire';
 import { isHighCostSelection } from '../../logic/wizard';
-import { queueHoldReason } from '../../data/useStudio';
+import { queueHoldReason, useStableHandlers } from '../../data/useStudio';
 import { queueHoldNotice } from '../../logic/user-choice';
 import { modelPillText } from '../../logic/model-pill';
 import { formatMcpSkipReason } from '../../logic/mcp-org-intro';
@@ -36,7 +36,7 @@ export interface SessionStageHandlers {
   readonly onSteer?: (key: string, text: string, attachments?: readonly StagedAttachment[]) => boolean;
   readonly onCancelQueued?: (key: string, messageId: string) => void;
   readonly onReorderQueued?: (key: string, fromIndex: number, toIndex: number) => void;
-  readonly onEditQueuedText?: (key: string, messageId: string, text: string) => boolean;
+  readonly onEditQueuedText?: (key: string, messageId: string, text: string, attachments?: readonly StagedAttachment[]) => boolean;
   readonly onSetEditingQueued?: (key: string, messageId: string | null) => void;
   readonly onStageImage?: (input: StageImageInput) => Promise<{ readonly ok: boolean; readonly path: string | null; readonly error: string | null }>;
   readonly onUndo?: (key: string, revertFiles: boolean, targetTurnId?: string) => Promise<UndoResult>;
@@ -94,9 +94,12 @@ interface Props extends SessionStageHandlers {
   /** 전역 오피스 애니메이션 설정. 채팅 점 애니메이션에도 전달한다. */
   readonly animationsEnabled?: boolean;
   readonly autoListFormat?: boolean;
+  readonly designLexiconEnabled?: boolean;
+  readonly designLexiconPacks?: readonly DesignLexiconPackId[];
   /** 무대에서의 자리. 'hidden'이면 화면에서만 숨기고 터미널·보기 상태는 유지한다. 기본 'first'. */
   readonly slot?: StageSlot;
   readonly remoteApproval?: RemoteApprovalSettings;
+  readonly deepResearchMode?: boolean;
   /** TASK-255(DEC-418): E-STOP 활성 · 이 세션/프로젝트에 열린 민감 게이트 — 예약 보류 안내에만 쓴다(값이 없으면 보류 사유로 보이지 않는다). */
   readonly estopActive?: boolean;
   readonly sensitiveGateOpen?: boolean;
@@ -112,6 +115,8 @@ interface Props extends SessionStageHandlers {
   readonly onRequestProgressReport?: () => void;
   /** TASK-360(DEC-505): 공급자별 동적 감지 모델 ID 목록(생략 시 정적 목록만 사용). */
   readonly dynamicModelsByCli?: Readonly<Partial<Record<CliId, readonly string[]>>>;
+  /** TASK-484(DEC-558): DeepSeek 공식 vs Deploy.com 공급자 판별용 스냅샷 `rawPlanLabel`. */
+  readonly deepseekRawPlanLabel?: string | null;
   /** TASK-396(DEC-519): 이 부서에 실제 연결된 MCP 및 건너뜀 사유 실시간 스냅샷. */
   readonly mcpRoleStatus?: McpRoleRuntimeStatus;
   /** TASK-396(DEC-523): 이 AI 세션에 Computer Use가 활성화되어 있는지 여부. */
@@ -142,6 +147,7 @@ export function resolveSessionPermissionMode(
   return resolvePermissionMode(sessionMode, projectMode, globalMode);
 }
 
+const NO_QUOTES: readonly ChatQuoteDraft[] = [];
 const SLOT_CLASS: Readonly<Record<StageSlot, string>> = { first: ' slot-1', second: ' slot-2', hidden: ' hidden' };
 
 /* TASK-248(DEC-412): 상단 `[■ 중단]` 우측 세션 종료/시작 토글의 순수 판단·타이머 상수(테스트용). */
@@ -149,7 +155,7 @@ export const SESSION_END_CONFIRM_MS = 4_000;
 export const SESSION_CLOSE_PENDING_MS = 3_000;
 export const SESSION_END_TITLE = '이 부서의 AI 세션을 종료합니다 (대화 기록은 유지)';
 export const SESSION_END_CONFIRM_TITLE = '작업 중입니다. 한 번 더 누르면 세션을 즉시 종료합니다';
-export const SESSION_START_CONSENT_TITLE = '아래 G-19 초고비용 동의 체크 후 시작할 수 있습니다';
+export const SESSION_START_CONSENT_TITLE = '아래 고급 모델 동의 체크 후 시작할 수 있습니다';
 
 /** 버튼 클릭이 지금 처리해야 할 동작. `close`=유휴 즉시 종료, `arm`=작업 중 확인 대기, `confirm`=확인 후 종료, `start`=세션 시작. */
 export type SessionPowerAction = 'close' | 'arm' | 'confirm' | 'start' | 'none';
@@ -172,8 +178,24 @@ export function decideSessionPowerClick(input: {
   return input.endConfirm ? 'confirm' : 'arm';
 }
 
+/**
+ * TASK-731(GM05): 숨긴 대화 무대는 스트리밍 중에도 다시 그리지 않는다. 다시 보이면 slot이 달라져 최신 값으로 그린다.
+ * - 터미널 면은 건너뛰지 않는다. 대화 면이라도 터미널 연결(terminalId·ipc·theme)이나 세션이 바뀌면 다시 그린다.
+ * - 메모리 정리로 기록이 비면 다시 그려 이전 기록 참조를 놓는다.
+ */
+export function sessionStagePropsEqual(prev: Props, next: Props): boolean {
+  if (
+    prev.slot === 'hidden' && next.slot === 'hidden'
+    && prev.surface === 'chat' && next.surface === 'chat'
+    && prev.session.key === next.session.key && prev.session.sessionId === next.session.sessionId
+    && prev.terminalId === next.terminalId && prev.ipc === next.ipc && prev.theme === next.theme
+    && (next.view.items.length > 0 || prev.view.items.length === 0)
+  ) return true;
+  const keys = Object.keys(next) as (keyof Props)[];
+  return keys.length === Object.keys(prev).length && keys.every((key) => Object.is(prev[key], next[key]));
+}
 
-export function SessionStage(props: Props) {
+const MemoSessionStage = memo(function SessionStageView(props: Props) {
   const { projectName, session, view, surface, terminalId, state, loadingMore, queued = [], plans, ipc, theme, demo, controls, slot = 'first' } = props;
   const { role, sessionId, key } = session;
   const retirementLocked = props.retirementPhase !== undefined && !['done', 'rejected', 'cancelled'].includes(props.retirementPhase);
@@ -198,7 +220,7 @@ export function SessionStage(props: Props) {
   const [restoredDraft, setRestoredDraft] = useState<{ readonly nonce: number; readonly text: string } | null>(null);
   const acknowledgeRestoredDraft = useCallback(() => setRestoredDraft(null), []);
   const [quotesByKey, setQuotesByKey] = useState<Readonly<Record<string, readonly ChatQuoteDraft[]>>>({});
-  const quotes = quotesByKey[key] ?? [];
+  const quotes = quotesByKey[key] ?? NO_QUOTES;
   const addQuote = (draft: Omit<ChatQuoteDraft, 'id' | 'comment'>) => {
     setQuotesByKey((prev) => {
       const current = prev[key] ?? [];
@@ -300,7 +322,7 @@ export function SessionStage(props: Props) {
   const consentBox = startNeedsConsent && (
     <label className="row small">
       <input type="checkbox" checked={startConsent} onChange={(e) => setStartConsent(e.target.checked)} />
-      <span>G-19 초고비용 조합({role.model} + {role.effort}) 실행에 동의합니다.</span>
+      <span>토큰 소모가 큰 고급 모델 조합({role.model} + {role.effort}) 실행에 동의합니다.</span>
     </label>
   );
 
@@ -356,6 +378,24 @@ export function SessionStage(props: Props) {
     }
   };
 
+  // 스트리밍 중 이미 끝난 말풍선(`ChatItemCard` memo)이 다시 그려지지 않게 대화 콜백을 고정한다.
+  const chatHandlers = useStableHandlers({
+    onDecide: (approvalId: string, decision: ApprovalDecision) => props.onDecide(key, approvalId, decision),
+    onOpenPreviewLink: (path: string) => props.onOpenPreviewLink?.(key, path),
+    onSendFeedback: role.rank === 'Head' ? (text: string, attachments?: readonly StagedAttachment[]) => send(text, attachments) : undefined,
+    onUndoTurn: retirementLocked ? undefined : (turnId: string, revertFiles: boolean) => runUndo(revertFiles, turnId),
+    onSendChoice: (value: string) => { props.onSendChoice?.(key, value); },
+    onAddQuote: exited || retirementLocked ? undefined : addQuote,
+    onRequestModel: (to: ModelSelection) => props.onModelSwitch(key, to),
+  });
+  const dynamicModels = props.dynamicModelsByCli?.[activeCli];
+  const composerFooterLeft = useMemo(() => (
+    <>
+      <span className="muted">{role.rank} 모델</span>
+      <ModelSwitcher cli={activeCli} model={model} effort={effort} plans={plans} disabled={!started} dynamicModels={dynamicModels} deepseekRawPlanLabel={activeCli === 'deepseek' ? props.deepseekRawPlanLabel : undefined} onRequest={chatHandlers.onRequestModel} />
+    </>
+  ), [role.rank, activeCli, model, effort, plans, started, dynamicModels, props.deepseekRawPlanLabel, chatHandlers.onRequestModel]);
+
   return (
     <section className={`session${SLOT_CLASS[slot]}`} aria-label={`${session.title} 세션`}>
       <div className="stage-topbar">
@@ -369,8 +409,14 @@ export function SessionStage(props: Props) {
           </span>
           <span
             className={`model-pill-wrap${highCost ? ' warn' : ''}`}
+            tabIndex={0}
             onMouseEnter={() => setModelPillHovered(true)}
             onMouseLeave={() => setModelPillHovered(false)}
+            onFocus={() => setModelPillHovered(true)}
+            onBlur={() => setModelPillHovered(false)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') setModelPillHovered(false);
+            }}
           >
             <span
               className={`model-pill${highCost ? ' warn' : ''}`}
@@ -464,7 +510,7 @@ export function SessionStage(props: Props) {
             </button>
           )}
           <button type="button" className="btn btn-sm btn-danger" disabled={retirementLocked || onTerminal || !interruptible || interrupting} onClick={() => props.onInterrupt(key)} aria-busy={interrupting}>
-            {interrupting ? '■ 중단 중…' : '■ 중단'}
+            {interrupting ? '■ 중단 중…' : '■ 응답 중단'}
           </button>
           {/* TASK-248(DEC-412): [■ 중단] 바로 오른쪽 세션 종료 ↔ ▶ 세션 시작 토글. 기존 base.css 버튼 클래스만 재사용한다. */}
           <button
@@ -507,13 +553,18 @@ export function SessionStage(props: Props) {
           </button>
         </div>
       )}
-      {sessionId === null && !onTerminal && (
-        <div className="retry-banner">
-          <span>이 부서의 대화 세션이 아직 시작되지 않았습니다.</span>
-          {consentBox}
-          <button type="button" className="btn btn-accent btn-sm" disabled={startBlocked} onClick={start}>
-            세션 시작 ({aiName} · {role.model} + {role.effort})
-          </button>
+      {sessionId === null && !onTerminal && startNeedsConsent && (
+        <div className="alert alert-info" role="status" data-testid="session-high-cost-start-notice">
+          <span className="alert-badge">안내</span>
+          <div className="row-between">
+            <div className="stack stack-tight">
+              <span>고급 모델 조합을 사용하려면 사전 동의가 필요합니다.</span>
+              {consentBox}
+            </div>
+            <button type="button" className="btn btn-accent btn-sm" disabled={startBlocked} onClick={start}>
+              세션 시작 ({aiName} · {role.model} + {role.effort})
+            </button>
+          </div>
         </div>
       )}
 
@@ -522,25 +573,30 @@ export function SessionStage(props: Props) {
           view={view}
           sessionKey={key}
           aiName={`${role.dept} · ${aiName}`}
+          roleDept={role.dept}
+          roleRank={role.rank}
+          roleScope={role.scope}
+          onQuickPrompt={(prompt) => { send(prompt); }}
           remoteApproval={props.remoteApproval}
+          deepResearchMode={props.deepResearchMode}
           loadingMore={loadingMore}
           projectId={props.projectId}
           onLoadMore={() => props.onLoadMore(key)}
           onLoadAllHistory={props.onLoadAllHistory ? () => props.onLoadAllHistory?.(key) : undefined}
-          onDecide={(approvalId, decision) => props.onDecide(key, approvalId, decision)}
+          onDecide={chatHandlers.onDecide}
           onRetry={(t) => send(t)}
           onOpenMedia={props.onOpenMedia}
-          onOpenPreviewLink={(path) => props.onOpenPreviewLink?.(key, path)}
+          onOpenPreviewLink={chatHandlers.onOpenPreviewLink}
           selectedPreviewPath={props.selectedPreviewPath}
-          onSendFeedback={role.rank === 'Head' ? (text, attachments) => send(text, attachments) : undefined}
+          onSendFeedback={chatHandlers.onSendFeedback}
           onStageFeedbackImage={role.rank === 'Head' ? props.onStageImage : undefined}
-          onUndoTurn={retirementLocked ? undefined : (turnId, revertFiles) => runUndo(revertFiles, turnId)}
-          onSendChoice={(value) => { props.onSendChoice?.(key, value); }}
+          onUndoTurn={chatHandlers.onUndoTurn}
+          onSendChoice={chatHandlers.onSendChoice}
           choicesDisabled={retirementLocked}
           animationsEnabled={props.animationsEnabled}
           manualCompactionAvailable={props.compactSupported === true}
           onCompactContext={props.onCompactContext ? () => void props.onCompactContext!(key) : undefined}
-          onAddQuote={exited || retirementLocked ? undefined : addQuote}
+          onAddQuote={chatHandlers.onAddQuote}
           onOpenTerminal={switchable && (demo || sessionId !== null) ? () => props.onSwitchSurface(key, 'terminal') : undefined}
           visible={slot !== 'hidden'}
           isHead={role.rank === 'Head'}
@@ -568,6 +624,9 @@ export function SessionStage(props: Props) {
           editingScope={key}
           draftKey={JSON.stringify([props.projectId ?? null, key])}
           autoListFormat={props.autoListFormat}
+          designLexiconEnabled={props.designLexiconEnabled}
+          designLexiconPacks={props.designLexiconPacks}
+          reducedMotion={props.animationsEnabled === false}
           disabled={exited || retirementLocked}
           mode={composerMode}
           queued={queued}
@@ -585,7 +644,7 @@ export function SessionStage(props: Props) {
           onSteer={props.onSteer ? steer : undefined}
           onCancelQueued={props.onCancelQueued ? (id) => props.onCancelQueued!(key, id) : undefined}
           onReorderQueued={props.onReorderQueued ? (fromIndex, toIndex) => props.onReorderQueued!(key, fromIndex, toIndex) : undefined}
-          onEditQueuedText={props.onEditQueuedText ? (id, text) => props.onEditQueuedText!(key, id, text) : undefined}
+          onEditQueuedText={props.onEditQueuedText ? (id, text, attachments) => props.onEditQueuedText!(key, id, text, attachments) : undefined}
           onSetEditingQueued={props.onSetEditingQueued ? (id) => props.onSetEditingQueued!(key, id) : undefined}
           onSendQueuedNow={props.onSendQueuedNow ? (id) => props.onSendQueuedNow!(key, id) : undefined}
           onStageImage={props.onStageImage}
@@ -596,14 +655,13 @@ export function SessionStage(props: Props) {
           onRemoveQuote={removeQuote}
           onUpdateQuoteComment={updateQuoteComment}
           onClearQuotes={clearQuotes}
-          footerLeft={
-            <>
-              <span className="muted">{role.rank} 모델</span>
-              <ModelSwitcher cli={activeCli} model={model} effort={effort} plans={plans} disabled={!started} dynamicModels={props.dynamicModelsByCli?.[activeCli]} onRequest={(to) => props.onModelSwitch(key, to)} />
-            </>
-          }
+          footerLeft={composerFooterLeft}
         />
       )}
     </section>
   );
+}, sessionStagePropsEqual);
+
+export function SessionStage(props: Props) {
+  return <MemoSessionStage {...useStableHandlers(props)} />;
 }

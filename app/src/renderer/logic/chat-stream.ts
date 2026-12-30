@@ -423,6 +423,9 @@ export function latestErrorCode(view: Pick<ChatView, 'items'> | undefined | null
   return last !== undefined && last.kind === 'notice' && last.level === 'error' && last.code !== undefined ? last.code : null;
 }
 
+/** TASK-687: 턴이 진행 중일 때만 오는 이벤트. */
+const TURN_PROGRESS_EVENTS: ReadonlySet<NormalizedChatEvent['type']> = new Set(['thinking.delta', 'text.delta', 'tool.started', 'tool.delta', 'tool.completed']);
+
 /** 이벤트 묶음을 반영한 새 화면 상태. 입력 view는 바꾸지 않는다. */
 export function applyChatEvents(view: ChatView, events: readonly NormalizedChatEvent[]): ChatView {
   let next: ChatView = view;
@@ -617,9 +620,14 @@ export function applyChatEvents(view: ChatView, events: readonly NormalizedChatE
       case 'commands.updated':
         patch = { ...patch, availableCommands: e.commands };
         break;
-      case 'context.compacted':
+      case 'context.compacted': {
         items.push({ kind: 'notice', id: `n:${e.seq}`, at: e.at, level: 'info', text: formatContextCompactedNotice(e) });
+        const currentUsage = patch.usage ?? next.usage;
+        if (e.postTokens !== null && currentUsage !== null) {
+          patch = { ...patch, usage: { ...currentUsage, contextUsed: e.postTokens } };
+        }
         break;
+      }
       case 'session.exited':
         finalizeTurn(items, null);
         items.push({ kind: 'notice', id: `n:${e.seq}`, at: e.at, level: e.reason === 'crash' ? 'error' : 'info', text: `세션이 종료되었습니다(${EXIT_TEXT[e.reason] ?? e.reason})` });
@@ -627,7 +635,12 @@ export function applyChatEvents(view: ChatView, events: readonly NormalizedChatE
         patch = { ...patch, activeTurnId: null, exited: true };
         break;
     }
-    next = { ...next, ...patch, state: nextSessionState(next.state ?? 'STARTING', lastEvent, open.length), openApprovals: open };
+    let state = nextSessionState(next.state ?? 'STARTING', lastEvent, open.length);
+    // TASK-687: 턴 진행 이벤트를 받았으면 작업 중이다(`turn.started`를 놓친 중간 진입에도 상태 점이 흔들리지 않는다).
+    if (TURN_PROGRESS_EVENTS.has(e.type) && open.length === 0 && (state === 'STARTING' || state === 'IDLE_PROMPT')
+      // 이미 끝난 턴의 뒤늦은 결과는 작업 중으로 되돌리지 않는다.
+      && indexWhere(items, (it) => it.kind === 'turn-end' && 'turnId' in e && it.turnId === e.turnId) < 0) state = 'BUSY';
+    next = { ...next, ...patch, state, openApprovals: open };
   }
 
   if (!changed) return view;

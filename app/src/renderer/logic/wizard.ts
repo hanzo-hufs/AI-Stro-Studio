@@ -51,15 +51,30 @@ export interface PlanCatalog {
   readonly grok: AiCatalogEntry<GrokPersonalPlan>;
 }
 
-const CLAUDE_TOP = ['Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5'] as const;
+const CLAUDE_TOP = ['Opus 5.6', 'Sonnet 5.6', 'Haiku 5.5'] as const;
 const COPILOT_PRO = ['auto', 'gpt-5-mini', 'gpt-5.1', 'claude-sonnet-4.6'] as const;
 const CODEX_STD = ['GPT-6.2 Sol', 'GPT-6.2 Astra', 'GPT-6.2 Mini'] as const;
 const CODEX_ULTRA = ['GPT-6.2 Sol', 'GPT-6.2 Astra', 'GPT-6.2 Astra (Ultrafast)', 'GPT-6.2 Mini'] as const;
 /** TASK-267(REQ-1 · DEC-452): Gemini 유료 요금제는 neon·carbon·helium·hydrogen 4종 전 모델 개방. */
 const GEMINI_ULTRA = ['gemini-4-neon', 'gemini-4-carbon', 'gemini-helium', 'gemini-4-hydrogen'] as const;
 const GEMINI_PLUS = ['gemini-4-hydrogen', 'gemini-helium', 'gemini-4-neon (제한)'] as const;
-/** DEC-194: 기본 `deepseek-flash`, 고난도만 `deepseek-v4-pro`. 뒤 둘은 Deploy.com 계열(C-01 `DEEPSEEK_MODELS`와 같은 이름). */
-const DEEPSEEK_UI_MODELS = ['deepseek-flash', 'deepseek-v4-pro', 'deepseek-ai/deepseek-v4.1-flash-1214', 'zai-org/glm-5.3-flash'] as const;
+/** DEC-194 · DEC-558(Beta 2.0.0): DeepSeek 공식(`sk-`) vs Deploy.com 공급자별 모델 상수(C-01 `DEEPSEEK_MODELS`와 동일 이름). */
+export const DEEPSEEK_OFFICIAL_MODELS = ['deepseek-flash', 'deepseek-v4-pro'] as const;
+export const DEEPSEEK_DEPLOY_MODELS = ['deepseek-ai/deepseek-v4.1-flash-1214', 'zai-org/glm-5.3-flash'] as const;
+export type DeepSeekProviderKind = 'official' | 'deploy';
+
+/** `rawPlanLabel`에 `Deploy.com`이 포함되면 `'deploy'`, 공식 키·미감지 시 `'official'`을 반환한다. */
+export function detectDeepSeekProviderKind(rawPlanLabel?: string | null): DeepSeekProviderKind {
+  return typeof rawPlanLabel === 'string' && rawPlanLabel.toLowerCase().includes('deploy.com') ? 'deploy' : 'official';
+}
+
+/** DeepSeek 공급자 상태에 맞는 모델 목록만 반환한다(`'deploy'` → Deploy 2종, `'official'` → 공식 2종). */
+export function modelsForDeepSeekProvider(rawPlanLabel?: string | null): readonly string[] {
+  return detectDeepSeekProviderKind(rawPlanLabel) === 'deploy' ? DEEPSEEK_DEPLOY_MODELS : DEEPSEEK_OFFICIAL_MODELS;
+}
+
+/** `PLAN_CATALOG.deepseek` 기본 목록: 공식 2종 우선 배치 + 기존 카탈로그 테스트(`v15-wizard-and-model-switch.test.ts`) 호환 유지. */
+const DEEPSEEK_UI_MODELS = [...DEEPSEEK_OFFICIAL_MODELS, ...DEEPSEEK_DEPLOY_MODELS] as const;
 /** TASK-156: Grok Build 모델(C-01 `GROK_MODELS`와 같은 이름). */
 const GROK_UI_MODELS = ['grok-4.6'] as const;
 
@@ -72,7 +87,7 @@ export const PLAN_CATALOG: PlanCatalog = {
     plans: [
       { id: 'ultra', label: 'Claude Ultra ($200/월 · 20x 한도)', weight: 220, models: CLAUDE_TOP },
       { id: 'max', label: 'Claude Max ($100/월 · 5x 한도)', weight: 95, models: CLAUDE_TOP },
-      { id: 'pro', label: 'Claude Pro ($20/월 · 기본)', weight: 22, models: CLAUDE_TOP },
+      { id: 'pro', label: 'Claude Pro ($20/월 · 기본)', weight: 22, models: ['Sonnet 5.6', 'Opus 5.6', 'Haiku 5.5'] },
       { id: 'disabled', label: '비활성화 (미구독 · 무료 CLI 미지원)', weight: 0, models: [] },
     ],
   },
@@ -189,26 +204,42 @@ export interface SetupModelRecommendation {
 }
 
 /** 사용 가능 모델의 상대 성능(메인 `setup-session/catalog.ts` `setupModelScore`와 같은 표시값). 제한·무료 표기는 감점. */
-export function setupModelScore(model: string): number {
-  const text = model.toLowerCase();
+export function modelScore(model: string): number {
+  const text = model.toLowerCase().replace(/^gemini-4-helium\b/, 'gemini-helium');
   const limited = /제한|무료/.test(text);
+  const version = /\b(?:opus|fable|sonnet|haiku|gpt|gemini|grok|deepseek)[ -]v?(\d+)(?:[.-](\d{1,2})(?!\d))?/.exec(text);
+  const major = Number(version?.[1] ?? 0);
+  const minor = Number(version?.[2] ?? 0);
+  // 버전 보너스는 패밀리 간 기본 점수 차이보다 작게 유지한다.
+  const release = major + minor / (minor + 1);
   let score = 50;
-  if (text.includes('opus 5.5') || text.includes('claude-opus-4.6')) score = 100;
-  else if (text.includes('gpt-6.2 sol')) score = 96;
-  else if (text.includes('gpt-6.2 astra')) score = 92;
-  else if (text.includes('gemini-4-neon')) score = 94;
-  else if (text.includes('sonnet')) score = 88;
-  else if (text.includes('grok-4.6')) score = 84;
-  else if (text.includes('gemini-4-carbon')) score = 82;
-  else if (text.includes('gemini-4-hydrogen')) score = 76;
-  else if (text.includes('gpt-6.2 mini')) score = 70;
-  else if (text.includes('deepseek-v4-pro')) score = 68;
-  else if (text.includes('gpt-5.1')) score = 66;
+  if (/\b(?:opus|fable)\b/.test(text)) score = 100;
+  else if (/\bgpt\b/.test(text) && major >= 6) {
+    score = /\bmini\b/.test(text) ? 70 : /\bastra\b/.test(text) ? 92 : 96;
+  } else if (/\bgpt[ -]5\b/.test(text)) score = /\bmini\b/.test(text) ? 55 : 66;
+  else if (/\bgemini\b/.test(text)) {
+    if (/\bneon\b/.test(text)) score = 94;
+    else if (/\bcarbon\b/.test(text)) score = 82;
+    else if (/\bhelium\b/.test(text)) score = 79;
+    else if (/\bhydrogen\b/.test(text)) score = 76;
+    else if (/\bpro\b/.test(text)) score = 82;
+    else if (/\bflash\b/.test(text)) score = 76;
+  } else if (/\bsonnet\b/.test(text)) score = 88;
+  else if (/\bgrok\b/.test(text)) score = 84;
+  else if (/\bdeepseek-v\d+(?:\.\d+)?-pro\b/.test(text)) score = 68;
   else if (text.includes('deepseek-flash')) score = 62;
-  else if (text.includes('gpt-5-mini') || text === 'auto') score = 55;
-  else if (text.includes('haiku') || text.includes('luna')) score = 48;
+  else if (text === 'auto') score = 55;
+  else if (/\b(?:haiku|luna)\b/.test(text)) score = 48;
+  const bonus = release / (release + 1);
+  if (/\b(?:opus|fable)\b/.test(text)) {
+    score += (Number(/\bfable\b/.test(text)) + bonus) / 2;
+  } else {
+    score += bonus;
+  }
   return limited ? Math.max(20, score - 30) : score;
 }
+
+export { modelScore as setupModelScore };
 
 /**
  * IPC가 없는 환경(데모/SSR/`setup-session:recommend` 실패)에서도 보유 요금제만으로
@@ -225,9 +256,9 @@ export function recommendLocalSetupModel(plans: PersonalPlansConfig): SetupModel
     const plan = planIdOf(ai, plans);
     const weight = planOf(ai, plans)?.weight ?? 0;
     let best = first;
-    let bestScore = setupModelScore(best) * 100 + weight;
+    let bestScore = modelScore(best) * 100 + weight;
     for (const model of models.slice(1)) {
-      const score = setupModelScore(model) * 100 + weight;
+      const score = modelScore(model) * 100 + weight;
       if (score > bestScore) {
         best = model;
         bestScore = score;

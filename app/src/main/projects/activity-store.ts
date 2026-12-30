@@ -9,6 +9,8 @@ import type {
 import { writeFileAtomically } from './atomic-file';
 
 const MAX_LINES = 10_000;
+/** 상한을 넘으면 이만큼만 남긴다. 여유분이 있어야 다음 이벤트부터 다시 한 줄씩 덧붙일 수 있다. */
+const TRIMMED_LINES = 8_000;
 const DEFAULT_DAYS = 182;
 const titles: Readonly<Record<ActivityEventKind, string>> = {
   'turn.completed': '턴 완료',
@@ -148,7 +150,7 @@ export function createActivityStore(options: ActivityStoreOptions) {
     let lineCount = current.lineCount + 1;
     snapshot = undefined;
     if (lineCount > MAX_LINES) {
-      records = [...records.slice(-(MAX_LINES - 1)), event];
+      records = [...records.slice(-(TRIMMED_LINES - 1)), event];
       await writeFileAtomically(file, records.map((record) => JSON.stringify(record)).join('\n') + '\n');
       lineCount = records.length;
     } else {

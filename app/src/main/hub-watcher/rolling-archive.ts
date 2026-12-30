@@ -212,6 +212,45 @@ export function splitDecisionsForArchive(
   };
 }
 
+/** 옮길 행이 없던 활성 파일의 마지막 상태(활성 파일 경로 → 버전). 그대로면 다시 읽지 않는다. */
+const settledActiveFiles = new Map<string, string>();
+
+/** 활성 파일 1개를 정리하고 옮긴 행 수를 돌려준다. 도중에 다른 쓰기가 끼어들면 `null`이다. */
+async function archiveActiveFile(
+  activePath: string,
+  archivePath: string,
+  split: (activeText: string, archiveText: string, keep: number) => SplitArchiveResult,
+  keep: number,
+): Promise<number | null> {
+  const before = await stat(activePath).catch(() => null);
+  if (before === null) return 0;
+  const version = `${before.mtimeMs}:${before.size}:${keep}`;
+  if (settledActiveFiles.get(activePath) === version) return 0;
+  const activeText = await readFile(activePath, 'utf8').catch(() => null);
+  if (activeText === null) return 0;
+  if (!split(activeText, '', keep).changed) {
+    settledActiveFiles.set(activePath, version);
+    return 0;
+  }
+  // SEC-DS02: mtimeMs뿐 아니라 size도 비교해 동일 mtime 창 안의 크기 변경·ABA 누락을 방지한다.
+  const unchanged = async () => {
+    const after = await stat(activePath).catch(() => null);
+    return after !== null && after.mtimeMs === before.mtimeMs && after.size === before.size;
+  };
+  const archiveText = await readFile(archivePath, 'utf8').catch((error: NodeJS.ErrnoException) => {
+    // 잠긴 아카이브를 빈 파일로 보고 덮어쓰면 과거 기록이 사라진다. 파일이 없을 때만 새로 만든다.
+    if (error.code === 'ENOENT') return '';
+    throw error;
+  });
+  const result = split(activeText, archiveText, keep);
+  if (!await unchanged()) return null;
+  // 데이터 유실 방지를 위해 아카이브를 먼저 쓰고 활성 파일을 줄인다.
+  await writeFileAtomically(archivePath, result.archiveText);
+  if (!await unchanged()) return null;
+  await writeFileAtomically(activePath, result.activeText);
+  return result.movedCount;
+}
+
 export async function runRollingArchive(input: {
   readonly projectDir: string;
   readonly isHeadIdle: boolean;
@@ -222,53 +261,15 @@ export async function runRollingArchive(input: {
     return { skipped: true, reason: 'head-not-idle', statusMoved: 0, decisionsMoved: 0 };
   }
   const planDir = path.join(input.projectDir, PLAN_DIR);
-  let statusMoved = 0;
-  let decisionsMoved = 0;
-
-  const statusPath = path.join(planDir, STATUS_FILE);
-  const statusArchivePath = path.join(planDir, STATUS_ARCHIVE_FILE);
-  const statusStatBefore = await stat(statusPath).catch(() => null);
-  const statusText = await readFile(statusPath, 'utf8').catch(() => null);
-  if (statusText !== null && statusStatBefore !== null) {
-    const existing = await readFile(statusArchivePath, 'utf8').catch(() => '');
-    const split = splitStatusForArchive(statusText, existing, input.statusKeepClosed ?? DEFAULT_STATUS_KEEP_CLOSED);
-    if (split.changed) {
-      const statusStatNow = await stat(statusPath).catch(() => null);
-      if (!statusStatNow || statusStatNow.mtimeMs !== statusStatBefore.mtimeMs) {
-        return { skipped: true, reason: 'concurrent-modification', statusMoved, decisionsMoved };
-      }
-      // 데이터 유실 방지를 위해 아카이브를 먼저 쓰고 활성 파일을 줄인다.
-      await writeFileAtomically(statusArchivePath, split.archiveText);
-      const statusStatBeforeWrite = await stat(statusPath).catch(() => null);
-      if (!statusStatBeforeWrite || statusStatBeforeWrite.mtimeMs !== statusStatBefore.mtimeMs) {
-        return { skipped: true, reason: 'concurrent-modification', statusMoved, decisionsMoved };
-      }
-      await writeFileAtomically(statusPath, split.activeText);
-      statusMoved = split.movedCount;
-    }
-  }
-
-  const decisionPath = path.join(planDir, DECISION_FILE);
-  const decisionArchivePath = path.join(planDir, DECISION_ARCHIVE_FILE);
-  const decisionStatBefore = await stat(decisionPath).catch(() => null);
-  const decisionText = await readFile(decisionPath, 'utf8').catch(() => null);
-  if (decisionText !== null && decisionStatBefore !== null) {
-    const existing = await readFile(decisionArchivePath, 'utf8').catch(() => '');
-    const split = splitDecisionsForArchive(decisionText, existing, input.decisionKeep ?? DEFAULT_DECISION_KEEP);
-    if (split.changed) {
-      const decisionStatNow = await stat(decisionPath).catch(() => null);
-      if (!decisionStatNow || decisionStatNow.mtimeMs !== decisionStatBefore.mtimeMs) {
-        return { skipped: true, reason: 'concurrent-modification', statusMoved, decisionsMoved };
-      }
-      await writeFileAtomically(decisionArchivePath, split.archiveText);
-      const decisionStatBeforeWrite = await stat(decisionPath).catch(() => null);
-      if (!decisionStatBeforeWrite || decisionStatBeforeWrite.mtimeMs !== decisionStatBefore.mtimeMs) {
-        return { skipped: true, reason: 'concurrent-modification', statusMoved, decisionsMoved };
-      }
-      await writeFileAtomically(decisionPath, split.activeText);
-      decisionsMoved = split.movedCount;
-    }
-  }
-
+  const statusMoved = await archiveActiveFile(
+    path.join(planDir, STATUS_FILE), path.join(planDir, STATUS_ARCHIVE_FILE),
+    splitStatusForArchive, input.statusKeepClosed ?? DEFAULT_STATUS_KEEP_CLOSED,
+  );
+  if (statusMoved === null) return { skipped: true, reason: 'concurrent-modification', statusMoved: 0, decisionsMoved: 0 };
+  const decisionsMoved = await archiveActiveFile(
+    path.join(planDir, DECISION_FILE), path.join(planDir, DECISION_ARCHIVE_FILE),
+    splitDecisionsForArchive, input.decisionKeep ?? DEFAULT_DECISION_KEEP,
+  );
+  if (decisionsMoved === null) return { skipped: true, reason: 'concurrent-modification', statusMoved, decisionsMoved: 0 };
   return { skipped: false, statusMoved, decisionsMoved };
 }

@@ -185,8 +185,7 @@ describe('project root documents', () => {
     // Head 초기 인터뷰 프로토콜
     expect(start).toContain('80%');
     expect(start).toContain('3~5');
-    // 질문 형식은 Head 고정 규칙 R4(TASK-069, DEC-80): 논안 + 1안·2안(+ 필요하면 추천안과 이유). 자세한 검사는 head-rules-docs.test.ts.
-    for (const part of ['**논안**', '**1안**', '**2안**', '추천안과 이유']) expect(start).toContain(part);
+    for (const part of ['4~5문장', '6~7문장', '1안·2안·n안', '기타(직접 입력)', 'USER-CHOICE']) expect(start).toContain(part);
     expect(start).toContain('한국어');
     expect(start).toContain('_ai_hub/00_plan/DECISION_LOG.md');
     expect(start).toContain('_ai_hub/00_plan/ROSTER.md');

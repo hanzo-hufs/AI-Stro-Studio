@@ -2,7 +2,7 @@
  * TASK-287 (Q-290:2 · Q-291:1 · DEC-457 · DEC-459 · C-02 3.3.0): v1.6.0 Wave 2 렌더러 설정·컴포저·사이드바 실연결 단위 테스트.
  * ① Claude Code Mode 토글(기본 OFF · settings:global-update patch) + MCP 도구함(mcp-toolbox:* 5채널 · 전원 기본 OFF · 키 입력란 0건)
  * ② Composer `@부서명` 자동완성 팝업 · 사용자 제출 시 onSendMention 호출(일반 메시지는 기존 onSend 유지)
- * ③ OrgSidebar blockerPings — 해당 Body에만 data-blocker-ping 배지(접힘 스트립 포함 · resolved 무시)
+ * ③ OrgSidebar blockerPings — 전달해도 주황 `막힘` 배지·접힘 스트립 막힘 점 미표시 (TASK-537 · DEC-592)
  * ④ DEC-33 정적 검사(HEX 0건 · JSX 인라인 style 0건 · password input 0건)
  */
 import { readFileSync } from 'node:fs';
@@ -78,6 +78,8 @@ vi.mock('react', async (importOriginal) => {
     useRef: (initial: unknown) => ({ current: initial }),
     useId: () => 'test-id',
     useContext: (context: { readonly _currentValue?: unknown } | null | undefined) => context?._currentValue ?? null,
+    useSyncExternalStore: (_sub: unknown, getSnap: () => unknown) => getSnap(),
+    useDeferredValue: <T,>(v: T) => v,
     useEffect: (fn: () => void | (() => void), deps?: readonly unknown[]) => {
       pendingEffects.push({ key: `${pathParts.join('/')}#${hookIndex++}`, fn, deps });
     },
@@ -269,16 +271,16 @@ afterEach(() => {
 });
 
 describe('REQ-1 SettingsView — Claude Code Mode 토글', () => {
-  it('system 탭에 토글 카드(기본 꺼짐·unchecked)가 있고, 켜면 settings:global-update로 claudeCodeMode patch를 보낸다', async () => {
+  it('labs 탭에 토글 카드(기본 꺼짐·unchecked)가 있고, 켜면 settings:global-update로 claudeCodeMode patch를 보낸다', async () => {
     resetHarness();
     installFakeIpc({ 'mcp-toolbox:state': () => ({ state: MCP_STATE }) });
     const updateSettings = vi.fn(async (_patch: Partial<GlobalAppSettings>) => null);
-    const ui = makeHarness(settingsElement('system', updateSettings));
+    const ui = makeHarness(settingsElement('labs', updateSettings));
     await ui.settle();
 
     const card = findAll(ui.tree, (n) => n.props['data-testid'] === 'claude-code-mode-toggle')[0];
     expect(card).toBeDefined();
-    expect(textOf(card!.props.children)).toContain('Claude Code Mode (실험 · 기본 OFF)');
+    expect(textOf(card!.props.children)).toContain('Claude Code Mode');
     expect(ui.has('DeepSeek·Gemini·Codex 등 다른 AI에는 적용되지 않습니다')).toBe(true);
 
     const toggle = findAll(card!, (n) => n.type === 'input' && n.props['aria-label'] === 'Claude Code Mode 활성화')[0];
@@ -579,33 +581,29 @@ function renderSidebar(over: Record<string, unknown> = {}) {
   }));
 }
 
-describe('REQ-3 OrgSidebar — blockerPings 주황 막힘 배지', () => {
-  it('해당 Body(role-1)에만 data-blocker-ping 배지(텍스트 막힘 · title에 taskId · reason)를 표시한다', () => {
+describe('REQ-3 OrgSidebar — blockerPings 주황 막힘 배지 미표시 (TASK-537 · DEC-592)', () => {
+  it('blockerPings를 전달해도 부서 행에 data-blocker-ping 배지와 막힘 문구를 표시하지 않는다', () => {
     const html = renderSidebar({ blockerPings: [ping()] });
-    const badges = html.match(/data-blocker-ping="[^"]*"/g) ?? [];
-    expect(badges).toHaveLength(1);
-    expect(html).toContain('data-blocker-ping="bp-1"');
-    expect(html).toContain('data-blocker-role="role-1"');
-    expect(html).toContain('>막힘</span>');
-    expect(html).toContain('title="TASK-901 · 경로 충돌로 진행 불가"');
-    expect(html).toContain('nav-blocker-badge');
-    // role-2 행에는 배지가 없다.
-    const role2 = html.slice(html.indexOf('UI·프론트엔드 개발팀 · DeepSeek'));
-    expect(role2).not.toContain('data-blocker-ping');
+    expect(html).not.toContain('data-blocker-ping');
+    expect(html).not.toContain('data-blocker-role');
+    expect(html).not.toContain('nav-blocker-badge');
+    expect(html).not.toContain('>막힘<');
+    expect(html).not.toContain('막힘:');
   });
 
-  it('resolved 핑과 다른 부서 핑만 있으면 배지를 표시하지 않는다', () => {
+  it('resolved 핑과 다른 부서 핑만 있어도 배지를 표시하지 않는다', () => {
     const html = renderSidebar({ blockerPings: [ping({ resolved: true }), ping({ id: 'bp-x', roleKey: 'role-9', dept: '없는 부서' })] });
     expect(html).not.toContain('data-blocker-ping');
     expect(html).not.toContain('nav-blocker-badge');
   });
 
-  it('접힌 40px 스트립에서도 막힌 Body 버튼에 점 배지와 안내가 붙는다', () => {
+  it('접힌 40px 스트립에서도 blockerPings 전달 시 막힘 점 배지와 문구를 표시하지 않는다', () => {
     const html = renderSidebar({ collapsed: true, blockerPings: [ping()] });
-    expect(html).toContain('org-strip-session has-blocker-ping');
-    expect(html).toContain('org-strip-blocker-dot');
-    expect(html).toContain('data-blocker-ping="bp-1"');
-    expect(html).toContain('코어 아키텍처팀 · Cl · 막힘');
+    expect(html).not.toContain('has-blocker-ping');
+    expect(html).not.toContain('org-strip-blocker-dot');
+    expect(html).not.toContain('data-blocker-ping');
+    expect(html).not.toContain('· 막힘');
+    expect(html).not.toContain('막힘:');
   });
 
   it('useStudio가 chat:blocker-ping-changed를 구독해 미해결 핑만 관리하고 Studio가 OrgSidebar로 전달한다', () => {

@@ -75,6 +75,8 @@ function themeFrom(el: HTMLElement): ITheme {
   };
 }
 
+const REFIT_DEBOUNCE_MS = 60;
+
 export function RawTerminal({ sessionId, ipc, visible, theme, demoText }: Props) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -159,9 +161,30 @@ export function RawTerminal({ sessionId, ipc, visible, theme, demoText }: Props)
     };
     refit();
     term.focus();
-    const ro = new ResizeObserver(refit);
+    // TASK-731(GM06): 창 크기를 끄는 동안 fit()이 연속 실행되지 않게, 멈춘 뒤 60ms가 지난 다음 프레임에 한 번만 맞춘다.
+    let timer: number | null = null;
+    let frame: number | null = null;
+    const cancelRefit = () => {
+      if (timer !== null) window.clearTimeout(timer);
+      if (frame !== null) window.cancelAnimationFrame(frame);
+      timer = null;
+      frame = null;
+    };
+    const ro = new ResizeObserver(() => {
+      cancelRefit();
+      timer = window.setTimeout(() => {
+        timer = null;
+        frame = window.requestAnimationFrame(() => {
+          frame = null;
+          refit();
+        });
+      }, REFIT_DEBOUNCE_MS);
+    });
     ro.observe(host);
-    return () => ro.disconnect();
+    return () => {
+      ro.disconnect();
+      cancelRefit();
+    };
     // 터미널이 다시 만들어지는 모든 경우(ipc·sessionId·demoText 변경)에 맞춤·WebGL·크기 감시를 다시 건다.
   }, [visible, ipc, sessionId, demoText]);
 

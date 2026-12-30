@@ -11,7 +11,9 @@ AI-Stro is a local-first desktop studio for coordinating multiple AI agents from
 ## Features
 
 - **Interactive 2D office and live work tree** show who is working on each task. An isolated previewer opens web pages, PDF files, 3D assets, and Markdown.
-- **Discord remote approval and Walkie-Talkie** let you approve requests with a six-digit TOTP and chat while away from your desk.
+- **Android mobile and tablet remote app** connects to the desktop host over LAN, USB, or a Cloudflare tunnel. It receives push notifications in six categories (approval and choice cards, milestones, task reports, errors, Head notices, updates) and lets you approve requests with a six-digit TOTP while away from your desk.
+- **PC-to-PC remote control** keeps a persistent connection between desktops with automatic reconnection.
+- **Offline Korean voice idea note** on mobile and tablet records and transcribes ideas with the bundled TinyASR WASM model without a network connection.
 - **Deep Research Mode** follows a five-step primary-source protocol and presents citations in a summary card.
 - **Two-tier large-file backup** supports a local drive folder and an optional Google Drive API connection.
 - **MCP Toolbox and Developer Mode** provide pinned MCP presets, environment-variable sanitization, and guardrails for development actions.

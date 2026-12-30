@@ -40,7 +40,8 @@ describe('딥시크 정체성 안내', () => {
     await startDriver(h, startRequest({ selection: { model: 'deepseek-flash', effort: null } }));
     const args = h.calls[0]!.args;
     expect(args[args.indexOf('--append-system-prompt') + 1]).toBe(DEEPSEEK_IDENTITY_PROMPT);
-    expect(args).not.toContain('--setting-sources');
+    expect(args[args.indexOf('--setting-sources') + 1]).toBe('project,local');
+    expect(args).toContain('--strict-mcp-config');
     expect(args).not.toContain(KEY);
     await h.driver.close('user-closed');
   });

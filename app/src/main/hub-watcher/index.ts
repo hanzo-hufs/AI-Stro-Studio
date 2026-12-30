@@ -1,12 +1,12 @@
-import { realpath } from 'node:fs/promises';
+import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { watch } from 'chokidar';
 import { HUB_TIMING, type AiId, type HubEvent } from '../../../contracts/hub-events';
 import { verifyWorkspaceContract, type ContractCheck } from './contract-verifier';
 import { detectDeliverables } from './deliverable-detector';
-import { archiveClosureUpdate, CLOSED_TASK_STATUSES, parseContracts, parseRoster, parseStatus, statusChanges } from './plan-parser';
+import { archiveClosureUpdate, CLOSED_TASK_STATUSES, droppedRowsDetail, newlyIssuedRows, parseContracts, parseRoster, parseStatus, statusChanges, type StatusBoard } from './plan-parser';
 import { parseReport } from './report-parser';
-import { digest, readStable, systemClock, type HubClock } from './stable-read';
+import { readStable, readStableHashed, systemClock, type HubClock } from './stable-read';
 import { formatTaskRejectionDetail, parseTask, parseTaskResult } from './task-parser';
 import { readWorkspaceFile, workspaceFile, workspaceRelativePath } from './workspace-path';
 
@@ -23,10 +23,18 @@ const planPaths = {
 type PlanPath = keyof typeof planPaths;
 const area = /^(?:_ai_hub\/(?:00_plan|(?:claude|codex|gemini|copilot|deepseek|grok)\/(?:tasks|reports)))\//;
 const directory = /^_ai_hub(?:\/(?:00_plan|(?:claude|codex|gemini|copilot|deepseek|grok)(?:\/(?:tasks|reports))?))?$/;
-const taskFile = /^_ai_hub\/(claude|codex|gemini|copilot|deepseek|grok)\/tasks\/(TASK-\d{3}(?:-(?:R|H)\d+)?)\.md$/;
-const reportFile = /^_ai_hub\/(claude|codex|gemini|copilot|deepseek|grok)\/reports\/(TASK-\d{3}(?:-(?:R|H)\d+)?)_report\.md$/;
-const conflictFile = /^(?:STATUS(?:_ARCHIVE)?|CONTRACTS|ROSTER|TASK-\d{3}(?:-(?:R|H)\d+)?(?:_report)?)(?:-[^/]+| \(\d+\))\.md$/i;
+const taskFile = /^_ai_hub\/(claude|codex|gemini|copilot|deepseek|grok)\/tasks\/(TASK-\d{3,}(?:-(?:R|H)\d+)?)\.md$/;
+const reportFile = /^_ai_hub\/(claude|codex|gemini|copilot|deepseek|grok)\/reports\/(TASK-\d{3,}(?:-(?:R|H)\d+)?)_report\.md$/;
+const conflictFile = /^(?:STATUS(?:_ARCHIVE)?|CONTRACTS|ROSTER|TASK-\d{3,}(?:-(?:R|H)\d+)?(?:_report)?)(?:-[^/]+| \(\d+\))\.md$/i;
+/** 프로젝트를 열 때 한꺼번에 읽는 파일 수의 상한. */
+const INITIAL_SCAN_CONCURRENCY = 8;
 const isPlan = (key: string): key is PlanPath => Object.hasOwn(planPaths, key);
+/** win32 실경로는 대소문자가 흔들리므로 허브 상대경로 비교만 무시한다. */
+export function sameHubRelativePath(left: string, right: string): boolean {
+  const a = left.replace(/\\/g, '/');
+  const b = right.replace(/\\/g, '/');
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
 /** STATUS.md에서 아직 열린 작업. 종결(`CLOSED_TASK_STATUSES`)과 반대. */
 export const OPEN_TASK_STATUSES: ReadonlySet<string> = new Set(['발행됨', '보완필요', '보고수신']);
 const isConflict = (key: string) => area.test(key) && !taskFile.test(key) && !reportFile.test(key)
@@ -51,6 +59,24 @@ interface Observation {
   settling?: boolean;
 }
 
+/** 동시에 최대 `max`개만 실행하고 나머지는 들어온 순서대로 기다린다. */
+function createLimiter(max: number) {
+  let running = 0;
+  const waiting: (() => void)[] = [];
+  return async (run: () => Promise<void>): Promise<void> => {
+    if (running < max) running += 1;
+    else await new Promise<void>((resolve) => { waiting.push(resolve); });
+    try {
+      await run();
+    } finally {
+      // 기다리는 작업이 있으면 자리를 그대로 넘긴다.
+      const next = waiting.shift();
+      if (next) next();
+      else running -= 1;
+    }
+  };
+}
+
 function reportIdentity(match: RegExpExecArray) {
   return { ai: match[1] as AiId, taskId: match[2]! };
 }
@@ -61,7 +87,8 @@ export function createHubObserver(options: HubWatchOptions) {
   const read = options.read ?? (async (relative) => {
     const file = await workspaceFile(root, relative);
     const canonicalRoot = await realpath(root);
-    if (path.relative(canonicalRoot, file.resolved).replace(/\\/g, '/') !== file.name) {
+    const resolvedRelative = path.relative(canonicalRoot, file.resolved).replace(/\\/g, '/');
+    if (!sameHubRelativePath(resolvedRelative, file.name)) {
       throw new Error('Hub file resolves to an alternate path');
     }
     return readWorkspaceFile(file);
@@ -74,6 +101,10 @@ export function createHubObserver(options: HubWatchOptions) {
   let closed = false;
   /** TASK-259: 상태표보다 먼저 읽힌 지시서 형식 오류. 종결이 확인되면 버리고, 열린/미등록이면 경고한다. */
   const pendingTaskReadFailed = new Map<string, { key: string; detail: string }>();
+  /** 초기 스캔에서 읽지 않은 종결 지시서(경로 → 작업 ID). 상태표에서 다시 열리면 그때 읽는다. */
+  const skippedClosedTasks = new Map<string, string>();
+  /** 마지막으로 알린 현황판 누락 행 문구(같은 누락을 저장할 때마다 다시 알리지 않는다). */
+  let reportedDropped: string | null = null;
 
   function relative(filename: string) {
     return workspaceRelativePath(path.isAbsolute(filename) ? path.relative(root, filename) : filename);
@@ -115,12 +146,29 @@ export function createHubObserver(options: HubWatchOptions) {
     pendingTaskReadFailed.set(taskId, { key, detail });
   }
 
-  function flushPendingTaskReadFailed(): void {
+  function flushPendingTaskReadFailed(includeUnknown = false): void {
     for (const [taskId, pending] of [...pendingTaskReadFailed]) {
       const lifecycle = taskLifecycle(taskId);
-      if (lifecycle === 'unknown') continue;
+      if (lifecycle === 'unknown' && !includeUnknown) continue;
       pendingTaskReadFailed.delete(taskId);
       if (lifecycle !== 'closed') warnTaskReadFailed(pending.key, pending.detail);
+    }
+  }
+
+  /** 다시 열린 작업의 지시서를 상태 변경보다 먼저 읽는다(처음부터 읽어 둔 것과 같은 순서). */
+  async function readReopenedTasks(board: StatusBoard): Promise<void> {
+    if (skippedClosedTasks.size === 0) return;
+    const open = new Set(board.rows.filter((row) => !CLOSED_TASK_STATUSES.has(row.state)).map((row) => row.id));
+    await Promise.all([...skippedClosedTasks].filter(([, taskId]) => open.has(taskId)).map(([taskKey]) => refresh(taskKey, true)));
+  }
+
+  function publishStatusChanges(key: string, changes: readonly HubEvent[]): void {
+    if (changes.length === 0) return;
+    try {
+      if (options.onStatusBatch) options.onStatusBatch(changes);
+      else changes.forEach(options.onEvent);
+    } catch (error) {
+      warning('READ_FAILED', key, error instanceof Error ? error.message : '상태 변경 콜백 처리 중 오류가 발생했습니다.');
     }
   }
 
@@ -134,7 +182,7 @@ export function createHubObserver(options: HubWatchOptions) {
     options.onEvent(archiveClosureUpdate(ids, new Map(closedRows.map((row) => [row.id, row.state]))));
   }
 
-  async function refresh(filename: string): Promise<void> {
+  async function refresh(filename: string, allowMissing = false, skipClosedTask = false): Promise<void> {
     const key = relative(filename);
     if (!key || closed) return;
     if (isConflict(key)) {
@@ -144,6 +192,10 @@ export function createHubObserver(options: HubWatchOptions) {
     const task = taskFile.exec(key);
     const report = reportFile.exec(key);
     if (!task && !report && !isPlan(key)) return;
+    if (skipClosedTask && task && taskLifecycle(task[2]!) === 'closed') {
+      skippedClosedTasks.set(key, task[2]!);
+      return;
+    }
 
     let record = observations.get(key);
     if (!record) {
@@ -159,19 +211,23 @@ export function createHubObserver(options: HubWatchOptions) {
       if (report && active()) options.onEvent({ type: 'report.state', ...reportIdentity(report), state });
     };
 
-    let raw: Buffer;
+    let hash: string;
     let text: string;
     try {
-      raw = await readStable(() => read(key), clock, active);
+      const stable = await readStableHashed(() => read(key), clock, active);
       if (!active()) return;
-      const hash = digest(raw);
+      hash = stable.hash;
       if (record.hash === hash && !record.unknown) {
         record.settling = false;
         return;
       }
-      text = new TextDecoder('utf-8', { fatal: true }).decode(raw);
+      text = new TextDecoder('utf-8', { fatal: true }).decode(stable.bytes);
     } catch (error) {
       if (!active()) return;
+      if (allowMissing && (error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
+        observations.delete(key);
+        return;
+      }
       record.cancelStale?.();
       record.unknown = true;
       record.settling = false;
@@ -183,7 +239,6 @@ export function createHubObserver(options: HubWatchOptions) {
       return;
     }
 
-    const hash = digest(raw);
     const priorHash = record.hash;
     function acceptSnapshot(state: Observation) {
       state.hash = hash;
@@ -194,9 +249,11 @@ export function createHubObserver(options: HubWatchOptions) {
     }
     if (report) {
       if (record.quarantined || (record.finalHash && record.finalHash !== hash)) {
+        const firstQuarantine = !record.quarantined;
         acceptSnapshot(record);
-        if (!record.quarantined) emitReport('SETTLING');
+        if (firstQuarantine) emitReport('SETTLING');
         record.quarantined = true;
+        if (firstQuarantine) emitReport('UNKNOWN');
         warning('REV_DRIFT', key, '완결된 보고서가 변경되어 재검토가 필요합니다.');
         return;
       }
@@ -221,6 +278,7 @@ export function createHubObserver(options: HubWatchOptions) {
 
     acceptSnapshot(record);
     if (task) {
+      skippedClosedTasks.delete(key);
       const { ai, taskId } = reportIdentity(task);
       const result = parseTaskResult(text, ai, taskId);
       if (result.task && result.task.contractRefsValid) {
@@ -247,28 +305,43 @@ export function createHubObserver(options: HubWatchOptions) {
       plans.roster = parseRoster(text);
     } else if (key === '_ai_hub/00_plan/STATUS.md' || key === '_ai_hub/00_plan/CONTRACTS.md') {
       const update = key.endsWith('/STATUS.md') ? parseStatus(text) : parseContracts(text);
+      const dropped = 'rows' in update ? droppedRowsDetail(update) : null;
       const duplicateIds = 'rows' in update
         ? new Set(update.rows.map((row) => row.id)).size !== update.rows.length
         : new Set(update.entries.map((entry) => entry.id)).size !== update.entries.length;
       if (update.rev === null || duplicateIds || (record.planRev !== undefined && (
         update.rev < record.planRev || (update.rev === record.planRev && priorHash !== undefined && priorHash !== hash)
       ))) {
-        invalidatePlan(key);
-        if (update.rev === null && 'rows' in update && !duplicateIds) plans.status = update;
-        warning('REV_DRIFT', key, '계획 문서의 리비전을 확인할 수 없거나 변경과 리비전이 일치하지 않습니다.');
+        const sameRevStatusEdit = key === '_ai_hub/00_plan/STATUS.md' && 'rows' in update && !duplicateIds
+          && record.planRev !== undefined && update.rev === record.planRev
+          && priorHash !== undefined && priorHash !== hash;
+        if (sameRevStatusEdit) {
+          const issued = newlyIssuedRows(plans.status, update);
+          if (issued.length > 0) {
+            await readReopenedTasks(update);
+            if (closed || record.hash !== hash || record.unknown) return;
+          }
+          plans.status = update;
+          publishStatusChanges(key, issued);
+        } else {
+          invalidatePlan(key);
+          if (update.rev === null && 'rows' in update && !duplicateIds) plans.status = update;
+        }
+        warning('REV_DRIFT', key, '계획 문서의 리비전을 확인할 수 없거나 변경과 리비전이 일치하지 않습니다.' + (dropped === null ? '' : ` ${dropped}`));
+        reportedDropped = dropped;
       } else {
+        if ('rows' in update && skippedClosedTasks.size > 0) {
+          await readReopenedTasks(update);
+          // 읽는 동안 더 새 상태표를 받았으면 그쪽이 이전 상태표와 비교해 알린다.
+          if (closed || record.hash !== hash || record.unknown) return;
+        }
         record.planRev = update.rev;
         if ('rows' in update) {
           const changes = statusChanges(plans.status?.rev === null ? undefined : plans.status, update);
           plans.status = update;
-          if (changes.length > 0) {
-            try {
-              if (options.onStatusBatch) options.onStatusBatch(changes);
-              else changes.forEach(options.onEvent);
-            } catch (error) {
-              warning('READ_FAILED', key, error instanceof Error ? error.message : '상태 변경 콜백 처리 중 오류가 발생했습니다.');
-            }
-          }
+          publishStatusChanges(key, changes);
+          if (dropped !== null && dropped !== reportedDropped) warning('READ_FAILED', key, dropped);
+          reportedDropped = dropped;
         } else plans.contracts = update;
       }
       if (key === '_ai_hub/00_plan/STATUS.md') {
@@ -303,8 +376,8 @@ export function createHubObserver(options: HubWatchOptions) {
       }
       if (!unchanged()) return;
       for (const witness of witnesses) {
-        const latest = await readStable(() => read(witness.file), clock, unchanged);
-        if (digest(latest) !== witness.state?.hash) {
+        const latest = await readStableHashed(() => read(witness.file), clock, unchanged);
+        if (latest.hash !== witness.state?.hash) {
           warning('REV_DRIFT', witness.file, '계약을 읽는 동안 스냅샷이 변경되었습니다.');
           return;
         }
@@ -329,6 +402,7 @@ export function createHubObserver(options: HubWatchOptions) {
       else observations.delete(key);
     }
     invalidatePlan(key);
+    skippedClosedTasks.delete(key);
     if (key === '_ai_hub/00_plan/STATUS.md' || key === '_ai_hub/00_plan/STATUS_ARCHIVE.md') {
       publishArchiveClosure();
       flushPendingTaskReadFailed();
@@ -345,6 +419,7 @@ export function createHubObserver(options: HubWatchOptions) {
     observations.clear();
     tasks.clear();
     pendingTaskReadFailed.clear();
+    skippedClosedTasks.clear();
     plans = {};
   }
 
@@ -361,10 +436,13 @@ export function createHubObserver(options: HubWatchOptions) {
     return { ...activePlans, archiveClosedRows: archiveClosedRows(), tasks: [...tasks.values()] };
   }
 
-  return { refresh, remove, close, checkContracts, snapshot };
+  return { refresh, remove, close, checkContracts, snapshot, flushPendingTaskReadFailed };
 }
 
-export function watchHub(options: HubWatchOptions) {
+export function watchHub(options: HubWatchOptions): Pick<ReturnType<typeof createHubObserver>, 'snapshot' | 'checkContracts'> & {
+  close(): Promise<void>;
+  isInitialScanning?: () => boolean;
+} {
   const root = path.resolve(options.root);
   const observer = createHubObserver({ ...options, root });
   const watcher = watch(path.join(root, '_ai_hub'), {
@@ -377,20 +455,53 @@ export function watchHub(options: HubWatchOptions) {
     },
   });
   let closed = false;
-  const onFile = (filename: string) => {
-    if (closed) return;
-    void observer.refresh(filename).catch((error) => {
+  let ready = false;
+  let plansLoaded = false;
+  let pendingInitialAdds = 0;
+  const limitInitialScan = createLimiter(INITIAL_SCAN_CONCURRENCY);
+  /** 차례를 기다리는 초기 파일. 읽기 전에 삭제되면 빼서 없는 파일의 읽기 오류를 내지 않는다. */
+  const queuedInitialAdds = new Set<string>();
+  const reportError = (error: unknown) => {
+    if (!closed) options.onEvent({ type: 'hub.warning', code: 'READ_FAILED', path: '_ai_hub', detail: String(error) });
+  };
+  const flushInitialWarnings = () => {
+    if (!closed && plansLoaded && ready && pendingInitialAdds === 0) observer.flushPendingTaskReadFailed(true);
+  };
+  const initialPlans = (async () => {
+    // 활성 현황판을 먼저 적용해 아카이브에 남은 동일 ID의 종결 상태를 덮어쓴다. CONTRACTS.md도 함께 올려 시작 직후 D1 P-4를 막지 않는다.
+    for (const key of ['_ai_hub/00_plan/STATUS.md', '_ai_hub/00_plan/STATUS_ARCHIVE.md', '_ai_hub/00_plan/CONTRACTS.md']) {
       if (closed) return;
-      options.onEvent({ type: 'hub.warning', code: 'READ_FAILED', path: '_ai_hub', detail: String(error) });
+      try {
+        await lstat(path.join(root, key));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') continue;
+      }
+      await observer.refresh(key, true);
+    }
+  })().catch(reportError).finally(() => { plansLoaded = true; flushInitialWarnings(); });
+  const onFile = (filename: string) => {
+    if (!closed) void initialPlans.then(() => observer.refresh(filename)).catch(reportError);
+  };
+  const onInitialFile = (filename: string) => {
+    if (closed) return;
+    pendingInitialAdds++;
+    queuedInitialAdds.add(filename);
+    void initialPlans.then(() => limitInitialScan(async () => {
+      if (queuedInitialAdds.delete(filename)) await observer.refresh(filename, false, true);
+    })).catch(reportError).finally(() => {
+      pendingInitialAdds--;
+      flushInitialWarnings();
     });
   };
-  watcher.on('add', onFile).on('change', onFile).on('unlink', observer.remove).on('error', (error) => {
-    if (closed) return;
-    options.onEvent({ type: 'hub.warning', code: 'READ_FAILED', path: '_ai_hub', detail: String(error) });
-  });
+  watcher.on('add', filename => (ready ? onFile : onInitialFile)(filename))
+    .on('ready', () => { ready = true; flushInitialWarnings(); })
+    .on('change', filename => onFile(filename))
+    .on('unlink', filename => { queuedInitialAdds.delete(filename); void initialPlans.then(() => observer.remove(filename)).catch(reportError); })
+    .on('error', reportError);
   return {
     snapshot: observer.snapshot,
     checkContracts: observer.checkContracts,
+    isInitialScanning: () => !closed && (!plansLoaded || !ready || pendingInitialAdds > 0),
     async close() { closed = true; observer.close(); await watcher.close(); },
   };
 }

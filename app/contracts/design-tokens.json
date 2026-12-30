@@ -181,6 +181,10 @@
           "strong": {
             "$value": "#353844",
             "$description": "강조 경계"
+          },
+          "control": {
+            "$value": "#767B8C",
+            "$description": "입력 컨트롤 비텍스트 경계(WCAG 2.2 1.4.11 >= 3:1)"
           }
         },
         "text": {
@@ -212,12 +216,12 @@
         },
         "state": {
           "run": {
-            "$value": "#5CA4D6"
+            "$value": "#6AB0E0"
           },
           "runBg": {
-            "$value": "#5CA4D621",
+            "$value": "#6AB0E021",
             "$extensions": {
-              "dev.aistro.source": "rgba(92, 164, 214, 0.13)"
+              "dev.aistro.source": "rgba(106, 176, 224, 0.13)"
             }
           },
           "done": {
@@ -240,25 +244,25 @@
             }
           },
           "err": {
-            "$value": "#E55B60"
+            "$value": "#FF8589"
           },
           "errBg": {
-            "$value": "#E55B6024",
+            "$value": "#FF858924",
             "$extensions": {
-              "dev.aistro.source": "rgba(229, 91, 96, 0.14)"
+              "dev.aistro.source": "rgba(255, 133, 137, 0.14)"
             }
           }
         },
         "sem": {
           "$description": "의미 별칭(COLOR_RULES.md, DEC-78). 이름만으로 역할이 드러나며 값은 alias가 가리키는 원색과 같다(nocturne danger-bg만 알약 대비 보정을 위해 알파를 낮춤).",
           "danger": {
-            "$value": "#E55B60",
+            "$value": "#FF8589",
             "$extensions": {
               "dev.aistro.alias": "state.err"
             }
           },
           "dangerBg": {
-            "$value": "#E55B6014",
+            "$value": "#FF858914",
             "$description": "nocturne 알약 글자 대비 4.5:1(기본 표면 bg.stage)을 맞추려고 st-err-bg(알파 0x24)보다 옅게(알파 0x14) 정의.",
             "$extensions": {
               "dev.aistro.alias": "state.errBg"
@@ -289,13 +293,13 @@
             }
           },
           "progress": {
-            "$value": "#5CA4D6",
+            "$value": "#6AB0E0",
             "$extensions": {
               "dev.aistro.alias": "state.run"
             }
           },
           "progressBg": {
-            "$value": "#5CA4D621",
+            "$value": "#6AB0E021",
             "$extensions": {
               "dev.aistro.alias": "state.runBg"
             }
@@ -413,6 +417,10 @@
           },
           "strong": {
             "$value": "#CECCC4"
+          },
+          "control": {
+            "$value": "#73716A",
+            "$description": "입력 컨트롤 비텍스트 경계(WCAG 2.2 1.4.11 >= 3:1)"
           }
         },
         "text": {
@@ -443,21 +451,21 @@
         },
         "state": {
           "run": {
-            "$value": "#246896"
+            "$value": "#1D5A82"
           },
           "runBg": {
-            "$value": "#2468961A",
+            "$value": "#1D5A821A",
             "$extensions": {
-              "dev.aistro.source": "rgba(36, 104, 150, 0.10)"
+              "dev.aistro.source": "rgba(29, 90, 130, 0.10)"
             }
           },
           "done": {
-            "$value": "#1E7A4C"
+            "$value": "#16653E"
           },
           "doneBg": {
-            "$value": "#1E7A4C1A",
+            "$value": "#16653E1A",
             "$extensions": {
-              "dev.aistro.source": "rgba(30, 122, 76, 0.10)"
+              "dev.aistro.source": "rgba(22, 101, 62, 0.10)"
             }
           },
           "warn": {
@@ -471,25 +479,25 @@
             }
           },
           "err": {
-            "$value": "#BD3138"
+            "$value": "#A6262C"
           },
           "errBg": {
-            "$value": "#BD31381A",
+            "$value": "#A6262C1A",
             "$extensions": {
-              "dev.aistro.source": "rgba(189, 49, 56, 0.10)"
+              "dev.aistro.source": "rgba(166, 38, 44, 0.10)"
             }
           }
         },
         "sem": {
           "$description": "의미 별칭(COLOR_RULES.md, DEC-78). 이름만으로 역할이 드러나며 값은 alias가 가리키는 원색과 같다.",
           "danger": {
-            "$value": "#BD3138",
+            "$value": "#A6262C",
             "$extensions": {
               "dev.aistro.alias": "state.err"
             }
           },
           "dangerBg": {
-            "$value": "#BD31381A",
+            "$value": "#A6262C1A",
             "$extensions": {
               "dev.aistro.alias": "state.errBg"
             }
@@ -519,25 +527,25 @@
             }
           },
           "progress": {
-            "$value": "#246896",
+            "$value": "#1D5A82",
             "$extensions": {
               "dev.aistro.alias": "state.run"
             }
           },
           "progressBg": {
-            "$value": "#2468961A",
+            "$value": "#1D5A821A",
             "$extensions": {
               "dev.aistro.alias": "state.runBg"
             }
           },
           "success": {
-            "$value": "#1E7A4C",
+            "$value": "#16653E",
             "$extensions": {
               "dev.aistro.alias": "state.done"
             }
           },
           "successBg": {
-            "$value": "#1E7A4C1A",
+            "$value": "#16653E1A",
             "$extensions": {
               "dev.aistro.alias": "state.doneBg"
             }

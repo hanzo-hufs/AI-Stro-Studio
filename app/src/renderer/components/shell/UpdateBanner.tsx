@@ -80,13 +80,17 @@ export function formatUpdateBytes(bytes: number): string {
 }
 
 /**
- * 상단 배너 노출 판정. available/downloading/downloaded 만 노출하고,
- * `나중에`로 닫은 동일 latestVersion 은 available 에서만 숨긴다(downloading/downloaded 로 바뀌면 다시 노출).
+ * 상단 배너 노출 판정. available/downloading/downloaded/error를 노출한다(KE07: 오류 시 배너 유지 + 재시도).
+ * `나중에`/`닫기`로 닫은 동일 버전은 available/error에서만 숨긴다(downloading/downloaded로 바뀌면 다시 노출).
  */
 export function shouldShowUpdateBanner(state: AppUpdateViewState | null | undefined, dismissedVersion?: string | null): boolean {
   if (!state) return false;
   if (state.status === 'downloading' || state.status === 'downloaded') return true;
   if (state.status === 'available') return !(dismissedVersion && state.latestVersion === dismissedVersion);
+  if (state.status === 'error') {
+    const dismissKey = state.latestVersion ?? `error:${state.reason ?? 'unknown'}`;
+    return !(dismissedVersion && dismissKey === dismissedVersion);
+  }
   return false;
 }
 
@@ -135,7 +139,11 @@ export function UpdateBanner(props: UpdateBannerProps) {
     ) : null;
 
   return (
-    <div className={`v15-update-banner v15-update-banner--${state.status}`} role="status" aria-live="polite">
+    <div
+      className={`v15-update-banner v15-update-banner--${state.status}`}
+      role={state.status === 'error' ? 'alert' : 'status'}
+      aria-live={state.status === 'error' ? 'assertive' : 'polite'}
+    >
       {state.status === 'available' ? (
         <>
           <div className="v15-update-text">
@@ -182,16 +190,49 @@ export function UpdateBanner(props: UpdateBannerProps) {
           </div>
         </>
       ) : null}
+      {state.status === 'error' ? (
+        <>
+          <div className="v15-update-text">
+            <strong>업데이트를 완료하지 못했습니다</strong>
+            <span className="v15-update-sub">
+              {(state.reason && FRIENDLY_REASON[state.reason]) || state.message || '업데이트 설치 또는 다운로드 중 오류가 발생했습니다.'}
+            </span>
+          </div>
+          <div className="v15-update-actions">
+            <button type="button" className="v15-btn v15-btn--primary" onClick={onDownload} disabled={!onDownload}>
+              다시 받기
+            </button>
+            {notes}
+            <button
+              type="button"
+              className="v15-btn v15-btn--ghost"
+              onClick={() => {
+                const dismissKey = state.latestVersion ?? `error:${state.reason ?? 'unknown'}`;
+                setDismissed(dismissKey);
+                onDismiss?.(state.latestVersion);
+              }}
+            >
+              닫기
+            </button>
+          </div>
+        </>
+      ) : null}
     </div>
   );
 }
 
 const FRIENDLY_REASON: Partial<Record<AppUpdateReason, string>> = {
   'private-repo': '아직 공개되지 않은 저장소라 업데이트를 확인할 수 없습니다. 문제가 아니며, 공개 후 자동으로 확인됩니다.',
-  offline: '인터넷에 연결되어 있지 않아 확인하지 못했습니다. 연결 후 다시 확인해 주세요.',
+  offline: '인터넷에 연결할 수 없어 업데이트를 확인하지 못했습니다. 연결한 뒤 다시 확인해 주세요.',
   'rate-limit': '잠시 확인 요청이 몰렸습니다. 조금 뒤 다시 확인해 주세요.',
   'no-release': '아직 게시된 릴리스가 없습니다.',
   platform: '이 운영체제에서는 자동 설치가 지원되지 않습니다.',
+  'spawn-failed': '설치 프로그램을 실행하지 못했습니다. 파일을 다시 내려받아 시도해 주세요.',
+  'shutdown-aborted': '안전 종료가 취소되어 설치를 중단했습니다. 작업이 끝난 뒤 다시 시도해 주세요.',
+  'checksum-mismatch': '내려받은 설치 파일의 무결성 검증에 실패했습니다. 안전을 위해 다시 받아 주세요.',
+  'checksum-missing': '설치 파일 검증 정보를 찾지 못했습니다. 잠시 후 다시 받아 주세요.',
+  'download-failed': '설치 파일을 내려받지 못했습니다. 네트워크 연결을 확인한 뒤 다시 받아 주세요.',
+  'file-missing': '내려받은 설치 파일을 찾을 수 없습니다. 다시 받아 주세요.',
 };
 
 function formatChecked(iso: string | null): string {

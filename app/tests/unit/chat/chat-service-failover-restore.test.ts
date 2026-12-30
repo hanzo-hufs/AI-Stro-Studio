@@ -180,7 +180,10 @@ describe('REQ-2 Head 대행 복원', () => {
     expect(acting.cli).toBe('claude');
     expect(acting.start).toHaveBeenCalledWith(expect.objectContaining({ selection: { model: 'claude-sonnet-5-5', effort: 'high' }, resume: null }));
     expect(app.service.roleRuntime(PID, 'role-0')).toMatchObject({ cli: 'claude', actingSessionKey: 'head-acting:claude', originalCli: 'codex', sessionId: r.sessionId });
-    expect(acting.sendTurn).toHaveBeenCalledWith([{ type: 'text', text: '[취임 인계 브리프]' }], 'handover');
+    expect(acting.sendTurn).toHaveBeenCalledWith([
+      { type: 'text', text: expect.stringContaining('현재 Head 권한대행이다') },
+      { type: 'text', text: '[취임 인계 브리프]' },
+    ], 'handover');
     const notices = (await app.history('role-0')).filter((item) => item.kind === 'notice').map((item) => (item as { text: string }).text);
     expect(notices.some((text) => text.includes('재시작 뒤 권한대행 복원'))).toBe(true);
     expect(app.records).toContainEqual(expect.objectContaining({ action: 'failover-swap', cli: 'claude', rank: 'Head', reason: 'restart-restore' }));

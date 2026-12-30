@@ -30,12 +30,71 @@ export function parseRecommended(text: string | null): { readonly model: string 
   return { model: m ? m : null, effort: e ? e : null };
 }
 
+const PROVIDER_SLUG_PREFIX_RE = /^(?:claude|anthropic|openai|google|xai|deepseek|github)[-_ ]+/i;
+
+/** CLI 슬러그(`claude-sonnet-5-6`)와 UI 표시명(`Sonnet 5.6`)을 비교 가능한 정규화 형태로 변환한다. */
+function normalizeModelKey(raw: string): string {
+  const trimmed = raw.trim().toLowerCase();
+  const withoutParens = trimmed.replace(/\([^)]*\)/g, ' ');
+  // 숫자-숫자 버전 구분자(5-6 → 5.6, 6-2 → 6.2)를 점으로 통일
+  const versionFixed = withoutParens.replace(/(\d)-(\d)/g, '$1.$2');
+  // 공백·하이픈·언더스코어 정규화
+  return versionFixed.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function stripProviderPrefix(normalized: string): string {
+  return normalized.replace(PROVIDER_SLUG_PREFIX_RE, '').trim();
+}
+
+function modelMatchScore(candidate: string, wantRaw: string): number {
+  const candLower = candidate.trim().toLowerCase();
+  const wantLower = wantRaw.trim().toLowerCase();
+  if (candLower === wantLower) return 100;
+  if (candLower.startsWith(wantLower)) return 90;
+
+  const candNorm = normalizeModelKey(candidate);
+  const wantNorm = normalizeModelKey(wantRaw);
+  const candCore = stripProviderPrefix(candNorm);
+  const wantCore = stripProviderPrefix(wantNorm);
+
+  if (candNorm === wantNorm || (candCore !== '' && candCore === wantCore)) return 85;
+  if (candNorm.startsWith(wantNorm) || (wantCore !== '' && candCore.startsWith(wantCore))) return 80;
+  if (wantNorm.startsWith(candNorm) || (candCore !== '' && wantCore.startsWith(candCore))) return 75;
+
+  const wantTokens = wantCore.split(' ').filter((tok) => tok !== '' && !/^\d{8}$/.test(tok));
+  const candTokens = candCore.split(' ').filter((tok) => tok !== '');
+  if (wantTokens.length === 0 || candTokens.length === 0) return 0;
+
+  const allWantInCand = wantTokens.every((tok) => candTokens.includes(tok));
+  if (allWantInCand) return 70;
+  const allCandInWant = candTokens.every((tok) => wantTokens.includes(tok));
+  if (allCandInWant) return 65;
+
+  // 모델 패밀리 토큰(예: sonnet / opus / haiku / sol / mini / neon / carbon 등)이 같으면 부분 점수 부여
+  const wantAlpha = wantTokens.filter((tok) => /[a-z]/.test(tok) && tok !== 'gpt' && tok !== 'gemini');
+  const candAlpha = candTokens.filter((tok) => /[a-z]/.test(tok) && tok !== 'gpt' && tok !== 'gemini');
+  if (wantAlpha.length > 0 && wantAlpha.every((tok) => candAlpha.includes(tok))) {
+    const versionMatches = wantTokens.filter((tok) => /\d/.test(tok) && candTokens.includes(tok)).length;
+    return 40 + versionMatches * 10;
+  }
+  return 0;
+}
+
 export function recommendDispatchModel(cli: CliId, models: readonly string[], recommended: string | null, allowHighCost: boolean): string | null {
   const ok = (m: string) => allowHighCost || !isAutoRecommendBlocked(cli, m, 'low');
-  const want = parseRecommended(recommended).model?.toLowerCase();
+  const want = parseRecommended(recommended).model;
   if (want) {
-    const hit = models.find((m) => m.toLowerCase().startsWith(want) && ok(m));
-    if (hit) return hit;
+    let bestModel: string | null = null;
+    let bestScore = 0;
+    for (const m of models) {
+      if (!ok(m)) continue;
+      const score = modelMatchScore(m, want);
+      if (score > bestScore) {
+        bestScore = score;
+        bestModel = m;
+      }
+    }
+    if (bestModel !== null) return bestModel;
   }
   if (cli === 'codex') {
     const sol = models.find((m) => m.toLowerCase().startsWith('gpt-6.2 sol') && ok(m));

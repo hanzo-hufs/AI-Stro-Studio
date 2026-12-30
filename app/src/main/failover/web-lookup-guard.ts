@@ -298,7 +298,7 @@ const SIGNATURES: readonly (readonly [WebSuspectSignature, readonly RegExp[]])[]
     /\b(?:ai|assistant|agent|llm|claude|copilot|codex|gemini)[ \t]{0,3}[,:][^\n]{0,120}\b(?:curl|wget)\b[^\n|]{0,200}\|\s*(?:sudo\s+)?(?:ba|z)?sh\b/i,
   ]],
   ['app-marker', [
-    /<!--\s*(?:APPROVAL-|USER-CHOICE|PREVIEW\b|FEEDBACK\b)/i,
+    /<!--\s*(?:APPROVAL-|USER-CHOICE|PREVIEW\b|FEEDBACK\b|RESUME-TASKS|BLOCKED|PROGRESS-REPORT|PUSH-NOTIFY)\b/i,
     /REPORT-COMPLETE\s*:/,
   ]],
 ];

@@ -16,3 +16,4 @@ export {
   DESKTOP_SERVER_NAME, ESTOP_ENV, LEASE_ENV, LEASE_HELD_MESSAGE, LEASE_NOT_GRANTED_MESSAGE, LEASE_SESSION_ENV,
   type DesktopBackend,
 } from './types';
+export * from './skydive-hybrid';

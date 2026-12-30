@@ -4,7 +4,69 @@
  */
 
 /* 개편 카드 (시안 A: org-restructure-ui-A-chat-card.html) */
-.org-restructure-card { border-color: var(--accent); gap: 10px; }
+.org-restructure-card { position: relative; border-color: var(--accent); gap: 10px; }
+.org-restructure-body { display: flex; flex-direction: column; gap: 10px; transition: filter 0.2s ease, opacity 0.2s ease; }
+.org-restructure-body.is-blurred {
+  filter: blur(6px);
+  opacity: 0.45;
+  pointer-events: none;
+  user-select: none;
+}
+.org-scheduled-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--bg-stage) 58%, transparent);
+}
+.org-scheduled-overlay-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+  max-width: 360px;
+  width: 100%;
+  padding: 16px 18px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--accent);
+  background: var(--bg-elevated);
+  box-shadow: var(--stage-shadow);
+}
+.org-scheduled-overlay-badge { align-self: center; }
+.org-scheduled-overlay-title {
+  margin: 0;
+  font-size: var(--fs-md);
+  font-weight: var(--fw-bold);
+  color: var(--text-primary);
+  line-height: 1.45;
+}
+.org-scheduled-overlay-summary { margin: 0; overflow-wrap: anywhere; }
+.org-scheduled-overlay-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+.org-scheduled-reveal-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line-strong);
+  background: var(--bg-elevated);
+}
+@media (prefers-reduced-motion: reduce) {
+  .org-restructure-body { transition: none; }
+}
 .org-tag { color: var(--accent); font-size: var(--fs-xs); font-weight: var(--fw-semibold); letter-spacing: 0.04em; }
 .org-title { margin: 0; font-size: var(--fs-lg); font-weight: var(--fw-bold); color: var(--text-primary); overflow-wrap: anywhere; }
 .org-reason { margin: 0; }

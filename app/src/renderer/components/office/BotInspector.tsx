@@ -369,6 +369,7 @@ export function BotInspector({
                 plans={plans}
                 disabled={session.sessionId === null}
                 dynamicModels={dynamicModelsByCli?.[role.cli]}
+                deepseekRawPlanLabel={role.cli === 'deepseek' ? quota?.rawPlanLabel : undefined}
                 onRequest={(to) => onModelSwitch(session.key, to)}
               />
             </div>

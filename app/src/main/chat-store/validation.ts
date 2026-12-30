@@ -79,7 +79,7 @@ export const itemSchema = z.discriminatedUnion('kind', [
     ...turn, kind: z.literal('approval'), title: z.string(),
     approvalKind: z.enum(['command', 'file-change', 'permissions', 'tool', 'question']),
     outcome: z.enum(['allow-once', 'allow-session', 'deny', 'cancel', 'expired']),
-    decidedBy: z.enum(['user-click', 'proactive-policy', 'head-delegate', 'full-access']).optional(),
+    decidedBy: z.enum(['user-click', 'proactive-policy', 'head-delegate', 'full-access', 'custom-permission']).optional(),
   }),
   z.object({
     ...turn, kind: z.literal('turn-end'), stopReason: z.enum(['end_turn', 'interrupted', 'max_tokens', 'refusal', 'other']),

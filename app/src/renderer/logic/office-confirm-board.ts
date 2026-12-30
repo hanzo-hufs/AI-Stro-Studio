@@ -33,15 +33,22 @@ interface ConfirmSources {
 }
 
 export function collectPendingConfirmations(props: ConfirmSources) {
-  const tools = props.sessions.flatMap((session) => (props.chats[session.key]?.items ?? [])
-    .filter((item): item is ApprovalViewItem => item.kind === 'approval' && item.outcome === null)
-    .map((approval) => ({ session, approval })));
+  // TASK-527(REQ-1): 종료됐거나 연결되지 않은 세션에는 승인 응답을 보낼 수 없다 — 과거 기록에 남은 미결 승인은 세지 않는다.
+  const tools = props.sessions.flatMap((session) => {
+    const view = props.chats[session.key];
+    if (view === undefined || session.sessionId === null || view.exited || view.state === 'EXITED') return [];
+    return view.items
+      .filter((item): item is ApprovalViewItem => item.kind === 'approval' && item.outcome === null)
+      .map((approval) => ({ session, approval }));
+  });
   // TASK-227: 원래 Head 슬롯과 권한대행 슬롯 중 한쪽에만 답이 도착해도 같은 질문 번호 카드는 양쪽에서 답변됨으로 본다.
   const headKeys = props.sessions.filter((session) => session.role?.rank === 'Head').map((session) => session.key);
   const answerChats = withPeerReplies(props.chats, headKeys);
   const choices = props.sessions.flatMap((session) => pendingUserChoices(answerChats[session.key])
     .map(({ turnId, choice }) => ({ session, turnId, choice })));
-  const switches = props.switches.filter(needsSwitchApproval);
+  // TASK-527(REQ-1): 묶인 세션이 하나라도 있으면 현재 프로젝트 세션의 전환 요청만 센다(타 프로젝트·종료 세션의 유령 숫자 차단).
+  const activeSessionIds = new Set(props.sessions.flatMap((session) => session.sessionId === null ? [] : [session.sessionId]));
+  const switches = props.switches.filter((item) => needsSwitchApproval(item) && (activeSessionIds.size === 0 || activeSessionIds.has(item.sessionId)));
   const takeovers = Object.values(props.roleFailovers).filter((state) => state.status === 'takeover-pending');
   const retirements = props.retirements.filter((request) => !['done', 'rejected', 'cancelled'].includes(request.phase));
   return { tools, choices, gates: props.gates, switches, takeovers, issued: props.issued, proposals: props.roleProposals, retirements };

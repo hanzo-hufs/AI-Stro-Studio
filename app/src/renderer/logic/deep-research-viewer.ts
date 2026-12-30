@@ -10,6 +10,46 @@ export interface ResearchCitation {
   readonly kind: 'url' | 'file';
 }
 
+export interface DeepResearchCitationCollapseInput {
+  readonly alwaysOnDeepResearch: boolean;
+  readonly oneShotDeepResearch: boolean;
+}
+
+const ONE_SHOT_DEEP_RESEARCH_NEGATIVE_RE = /(?:딥\s*리서치\s*(?:끄고|끄고서|없이|말고|제외|안\s*쓰고|사용\s*안|하지\s*말고|금지)|(?:without|no|disable|turn\s+off)\s+deep[\s-]?research|deep[\s-]?research\s+(?:off|disabled))/i;
+const ONE_SHOT_DEEP_RESEARCH_TRIGGER_RE = /딥\s*리서치|deep[\s-]?research/i;
+
+/**
+ * 상시 딥리서치 설정으로 생성된 답변만 출처 목록을 기본 접힘 상태로 표시한다.
+ * 1회성 딥리서치 호출(`oneShotDeepResearch === true`)은 기본 펼침 상태를 유지한다.
+ */
+export function shouldCollapseDeepResearchCitations({
+  alwaysOnDeepResearch,
+  oneShotDeepResearch,
+}: DeepResearchCitationCollapseInput): boolean {
+  return alwaysOnDeepResearch === true && oneShotDeepResearch !== true;
+}
+
+/** 사용자 질문 본문에 1회성 딥리서치 호출 문구가 명시되어 있는지 판정한다(부정 문구 제외). */
+export function hasOneShotDeepResearchTrigger(userBody: string): boolean {
+  if (!userBody || ONE_SHOT_DEEP_RESEARCH_NEGATIVE_RE.test(userBody)) return false;
+  return ONE_SHOT_DEEP_RESEARCH_TRIGGER_RE.test(userBody);
+}
+
+/** 턴 메타와 현재 상시 딥리서치 설정을 조합해 출처 카드의 기본 접힘 여부를 계산한다. */
+export function resolveTurnCitationsCollapsed(params: {
+  readonly deepResearchMode?: boolean;
+  readonly userProtocolApplied?: boolean;
+  readonly userBody?: string;
+}): boolean {
+  const oneShotDeepResearch = hasOneShotDeepResearchTrigger(params.userBody ?? '');
+  const alwaysOnDeepResearch = params.deepResearchMode === true
+    || (params.userProtocolApplied === true && !oneShotDeepResearch);
+  return shouldCollapseDeepResearchCitations({
+    alwaysOnDeepResearch,
+    oneShotDeepResearch,
+  });
+}
+
 const MAX_CITATIONS = 30;
 const MAX_RESEARCH_INPUT_CHARS = 200_000;
 const MAX_RESEARCH_LINE_CHARS = 2_000;

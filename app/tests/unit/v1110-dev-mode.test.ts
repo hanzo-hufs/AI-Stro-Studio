@@ -418,7 +418,7 @@ describe('v1.11.0 developer mode core security engine', () => {
         devModeEnabled: false,
       }),
     );
-    expect(cardHtml).toContain('1클릭 예외 적용');
+    expect(cardHtml).toContain('예외 바로 적용');
     expect(cardHtml).toContain('disabled=""');
     expect(cardHtml).toContain('개발자 모드가 꺼져 있어 적용할 수 없습니다');
   });

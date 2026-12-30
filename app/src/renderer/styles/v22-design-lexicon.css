@@ -1,0 +1,1568 @@
+/**
+ * 디자인·전문 용어 실시간 도우미 (Design Lexicon) 공용 스타일시트 (PC · 태블릿 · 모바일).
+ * DEC-33 준수: 인라인 style= 0건, 하드코딩 색상 대신 tokens.css 변수 상속 (Nocturne / Paper 공용).
+ */
+
+/* ── 설정 화면: 9팩 아코디언 체크박스 칩 그리드 (PC SettingsView · 원격 RemotePcSettingsSection 공용) ── */
+.dlx-pack-accordion {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.2s ease, opacity 0.2s ease;
+  opacity: 0;
+}
+
+.dlx-pack-accordion.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.dlx-pack-accordion-inner {
+  overflow: hidden;
+}
+
+.dlx-pack-panel {
+  --bg: var(--bg-stage);
+  --surface: var(--bg-elevated);
+  --surface-2: var(--bg-card);
+  --border: var(--line-strong);
+  --text: var(--text-primary);
+  --muted: var(--text-muted);
+  margin-top: 10px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background-color: var(--bg-card);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dlx-pack-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dlx-pack-count {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.dlx-pack-quick-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.dlx-pack-quick-btn {
+  min-height: 30px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.dlx-pack-quick-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.dlx-pack-quick-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.dlx-pack-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dlx-pack-group-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+  letter-spacing: 0.02em;
+}
+
+.dlx-pack-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.dlx-pack-panel.is-remote .dlx-pack-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+@media (min-width: 600px) {
+  .dlx-pack-panel.is-remote .dlx-pack-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.dlx-pack-chip {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.dlx-pack-chip.is-checked {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+}
+
+.dlx-pack-chip.is-disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.dlx-pack-chip input[type="checkbox"] {
+  margin-top: 2px;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+}
+
+.dlx-pack-chip-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.dlx-pack-chip-label {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--text);
+}
+
+.dlx-pack-chip-meta {
+  font-size: 10.5px;
+  line-height: 1.25;
+  color: var(--muted);
+}
+
+.dlx-pack-empty-hint {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px dashed var(--border);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+/* ── 입력창 상단 공용 제안 칩 바 (PC · 태블릿 · 모바일) ── */
+.dlx-anchor-wrap {
+  position: relative;
+  width: 100%;
+}
+
+.dlx-chip-bar {
+  --bg: var(--bg-stage);
+  --surface: var(--bg-elevated);
+  --surface-2: var(--bg-card);
+  --border: var(--line-strong);
+  --text: var(--text-primary);
+  --muted: var(--text-muted);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  margin-bottom: 6px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line-strong));
+  background-color: var(--bg-elevated);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.dlx-chip-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.dlx-chip-bar-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.dlx-chip-list {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.dlx-chip-item {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: var(--surface);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.dlx-chip-item.is-active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+}
+
+.dlx-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.dlx-chip-count {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.dlx-chip-dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  min-height: 30px;
+  border: 0;
+  border-left: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.dlx-chip-dismiss:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+
+.dlx-bar-dismiss-all {
+  flex-shrink: 0;
+  min-height: 28px;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.dlx-bar-dismiss-all:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+
+/* 모바일·태블릿 컴팩트 칩 바: 최소 44px 터치 타겟 보장 */
+.dlx-chip-bar.is-touch {
+  padding: 4px 8px;
+}
+
+.dlx-chip-bar.is-touch .dlx-chip-btn {
+  min-height: 40px;
+  padding: 6px 11px;
+  font-size: 12.5px;
+}
+
+.dlx-chip-bar.is-touch .dlx-chip-dismiss {
+  width: 36px;
+  min-height: 40px;
+}
+
+.dlx-chip-bar.is-touch .dlx-bar-dismiss-all {
+  min-height: 40px;
+  padding: 4px 10px;
+}
+
+/* ── PC · 태블릿 공용 앵커 Popover (1줄 슬림 뷰포트 + 불투명 유색 테마 배경) ── */
+.dlx-popover {
+  --bg: var(--bg-stage);
+  --surface: var(--bg-elevated);
+  --surface-2: var(--bg-card);
+  --border: var(--line-strong);
+  --text: var(--text-primary);
+  --muted: var(--text-muted);
+  position: absolute;
+  left: 0;
+  right: auto;
+  width: min(100%, 560px);
+  bottom: calc(100% + 6px);
+  z-index: 65;
+  max-height: min(236px, 34vh);
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  border: 1px solid var(--line-strong);
+  background-color: var(--bg-elevated);
+  opacity: 1;
+  backdrop-filter: none;
+  box-shadow: var(--stage-shadow);
+  overflow: hidden;
+  container-type: inline-size;
+}
+
+.dlx-popover.is-compact {
+  max-height: min(224px, 32vh);
+}
+
+.dlx-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line-hair);
+  background-color: var(--bg-card);
+  flex-shrink: 0;
+}
+
+.dlx-picker-title-group {
+  display: flex;
+  flex-direction: row;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.dlx-picker-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.dlx-picker-sub {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dlx-picker-controls {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.dlx-audio-toggle {
+  min-height: 24px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background-color: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.dlx-audio-toggle.is-unmuted {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.dlx-picker-close {
+  min-width: 24px;
+  min-height: 24px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background-color: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.dlx-picker-tabs {
+  display: flex;
+  gap: 5px;
+  padding: 5px 10px 0;
+  background-color: var(--bg-elevated);
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex-shrink: 0;
+}
+
+.dlx-picker-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.dlx-picker-tab {
+  min-height: 24px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background-color: var(--bg-card);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.dlx-picker-tab.is-active {
+  border-color: var(--accent);
+  color: var(--accent);
+  background-color: color-mix(in srgb, var(--accent) 14%, var(--bg-card));
+}
+
+.dlx-picker-body {
+  padding: 6px 10px;
+  max-height: 146px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-snap-type: y proximity;
+  scrollbar-width: thin;
+  background-color: var(--bg-elevated);
+  flex: 1 1 auto;
+}
+
+.dlx-picker-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 10px;
+  border-top: 1px solid var(--line-hair);
+  font-size: 10.5px;
+  color: var(--text-muted);
+  background-color: var(--bg-card);
+  flex-shrink: 0;
+}
+
+/* ── 모바일 전용 스와이프 Bottom Sheet (1줄 슬림 뷰포트 + 불투명 유색 테마 배경) ── */
+.dlx-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: color-mix(in srgb, var(--bg-shell) 62%, transparent);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.dlx-sheet {
+  --bg: var(--bg-stage);
+  --surface: var(--bg-elevated);
+  --surface-2: var(--bg-card);
+  --border: var(--line-strong);
+  --text: var(--text-primary);
+  --muted: var(--text-muted);
+  width: 100%;
+  max-width: 560px;
+  max-height: min(296px, 42vh);
+  display: flex;
+  flex-direction: column;
+  border-top-left-radius: 16px;
+  border-top-right-radius: 16px;
+  border-top: 1px solid var(--line-strong);
+  background-color: var(--bg-elevated);
+  opacity: 1;
+  backdrop-filter: none;
+  box-shadow: var(--stage-shadow);
+  overflow: hidden;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.dlx-sheet .dlx-picker-body {
+  max-height: 158px;
+}
+
+.dlx-sheet-handle-area {
+  display: flex;
+  justify-content: center;
+  padding: 7px 0 3px;
+  touch-action: none;
+  background-color: var(--bg-card);
+}
+
+.dlx-sheet-handle {
+  width: 36px;
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text-muted) 55%, transparent);
+}
+
+.dlx-sheet .dlx-picker-close,
+.dlx-sheet .dlx-audio-toggle {
+  min-height: 36px;
+  min-width: 36px;
+}
+
+/* ── 공용 카드 그리드 & 카드 (1줄 맞춤 슬림 카드) ── */
+.dlx-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+@container (max-width: 479px) {
+  .dlx-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.dlx-grid.is-mobile {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.dlx-card {
+  display: flex;
+  flex-direction: column;
+  border-radius: 9px;
+  border: 1px solid var(--line-hair);
+  background-color: var(--bg-card);
+  overflow: hidden;
+  text-align: left;
+  scroll-snap-align: start;
+  transition: border-color 0.14s ease, transform 0.14s ease;
+}
+
+.dlx-card:hover,
+.dlx-card.is-focused {
+  border-color: var(--accent);
+}
+
+.dlx-card-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 7px 4px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  width: 100%;
+  min-height: 40px;
+}
+
+.dlx-card-preview-box {
+  height: 44px;
+  border-radius: 6px;
+  border: 1px solid var(--line-hair);
+  background-color: var(--bg-stage);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  position: relative;
+}
+
+.dlx-card-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dlx-card-en {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--accent);
+  line-height: 1.15;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dlx-card-summary {
+  font-size: 10px;
+  color: var(--text-muted);
+  line-height: 1.25;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.dlx-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 0 7px 5px;
+}
+
+.dlx-card-append-btn,
+.dlx-card-play-btn {
+  min-height: 22px;
+  padding: 1px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--line-strong);
+  background-color: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.dlx-card-append-btn:hover,
+.dlx-card-play-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.dlx-card-play-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* ── 라이브 CSS/SVG 프리뷰 공통 + IntersectionObserver 가시 카드 애니메이션 게이트 ── */
+.dlx-preview {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  color: var(--text);
+}
+
+.dlx-preview svg {
+  width: 92%;
+  height: 86%;
+  display: block;
+}
+
+.dlx-pv-dots {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+}
+
+.dlx-pv-dots span {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.dlx-card[data-in-view="true"] .dlx-pv-dots span {
+  animation: dlx-bounce 1.1s infinite ease-in-out;
+}
+.dlx-card[data-in-view="true"] .dlx-pv-dots span:nth-child(2) { animation-delay: 0.16s; }
+.dlx-card[data-in-view="true"] .dlx-pv-dots span:nth-child(3) { animation-delay: 0.32s; }
+
+.dlx-pv-pulse {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.dlx-card[data-in-view="true"] .dlx-pv-pulse {
+  animation: dlx-pulse 1.5s infinite ease-in-out;
+}
+
+.dlx-pv-bar-track {
+  width: 76%;
+  height: 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--muted) 25%, transparent);
+  overflow: hidden;
+  position: relative;
+}
+
+.dlx-pv-bar-fill {
+  width: 38%;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+.dlx-card[data-in-view="true"] .dlx-pv-bar-fill {
+  animation: dlx-slide 1.4s infinite ease-in-out;
+}
+
+.dlx-pv-skeleton {
+  width: 82%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dlx-pv-skeleton-line {
+  height: 8px;
+  border-radius: 4px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--muted) 22%, transparent) 25%,
+    color-mix(in srgb, var(--accent) 34%, transparent) 50%,
+    color-mix(in srgb, var(--muted) 22%, transparent) 75%
+  );
+  background-size: 200% 100%;
+}
+
+.dlx-pv-skeleton-line.is-short {
+  width: 62%;
+}
+
+.dlx-card[data-in-view="true"] .dlx-pv-skeleton-line {
+  animation: dlx-shimmer 1.6s infinite linear;
+}
+
+.dlx-pv-shimmer-text {
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  background: linear-gradient(90deg, var(--muted) 20%, var(--accent) 50%, var(--muted) 80%);
+  background-size: 200% auto;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.dlx-card[data-in-view="true"] .dlx-pv-shimmer-text {
+  animation: dlx-shimmer 1.6s infinite linear;
+}
+
+.dlx-pv-orbit {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--muted) 30%, transparent);
+  border-top-color: var(--accent);
+}
+
+.dlx-card[data-in-view="true"] .dlx-pv-orbit {
+  animation: dlx-spin 1s infinite linear;
+}
+
+/* 스타일·컨셉 미니 칩들 (토큰+대비 보존) */
+.dlx-pv-glass {
+  width: 82%;
+  height: 36px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--text) 35%, transparent);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 28%, transparent), color-mix(in srgb, var(--surface) 60%, transparent));
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.dlx-pv-brutal {
+  padding: 5px 12px;
+  border: 2.5px solid var(--text);
+  background: var(--accent);
+  color: var(--bg);
+  font-size: 10.5px;
+  font-weight: 800;
+  box-shadow: 3px 3px 0 var(--text);
+}
+
+.dlx-pv-clay {
+  padding: 6px 14px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--accent) 26%, var(--surface));
+  box-shadow: inset -2px -2px 5px rgba(0, 0, 0, 0.18), inset 2px 2px 5px rgba(255, 255, 255, 0.22);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.dlx-pv-chrome {
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, var(--muted), var(--text), var(--accent));
+  color: var(--bg);
+  font-size: 10.5px;
+  font-weight: 800;
+}
+
+.dlx-pv-pixel {
+  padding: 5px 10px;
+  border: 2px solid var(--accent);
+  font-family: monospace;
+  font-size: 11px;
+  font-weight: 700;
+  box-shadow: 2px 0 0 var(--accent), -2px 0 0 var(--accent);
+}
+
+.dlx-pv-particles {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+.dlx-pv-particles span {
+  position: absolute;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0.75;
+}
+
+.dlx-pv-particles span:nth-child(1) { left: 20%; top: 55%; }
+.dlx-pv-particles span:nth-child(2) { left: 45%; top: 30%; }
+.dlx-pv-particles span:nth-child(3) { left: 72%; top: 52%; }
+.dlx-pv-particles span:nth-child(4) { left: 60%; top: 24%; }
+
+.dlx-card[data-in-view="true"] .dlx-pv-particles span {
+  animation: dlx-float 2s infinite ease-in-out;
+}
+.dlx-card[data-in-view="true"] .dlx-pv-particles span:nth-child(2) { animation-delay: 0.35s; }
+.dlx-card[data-in-view="true"] .dlx-pv-particles span:nth-child(3) { animation-delay: 0.7s; }
+
+/* ── 앱 속 모션 20종 신규 프리뷰 (DEC-33: HEX 0건 · tokens.css 변수 + 가시 카드 애니메이션 게이트) ── */
+.dlx-pv-pull-spin {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.dlx-card[data-in-view="true"] .dlx-pv-pull-spin {
+  animation: dlx-spin 1.1s infinite linear;
+}
+
+.dlx-card[data-in-view="true"] .dlx-pv-pull-card {
+  animation: dlx-pull-drop 1.8s infinite ease-in-out;
+}
+
+.dlx-pv-typing-bubble {
+  padding: 8px 14px;
+  border-radius: 14px 14px 14px 4px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
+
+.dlx-pv-det-wrap {
+  width: 84%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dlx-pv-det-track {
+  flex: 1 1 auto;
+  height: 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--muted) 26%, transparent);
+  overflow: hidden;
+}
+
+.dlx-pv-det-fill {
+  width: 75%;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transform-origin: left center;
+}
+
+.dlx-card[data-in-view="true"] .dlx-pv-det-fill {
+  animation: dlx-det-fill 2.2s infinite ease-in-out;
+}
+
+.dlx-pv-det-label {
+  font-size: 10px;
+  font-weight: 800;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.dlx-pv-scroll-frame {
+  width: 78%;
+  height: 44px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.dlx-pv-scroll-bar {
+  height: 3.5px;
+  width: 68%;
+  background: var(--accent);
+  transform-origin: left center;
+}
+
+.dlx-card[data-in-view="true"] .dlx-pv-scroll-bar {
+  animation: dlx-scroll-fill 2.2s infinite ease-in-out;
+}
+
+.dlx-pv-scroll-lines {
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.dlx-pv-scroll-lines span {
+  height: 4px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--muted) 35%, transparent);
+}
+
+.dlx-pv-scroll-lines span:nth-child(2) {
+  width: 74%;
+}
+
+.dlx-pv-scroll-lines span:nth-child(3) {
+  width: 56%;
+}
+
+.dlx-card[data-in-view="true"] .dlx-pv-scroll-lines {
+  animation: dlx-scroll-shift 2.2s infinite ease-in-out;
+}
+
+.dlx-card[data-in-view="true"] .dlx-pv-snackbar-bar {
+  animation: dlx-snackbar-rise 2.4s infinite ease-in-out;
+}
+
+.dlx-pv-check-path {
+  stroke-dasharray: 32;
+  stroke-dashoffset: 0;
+}
+
+.dlx-card[data-in-view="true"] .dlx-pv-check-path {
+  animation: dlx-check-draw 1.8s infinite ease-in-out;
+}
+
+.dlx-pv-shake-box {
+  width: 74%;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1.5px solid var(--sem-danger, var(--accent));
+  background: var(--sem-danger-bg, var(--accent-soft));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.dlx-pv-shake-dots {
+  font-size: 13px;
+  letter-spacing: 0.14em;
+  color: var(--text);
+}
+
+.dlx-pv-shake-mark {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--sem-danger, var(--accent));
+  color: var(--bg);
+  font-size: 10px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dlx-card[data-in-view="true"] .dlx-pv-shake-box {
+  animation: dlx-shake-x 1.6s infinite ease-in-out;
+}
+
+.dlx-pv-heart-pop,
+.dlx-pv-heart-sparks,
+.dlx-pv-dtap-heart,
+.dlx-pv-dtap-ring,
+.dlx-pv-bookmark-icon,
+.dlx-pv-notif-badge,
+.dlx-pv-checkbox-box,
+.dlx-pv-radio-dot {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.dlx-card[data-in-view="true"] .dlx-pv-heart-pop {
+  animation: dlx-pop-scale 1.6s infinite ease-in-out;
+}
+
+.dlx-card[data-in-view="true"] .dlx-pv-heart-sparks {
+  animation: dlx-spark-burst 1.6s infinite ease-out;
+}
+
+.dlx-card[data-in-view="true"] .dlx-pv-dtap-heart {
+  animation: dlx-dtap-pop 1.9s infinite ease-in-out;
+}
+
+.dlx-card[data-in-view="true"] .dlx-pv-dtap-ring {
+  animation: dlx-dtap-ring 1.9s infinite ease-out;
+}
+
+.dlx-card[data-in-view="true"] .dlx-pv-bookmark-icon {
+  animation: dlx-bookmark-hop 1.7s infinite ease-in-out;
+}
+
+.dlx-pv-stars {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.dlx-pv-star-item {
+  width: 16px;
+  height: 16px;
+}
+
+.dlx-card[data-in-view="true"] .dlx-pv-star-item.is-filled {
+  animation: dlx-star-twinkle 1.8s infinite ease-in-out;
+}
+.dlx-card[data-in-view="true"] .dlx-pv-star-item.is-filled:nth-child(2) { animation-delay: 0.14s; }
+.dlx-card[data-in-view="true"] .dlx-pv-star-item.is-filled:nth-child(3) { animation-delay: 0.28s; }
+.dlx-card[data-in-view="true"] .dlx-pv-star-item.is-filled:nth-child(4) { animation-delay: 0.42s; }
+
+.dlx-pv-num-pill {
+  padding: 5px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-family: var(--font-mono, monospace);
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  line-height: 18px;
+}
+
+.dlx-pv-num-window {
+  display: inline-block;
+  height: 18px;
+  overflow: hidden;
+}
+
+.dlx-pv-num-reel {
+  display: flex;
+  flex-direction: column;
+  line-height: 18px;
+}
+
+.dlx-card[data-in-view="true"] .dlx-pv-num-reel {
+  animation: dlx-num-roll 2.1s infinite ease-in-out;
+}
+
+.dlx-pv-wishlist-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1.4px solid var(--sem-danger, var(--accent));
+  background: var(--sem-danger-bg, var(--accent-soft));
+  color: var(--sem-danger, var(--accent));
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.dlx-pv-wishlist-heart {
+  font-size: 12px;
+  line-height: 1;
+}
+
+.dlx-card[data-in-view="true"] .dlx-pv-wishlist-btn {
+  animation: dlx-wishlist-toggle 2.2s infinite ease-in-out;
+}
+
+.dlx-card[data-in-view="true"] .dlx-pv-notif-badge {
+  animation: dlx-pop-scale 1.8s infinite ease-in-out;
+}
+
+.dlx-pv-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--sem-danger, var(--accent));
+  color: var(--bg);
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+}
+
+.dlx-pv-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--bg);
+}
+
+.dlx-card[data-in-view="true"] .dlx-pv-live-dot {
+  animation: dlx-pulse 1.2s infinite ease-in-out;
+}
+
+/* ── 상태 표시 4종 프리뷰 (Status Dot · Status Indicator · Presence · Status Badge/Pill) ── */
+.dlx-pv-status-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dlx-pv-sdot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background-color: var(--sem-neutral, var(--text-muted));
+}
+
+.dlx-pv-sdot.is-ok {
+  background-color: var(--sem-success, var(--st-done));
+}
+
+.dlx-pv-sdot.is-warn {
+  background-color: var(--sem-caution, var(--st-warn));
+}
+
+.dlx-pv-sdot.is-err {
+  background-color: var(--sem-danger, var(--st-err));
+}
+
+.dlx-pv-sdot.is-run {
+  background-color: var(--sem-progress, var(--st-run));
+}
+
+.dlx-card[data-in-view="true"] .dlx-pv-status-dots .dlx-pv-sdot.is-ok {
+  animation: dlx-pulse 1.8s infinite ease-in-out;
+}
+
+.dlx-pv-status-ind {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line-hair);
+  background-color: var(--bg-card);
+}
+
+.dlx-pv-status-beacon {
+  position: relative;
+  width: 12px;
+  height: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dlx-pv-status-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background-color: var(--sem-success, var(--st-done));
+  opacity: 0.35;
+}
+
+.dlx-pv-status-core {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: var(--sem-success, var(--st-done));
+  position: relative;
+}
+
+.dlx-card[data-in-view="true"] .dlx-pv-status-ring {
+  animation: dlx-status-ping 1.6s infinite ease-out;
+}
+
+.dlx-pv-status-label {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.dlx-pv-presence-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dlx-pv-avatar {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1px solid var(--line-strong);
+  background-color: var(--bg-elevated);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dlx-pv-avatar-glyph {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.dlx-pv-presence-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid var(--bg-stage);
+}
+
+.dlx-pv-presence-dot.is-online {
+  background-color: var(--sem-success, var(--st-done));
+}
+
+.dlx-pv-presence-dot.is-away {
+  background-color: var(--sem-caution, var(--st-warn));
+}
+
+.dlx-pv-presence-dot.is-busy {
+  background-color: var(--sem-danger, var(--st-err));
+}
+
+.dlx-pv-status-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.dlx-pv-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 700;
+  border: 1px solid var(--line-hair);
+}
+
+.dlx-pv-status-pill .dlx-pv-sdot {
+  width: 6px;
+  height: 6px;
+}
+
+.dlx-pv-status-pill.is-ok {
+  background-color: var(--sem-success-bg, var(--st-done-bg));
+  border-color: var(--sem-success, var(--st-done));
+  color: var(--sem-success, var(--st-done));
+}
+
+.dlx-pv-status-pill.is-run {
+  background-color: var(--sem-progress-bg, var(--st-run-bg));
+  border-color: var(--sem-progress, var(--st-run));
+  color: var(--sem-progress, var(--st-run));
+}
+
+.dlx-pv-switch-track {
+  width: 46px;
+  height: 24px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--accent);
+  display: flex;
+  align-items: center;
+}
+
+.dlx-pv-switch-knob {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--bg);
+  transform: translateX(22px);
+}
+
+.dlx-card[data-in-view="true"] .dlx-pv-switch-track {
+  animation: dlx-switch-bg 2.2s infinite ease-in-out;
+}
+
+.dlx-card[data-in-view="true"] .dlx-pv-switch-knob {
+  animation: dlx-switch-slide 2.2s infinite ease-in-out;
+}
+
+.dlx-card[data-in-view="true"] .dlx-pv-checkbox-box {
+  animation: dlx-pop-scale 1.9s infinite ease-in-out;
+}
+
+.dlx-pv-checkbox-mark {
+  stroke-dasharray: 24;
+  stroke-dashoffset: 0;
+}
+
+.dlx-card[data-in-view="true"] .dlx-pv-checkbox-mark {
+  animation: dlx-check-draw 1.9s infinite ease-in-out;
+}
+
+.dlx-card[data-in-view="true"] .dlx-pv-radio-dot {
+  animation: dlx-radio-grow 2s infinite ease-in-out;
+}
+
+.dlx-pv-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1.2px solid var(--border);
+  background: var(--surface);
+}
+
+.dlx-pv-stepper-btn {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dlx-pv-stepper-val {
+  min-width: 14px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.dlx-card[data-in-view="true"] .dlx-pv-stepper-btn.is-plus {
+  animation: dlx-pop-scale 1.8s infinite ease-in-out;
+}
+
+.dlx-card[data-in-view="true"] .dlx-pv-stepper-val {
+  animation: dlx-stepper-bump 1.8s infinite ease-in-out;
+}
+
+.dlx-pv-page-dots {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dlx-pv-page-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--muted) 45%, transparent);
+}
+
+.dlx-pv-page-dot.is-active {
+  width: 22px;
+  background: var(--accent);
+}
+
+.dlx-card[data-in-view="true"] .dlx-pv-page-dot.is-active {
+  animation: dlx-page-pill 2s infinite ease-in-out;
+}
+
+.dlx-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@keyframes dlx-bounce {
+  0%, 80%, 100% { transform: translateY(0); opacity: 0.55; }
+  40% { transform: translateY(-6px); opacity: 1; }
+}
+
+@keyframes dlx-pulse {
+  0%, 100% { transform: scale(0.82); opacity: 0.6; }
+  50% { transform: scale(1.14); opacity: 1; }
+}
+
+@keyframes dlx-slide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(280%); }
+}
+
+@keyframes dlx-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+@keyframes dlx-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes dlx-float {
+  0%, 100% { transform: translateY(0); opacity: 0.45; }
+  50% { transform: translateY(-8px); opacity: 1; }
+}
+
+@keyframes dlx-pull-drop {
+  0%, 100% { transform: translateY(0); }
+  40% { transform: translateY(5px); }
+}
+
+@keyframes dlx-det-fill {
+  0% { transform: scaleX(0.18); }
+  70%, 100% { transform: scaleX(1); }
+}
+
+@keyframes dlx-scroll-fill {
+  0% { transform: scaleX(0.15); }
+  65%, 100% { transform: scaleX(1); }
+}
+
+@keyframes dlx-scroll-shift {
+  0%, 100% { transform: translateY(0); }
+  65% { transform: translateY(-4px); }
+}
+
+@keyframes dlx-snackbar-rise {
+  0%, 15% { transform: translateY(8px); opacity: 0.45; }
+  30%, 85% { transform: translateY(0); opacity: 1; }
+  100% { transform: translateY(8px); opacity: 0.45; }
+}
+
+@keyframes dlx-check-draw {
+  0%, 20% { stroke-dashoffset: 32; }
+  55%, 90% { stroke-dashoffset: 0; }
+  100% { stroke-dashoffset: 32; }
+}
+
+@keyframes dlx-shake-x {
+  0%, 55%, 100% { transform: translateX(0); }
+  10%, 30% { transform: translateX(-4px); }
+  20%, 40% { transform: translateX(4px); }
+}
+
+@keyframes dlx-pop-scale {
+  0%, 100% { transform: scale(1); }
+  30% { transform: scale(1.22); }
+  50% { transform: scale(0.94); }
+}
+
+@keyframes dlx-spark-burst {
+  0%, 100% { transform: scale(0.6); opacity: 0; }
+  35% { transform: scale(1.18); opacity: 1; }
+  65% { transform: scale(1.3); opacity: 0; }
+}
+
+@keyframes dlx-dtap-pop {
+  0%, 20%, 100% { transform: scale(0.45); opacity: 0.35; }
+  40% { transform: scale(1.16); opacity: 1; }
+  65% { transform: scale(1); opacity: 0.92; }
+}
+
+@keyframes dlx-dtap-ring {
+  0%, 20% { transform: scale(0.65); opacity: 0; }
+  45% { transform: scale(1.22); opacity: 0.85; }
+  75%, 100% { transform: scale(1.4); opacity: 0; }
+}
+
+@keyframes dlx-bookmark-hop {
+  0%, 100% { transform: translateY(0) scale(1); }
+  30% { transform: translateY(-5px) scale(1.1); }
+  55% { transform: translateY(1px) scale(0.96); }
+}
+
+@keyframes dlx-star-twinkle {
+  0%, 100% { transform: scale(1); opacity: 0.72; }
+  40% { transform: scale(1.2); opacity: 1; }
+}
+
+@keyframes dlx-num-roll {
+  0%, 22% { transform: translateY(0); }
+  42%, 64% { transform: translateY(-18px); }
+  84%, 100% { transform: translateY(-36px); }
+}
+
+@keyframes dlx-wishlist-toggle {
+  0%, 100% { opacity: 0.72; transform: scale(0.97); }
+  50% { opacity: 1; transform: scale(1.04); }
+}
+
+@keyframes dlx-switch-slide {
+  0%, 35% { transform: translateX(0); }
+  55%, 90% { transform: translateX(22px); }
+  100% { transform: translateX(0); }
+}
+
+@keyframes dlx-switch-bg {
+  0%, 35% { background: color-mix(in srgb, var(--muted) 45%, transparent); }
+  55%, 90% { background: var(--accent); }
+  100% { background: color-mix(in srgb, var(--muted) 45%, transparent); }
+}
+
+@keyframes dlx-radio-grow {
+  0%, 25% { transform: scale(0.3); opacity: 0.3; }
+  55%, 90% { transform: scale(1); opacity: 1; }
+  100% { transform: scale(0.3); opacity: 0.3; }
+}
+
+@keyframes dlx-stepper-bump {
+  0%, 100% { transform: translateY(0); }
+  30% { transform: translateY(-3px); }
+}
+
+@keyframes dlx-page-pill {
+  0%, 100% { width: 22px; opacity: 1; }
+  50% { width: 14px; opacity: 0.75; }
+}
+
+@keyframes dlx-status-ping {
+  0% { transform: scale(0.7); opacity: 0.65; }
+  75%, 100% { transform: scale(1.65); opacity: 0; }
+}
+
+/* 접근성: OS 동작 줄이기 및 앱 정적 오피스 모드 전면 존중 */
+@media (prefers-reduced-motion: reduce) {
+  .dlx-preview,
+  .dlx-preview *,
+  .dlx-pack-accordion,
+  .dlx-card {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+[data-reduced-motion="true"] .dlx-preview,
+[data-reduced-motion="true"] .dlx-preview * {
+  animation: none !important;
+  transition: none !important;
+}

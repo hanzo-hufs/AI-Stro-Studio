@@ -1,7 +1,6 @@
 /**
  * TASK-453 (REQ-3 · DEC-540):
  * 1) 화면 제어 허가 팝업 조기 닫힘 방지 (`waitForComputerUseLeaseGrant` · `remote-totp` origin)
- * 2) Discord 모달 `type: 18` → `type: 1` 자동 폴백 + 오류 삼킴 제거 (`onError` + 재시도 안내)
  * 3) `totp-store` 신규 등록 직후 30초 창 첫 검증 허용 + 동일 코드 2회차 재사용 차단
  * 4) `Studio.tsx` `ComputerUseGrantModal` `onDismiss` → `revokeComputerUseGrant()` 호출 & `DEC-33` 준수
  */
@@ -10,8 +9,6 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import type { ApprovalRequestedEvent } from '../../contracts/protocol-engine';
-import type { RemoteApprovalSettings } from '../../contracts/ipc-channels';
 import {
   createComputerUseControlGuard,
   waitForComputerUseLeaseGrant,
@@ -19,16 +16,8 @@ import {
 import { LEASE_HELD_MESSAGE, LEASE_NOT_GRANTED_MESSAGE } from '../../src/main/computer-use/types';
 import { createTotpStore } from '../../src/main/remote-approval/totp-store';
 import { decodeBase32, generateTotp } from '../../src/main/remote-approval/totp';
-import { CALLBACK_TYPE, INTERACTION_TYPE } from '../../src/main/remote-approval/discord/messages';
-import { createTransportLimits } from '../../src/main/remote-approval/discord/rate-limit';
-import { DiscordRestError } from '../../src/main/remote-approval/discord/rest';
-import { createDiscordTransport } from '../../src/main/remote-approval/discord/transport';
-import { createUnifiedTransport } from '../../src/main/remote-approval/discord/unified-transport';
 
 const T0 = 1_800_000_000_000;
-const OWNER = '111122223333444455';
-const CHANNEL = '555566667777888899';
-const APP = 'APP-1';
 
 const leaseJson = (sessionId: string, granted: boolean) => JSON.stringify({
   sessionId,
@@ -117,210 +106,6 @@ describe('waitForComputerUseLeaseGrant (REQ-1)', () => {
       granted: false,
       reason: 'origin-not-user-click',
     });
-  });
-});
-
-describe('Discord modal type 18 → type 1 fallback & error reporting (REQ-2)', () => {
-  it('unified-transport: 1차 type 18이 HTTP 400이면 type 1 ActionRow로 폴백 성공한다', async () => {
-    const settings: RemoteApprovalSettings = {
-      enabled: true,
-      allowedUserIds: [OWNER],
-      autoRejectMinutes: 30,
-      channelId: CHANNEL,
-      secondFactor: 'totp',
-      unifiedConfirm: true,
-    };
-    const modalPayloads: unknown[] = [];
-    const onError = vi.fn();
-    let seq = 0;
-    const unified = createUnifiedTransport({
-      unified: { verifyTotp: () => 'accepted', challenge: () => undefined },
-      core: {
-        open: async () => ({ status: 'duplicate' }),
-        decide: async () => 'closed',
-        requestCode: async () => ({ status: 'not-needed' }),
-        onResolved: () => undefined,
-      },
-      rest: {
-        createMessage: async (channelId) => ({ id: 'MSG-1', channelId }),
-        editMessage: async () => undefined,
-        respondInteraction: async (_id, _token, response) => {
-          modalPayloads.push(response);
-          if (modalPayloads.length === 1) {
-            throw new DiscordRestError('HTTP 400', 400, 50035);
-          }
-        },
-      },
-      settings: () => settings,
-      audit: () => undefined,
-      onError,
-      now: () => T0,
-      schedule: () => () => undefined,
-      nonce: () => (++seq).toString(16).padStart(12, '0'),
-      applicationId: () => APP,
-      limits: createTransportLimits(() => T0),
-    });
-
-    await unified.offer({
-      key: 'gate:1',
-      kind: 'gate',
-      ruleId: 'G-08',
-      summary: '화면 제어 1회 허가',
-      submit: async () => true,
-    });
-    await unified.handle(
-      { type: INTERACTION_TYPE.MESSAGE_COMPONENT, channel_id: CHANNEL, message: { id: 'MSG-1' } },
-      OWNER,
-      'ix-1',
-      'tok-1',
-      { custom_id: 'uc1:000000000001:allow' },
-    );
-
-    expect(modalPayloads).toHaveLength(2);
-    const first = modalPayloads[0] as { type: number; data: { components: Array<{ type: number }> } };
-    const second = modalPayloads[1] as { type: number; data: { components: Array<{ type: number }> } };
-    expect(first.type).toBe(CALLBACK_TYPE.MODAL);
-    expect(first.data.components[0]?.type).toBe(18);
-    expect(second.type).toBe(CALLBACK_TYPE.MODAL);
-    expect(second.data.components[0]?.type).toBe(1);
-    expect(onError).not.toHaveBeenCalled();
-  });
-
-  it('unified-transport: 1차·2차 모달이 모두 실패하면 onError를 호출하고 카드에 재시도 안내를 남긴다', async () => {
-    const settings: RemoteApprovalSettings = {
-      enabled: true,
-      allowedUserIds: [OWNER],
-      autoRejectMinutes: 30,
-      channelId: CHANNEL,
-      secondFactor: 'totp',
-      unifiedConfirm: true,
-    };
-    const edits: Array<{ content?: string }> = [];
-    const onError = vi.fn();
-    let seq = 0;
-    const unified = createUnifiedTransport({
-      unified: { verifyTotp: () => 'accepted', challenge: () => undefined },
-      core: {
-        open: async () => ({ status: 'duplicate' }),
-        decide: async () => 'closed',
-        requestCode: async () => ({ status: 'not-needed' }),
-        onResolved: () => undefined,
-      },
-      rest: {
-        createMessage: async (channelId) => ({ id: 'MSG-1', channelId }),
-        editMessage: async (_c, _m, body) => { edits.push(body); },
-        respondInteraction: async () => {
-          throw new DiscordRestError('HTTP 400', 400, 50035);
-        },
-      },
-      settings: () => settings,
-      audit: () => undefined,
-      onError,
-      now: () => T0,
-      schedule: () => () => undefined,
-      nonce: () => (++seq).toString(16).padStart(12, '0'),
-      applicationId: () => APP,
-      limits: createTransportLimits(() => T0),
-    });
-
-    await unified.offer({
-      key: 'gate:2',
-      kind: 'gate',
-      ruleId: 'G-08',
-      summary: '화면 제어 1회 허가',
-      submit: async () => true,
-    });
-    await unified.handle(
-      { type: INTERACTION_TYPE.MESSAGE_COMPONENT, channel_id: CHANNEL, message: { id: 'MSG-1' } },
-      OWNER,
-      'ix-2',
-      'tok-2',
-      { custom_id: 'uc1:000000000001:allow' },
-    );
-
-    expect(onError).toHaveBeenCalledTimes(1);
-    expect(onError.mock.calls[0]?.[0]).toBe('remote.discord.modal');
-    expect(edits.at(-1)?.content).toContain('입력 창을 열지 못했습니다');
-  });
-
-  it('transport: TOTP 모달 1차 type 18이 HTTP 400이면 type 1로 폴백하고, 둘 다 실패 시 onError를 호출한다', async () => {
-    const settings: RemoteApprovalSettings = {
-      enabled: true,
-      allowedUserIds: [OWNER],
-      autoRejectMinutes: 30,
-      channelId: CHANNEL,
-      secondFactor: 'totp',
-    };
-    const modalPayloads: unknown[] = [];
-    const onError = vi.fn();
-    let seq = 0;
-    const transport = createDiscordTransport({
-      core: {
-        open: async () => ({ status: 'open', method: 'button+code' }),
-        decide: async () => 'approved',
-        requestCode: async () => ({ status: 'not-needed' }),
-        onResolved: () => undefined,
-      },
-      rest: {
-        createMessage: async (channelId) => ({ id: 'MSG-9', channelId }),
-        editMessage: async () => undefined,
-        respondInteraction: async (_id, _token, response) => {
-          modalPayloads.push(response);
-          if (modalPayloads.length === 1) throw new DiscordRestError('HTTP 400', 400, 50035);
-        },
-      },
-      settings: () => settings,
-      audit: () => undefined,
-      onError,
-      now: () => T0,
-      schedule: () => () => undefined,
-      nonce: () => (++seq).toString(16).padStart(12, '0'),
-      applicationId: () => APP,
-      limits: createTransportLimits(() => T0),
-    });
-
-    const event: ApprovalRequestedEvent = {
-      type: 'approval.requested',
-      sessionId: 's1',
-      seq: 1,
-      at: '2026-12-20T00:00:00.000Z',
-      turnId: 't1',
-      approvalId: 'card-totp-1',
-      toolCallId: null,
-      toolName: 'Bash',
-      kind: 'command',
-      title: 'rm',
-      detail: 'rm -rf tmp',
-      changes: [],
-      allowed: ['allow-once', 'deny'],
-      gateRules: ['G-03'],
-    };
-    await transport.offerApproval({
-      sessionId: 's1',
-      event,
-      actualReasons: ['mode-not-proactive'],
-      workspaceRoot: null,
-      cli: 'claude',
-      dept: '개발',
-    });
-    const hash = (await import('../../src/main/remote-approval/discord/messages')).hashApprovalId('card-totp-1');
-    await transport.handleInteraction({
-      id: 'ix-9',
-      token: 'tok-9',
-      type: INTERACTION_TYPE.MESSAGE_COMPONENT,
-      application_id: APP,
-      channel_id: CHANNEL,
-      member: { user: { id: OWNER } },
-      message: { id: 'MSG-9' },
-      data: { custom_id: `ra1:allow:${hash}:000000000001` },
-    });
-
-    expect(modalPayloads).toHaveLength(2);
-    const first = modalPayloads[0] as { data: { components: Array<{ type: number }> } };
-    const second = modalPayloads[1] as { data: { components: Array<{ type: number }> } };
-    expect(first.data.components[0]?.type).toBe(18);
-    expect(second.data.components[0]?.type).toBe(1);
-    expect(onError).not.toHaveBeenCalled();
   });
 });
 

@@ -6,7 +6,9 @@ import type { IpcInvokeMap, ProjectRuleFileName } from '../../../contracts/ipc-c
 import { MAX_WORKSPACE_READ_BYTES, readBoundedFile } from '../hub-watcher/workspace-path';
 import { stageAtomicFile } from './atomic-file';
 
-const RULE_FILES = ['START.md', 'GEMINI.md', 'CLAUDE.md', 'GPT.md', 'DEEPSEEK.md', 'GROK.md'] as const satisfies readonly ProjectRuleFileName[];
+const RULE_FILES = ['START.md', 'GEMINI.md', 'CLAUDE.md', 'GPT.md', 'DEEPSEEK.md', 'GROK.md', 'AGENTS.md', 'COPILOT.md'] as const satisfies readonly ProjectRuleFileName[];
+/** 사용자가 링크로 바꿔 둔 경우가 많은 문서. 링크면 전체 읽기·공통 규칙 저장을 막지 않고 그 파일만 건너뛴다. */
+const isLinkTolerant = (name: ProjectRuleFileName): boolean => name === 'AGENTS.md' || name === 'COPILOT.md';
 const COMMON_START = '<!-- AISTRO-COMMON-RULES:START -->';
 const COMMON_END = '<!-- AISTRO-COMMON-RULES:END -->';
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -14,6 +16,14 @@ const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 type RuleWrite = IpcInvokeMap['project:rules-write']['request'];
 type StagedFile = Awaited<ReturnType<typeof stageAtomicFile>>;
 type RuleFile = { readonly bytes: Buffer; readonly content: string; readonly mode: number };
+export interface ProjectRulesSnapshot {
+  readonly commonRules: string;
+  readonly files: Record<ProjectRuleFileName, string | null>;
+  /** 파일이 없음. 새로 만들어도 안전하다. */
+  readonly missing: readonly string[];
+  /** 파일은 있으나 읽지 못함(인코딩 손상·잠금·링크). 덮어쓰면 원문을 잃는다. */
+  readonly unreadable: readonly string[];
+}
 type RuleReplacement = {
   readonly name: ProjectRuleFileName;
   readonly file: string;
@@ -58,6 +68,10 @@ async function withTransientRetry<T>(operation: () => Promise<T>): Promise<T> {
 }
 
 class RuleDecodeError extends Error {}
+class RuleKindError extends Error {}
+
+/** 마지막 읽기에서 읽지 못한 파일(root별). 빈 편집 화면의 내용으로 원문을 덮어쓰는 저장을 막는 데 쓴다. */
+const unreadableByRoot = new Map<string, ReadonlySet<string>>();
 
 export async function assertProjectDirectory(root: string): Promise<void> {
   if (!path.isAbsolute(root) || path.resolve(root) === path.parse(root).root || /^[\\/]{2}/.test(root)) {
@@ -75,7 +89,7 @@ async function readRule(file: string): Promise<RuleFile | null> {
       throw error;
     });
     if (info === null) return null;
-    if (!info.isFile() || info.nlink !== 1 || info.size > MAX_WORKSPACE_READ_BYTES) throw new Error('프로젝트 규칙은 일반 파일이어야 합니다.');
+    if (!info.isFile() || info.nlink !== 1 || info.size > MAX_WORKSPACE_READ_BYTES) throw new RuleKindError('프로젝트 규칙은 일반 파일이어야 합니다.');
     const source = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
     try {
       const opened = await source.stat();
@@ -123,9 +137,11 @@ function withCommonRules(content: string, rules: string): string {
   return `${content}${separator}${block}${eol}`;
 }
 
-async function readProjectRulesUnlocked(root: string): Promise<{ commonRules: string; files: Record<ProjectRuleFileName, string | null> }> {
+async function readProjectRulesUnlocked(root: string): Promise<ProjectRulesSnapshot> {
   await assertProjectDirectory(root);
-  const files = { 'START.md': null, 'GEMINI.md': null, 'CLAUDE.md': null, 'GPT.md': null, 'DEEPSEEK.md': null, 'GROK.md': null } as Record<ProjectRuleFileName, string | null>;
+  const files = { 'START.md': null, 'GEMINI.md': null, 'CLAUDE.md': null, 'GPT.md': null, 'DEEPSEEK.md': null, 'GROK.md': null, 'AGENTS.md': null, 'COPILOT.md': null } as Record<ProjectRuleFileName, string | null>;
+  const missing: string[] = [];
+  const unreadable: string[] = [];
   let commonRules: string | undefined;
   for (const file of RULE_FILES) {
     let document: RuleFile | null;
@@ -133,10 +149,16 @@ async function readProjectRulesUnlocked(root: string): Promise<{ commonRules: st
       document = await readRule(path.join(root, file));
     } catch (error) {
       // 링크·일반 파일이 아닌 대상은 기존처럼 거부하되, 인코딩 손상·일시 잠금 파일은 null로 격리해 나머지를 읽는다.
-      if (error instanceof RuleDecodeError || isTransientError(error)) continue;
+      if (error instanceof RuleDecodeError || isTransientError(error) || (isLinkTolerant(file) && error instanceof RuleKindError)) {
+        unreadable.push(file);
+        continue;
+      }
       throw error;
     }
-    if (document === null) continue;
+    if (document === null) {
+      missing.push(file);
+      continue;
+    }
     files[file] = document.content;
     if (commonRules !== undefined) continue;
     try {
@@ -145,10 +167,11 @@ async function readProjectRulesUnlocked(root: string): Promise<{ commonRules: st
       // 편집 화면에서 깨진 표시를 직접 확인하고 복구할 수 있도록 원문을 반환한다.
     }
   }
-  return { commonRules: commonRules ?? '', files };
+  unreadableByRoot.set(pathKey(path.resolve(root)), new Set(unreadable));
+  return { commonRules: commonRules ?? '', files, missing, unreadable };
 }
 
-export function readProjectRules(root: string): Promise<{ commonRules: string; files: Record<ProjectRuleFileName, string | null> }> {
+export function readProjectRules(root: string): Promise<ProjectRulesSnapshot> {
   return serializedByRoot(root, () => readProjectRulesUnlocked(root));
 }
 
@@ -169,7 +192,10 @@ async function writeCommonRules(root: string, rules: string): Promise<readonly P
   try {
     for (const name of RULE_FILES) {
       const file = path.join(root, name);
-      const previous = await readRule(file);
+      const previous = await readRule(file).catch((error: unknown) => {
+        if (isLinkTolerant(name) && (error instanceof RuleDecodeError || error instanceof RuleKindError)) return null;
+        throw error;
+      });
       if (previous === null) continue;
       const content = withCommonRules(previous.content, rules);
       const backup = await stageAtomicFile(file, previous.bytes, previous.mode);
@@ -184,7 +210,8 @@ async function writeCommonRules(root: string, rules: string): Promise<readonly P
       await entry.replacement.publish();
       committed.push(entry);
     }
-    return entries.map((entry) => entry.name);
+    // `AGENTS.md`·`COPILOT.md`는 함께 저장하지만 응답 목록에는 싣지 않는다(기존 응답 유지).
+    return entries.flatMap(({ name }) => isLinkTolerant(name) ? [] : [name]);
   } catch (error) {
     const failures: unknown[] = [];
     for (const entry of committed.reverse()) {
@@ -206,6 +233,9 @@ async function writeProjectRulesUnlocked(root: string, request: RuleWrite): Prom
   if (request.mode === 'common' && typeof request.commonRules === 'string') return writeCommonRules(root, request.commonRules);
   if (request.mode !== 'single' || request.fileName === undefined || !RULE_FILES.includes(request.fileName) || typeof request.content !== 'string') {
     throw new Error('저장할 규칙 파일과 내용을 확인하세요.');
+  }
+  if (unreadableByRoot.get(pathKey(path.resolve(root)))?.has(request.fileName)) {
+    throw new Error('이 규칙 파일은 읽지 못한 상태입니다. 다시 열어 내용을 확인한 뒤 저장하세요.');
   }
   const file = path.join(root, request.fileName);
   const previous = await readRule(file);

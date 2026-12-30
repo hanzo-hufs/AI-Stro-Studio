@@ -8,6 +8,9 @@ import { mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { CLI_IDS, type CliId } from '../../../contracts/cli-adapter';
 import { writeFileAtomically } from '../projects/atomic-file';
+import { cleanModelDisplayName, parseProviderModels, type ProviderModel, type ProviderModelProbes } from './provider-probes';
+
+export { formatModelDisplayName } from './provider-probes';
 
 export const MODEL_CATALOG_FILE_NAME = 'model-catalog-cache.json';
 export const MODEL_CATALOG_SCHEMA_VERSION = 1 as const;
@@ -19,6 +22,7 @@ export interface ClassifiedDynamicModel {
   readonly id: string;
   readonly tier: DynamicModelTier;
   readonly highCost: boolean;
+  readonly displayName?: string;
 }
 
 export interface DynamicModelCatalogSnapshot {
@@ -37,11 +41,15 @@ export interface DynamicModelCatalogDeps {
   readonly execAgyModels?: (timeoutMs: number) => Promise<AgyModelsExecResult>;
   readonly now?: () => Date;
   readonly refreshCooldownMs?: number;
+  readonly providerProbes?: ProviderModelProbes;
 }
 
 export interface DynamicModelCatalog {
+  refreshAllProviders(timeoutMs?: number): Promise<DynamicModelCatalogSnapshot>;
   refreshAgyModels(timeoutMs?: number): Promise<DynamicModelCatalogSnapshot>;
-  ingestProviderModels(cli: CliId, modelIds: readonly string[]): Promise<DynamicModelCatalogSnapshot>;
+  refreshProviderModels(cli: CliId, timeoutMs?: number): Promise<DynamicModelCatalogSnapshot>;
+  ingestProviderModels(cli: CliId, models: readonly ProviderModel[],
+    options?: { readonly replace?: boolean }): Promise<DynamicModelCatalogSnapshot>;
   getSnapshot(): DynamicModelCatalogSnapshot;
 }
 
@@ -59,7 +67,7 @@ function modelParts(id: string): readonly string[] {
 interface CacheDocument {
   readonly version: typeof MODEL_CATALOG_SCHEMA_VERSION;
   readonly updatedAt: string | null;
-  readonly providers: Partial<Record<CliId, readonly string[]>>;
+  readonly providers: Partial<Record<CliId, readonly ProviderModel[]>>;
 }
 
 function isCliId(value: string): value is CliId {
@@ -68,8 +76,8 @@ function isCliId(value: string): value is CliId {
 
 function looksLikeModelId(token: string): boolean {
   if (!CACHE_ID.test(token)) return false;
-  if (token.includes('-') || token.includes('/') || token.includes(':') || token.includes('.')) return true;
-  return /^(gemini|claude|gpt|grok|codex|deepseek)/i.test(token);
+  // TASK-612: 'Gemini'·'Claude' 같은 단독 섹션 제목은 모델 ID가 아니다.
+  return /[-/:.\d]/.test(token);
 }
 
 export function normalizeAgyModelId(id: string): string {
@@ -99,7 +107,7 @@ export function classifyDynamicModel(cli: CliId, modelId: string): ClassifiedDyn
   let tier: DynamicModelTier = 'standard';
   if (parts.some((part) => LIGHT_PARTS.has(part))) tier = 'light';
   else if (parts.some((part) => FLAGSHIP_PARTS.has(part))) tier = 'flagship';
-  else if (parts.some((part) => HIGH_PARTS.has(part)) || /^gpt-5(?![-.]?mini)/i.test(id) || text.startsWith('grok-4')) {
+  else if (parts.some((part) => HIGH_PARTS.has(part)) || /^gpt-5(?![-.]?mini)/i.test(id) || /^grok-\d/.test(text)) {
     tier = 'high';
   }
   const highCost = HIGH_COST_SEGMENT.test(text) || parts.some((part) => FLAGSHIP_PARTS.has(part))
@@ -116,26 +124,25 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+const AGY_GEMINI_ONLY_RE = /^gemini[-_./]/i;
+const AGY_ORCHESTRATOR_RE = /(?:^|[-_./:])orchestrator(?:[-_./:]|$)/i;
+
+export function isProviderModelAllowed(cli: CliId, id: string): boolean {
+  if (!CACHE_ID.test(id)) return false;
+  if (cli === 'grok') return /^grok(?:[-_./]|$)/i.test(id);
+  if (cli === 'agy') return looksLikeModelId(id) && AGY_GEMINI_ONLY_RE.test(id) && !AGY_ORCHESTRATOR_RE.test(id);
+  return true;
+}
+
 function parseCache(value: unknown): CacheDocument | null {
   if (!isRecord(value) || value.version !== MODEL_CATALOG_SCHEMA_VERSION) return null;
   const updatedAt = value.updatedAt === null || typeof value.updatedAt === 'string' ? value.updatedAt : null;
   const raw = isRecord(value.providers) ? value.providers : null;
   if (raw === null) return null;
-  const providers: Partial<Record<CliId, readonly string[]>> = {};
-  for (const [cli, ids] of Object.entries(raw)) {
-    if (!isCliId(cli) || !Array.isArray(ids)) continue;
-    const unique: string[] = [];
-    const seen = new Set<string>();
-    for (const item of ids) {
-      if (typeof item !== 'string') continue;
-      const normalized = normalizeAgyModelId(item.trim());
-      if (!CACHE_ID.test(normalized)) continue;
-      const key = `${cli}\0${normalized.toLowerCase()}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      unique.push(normalized);
-    }
-    providers[cli] = unique;
+  const providers: Partial<Record<CliId, readonly ProviderModel[]>> = {};
+  for (const [cli, models] of Object.entries(raw)) {
+    if (!isCliId(cli) || !Array.isArray(models)) continue;
+    providers[cli] = mergeModels([], parseProviderModels(models), cli);
   }
   return { version: MODEL_CATALOG_SCHEMA_VERSION, updatedAt, providers };
 }
@@ -145,23 +152,95 @@ function snapshotOf(cache: CacheDocument): DynamicModelCatalogSnapshot {
   for (const cli of CLI_IDS) {
     const ids = cache.providers[cli];
     if (ids === undefined || ids.length === 0) continue;
-    providers[cli] = ids.map((id) => classifyDynamicModel(cli, id));
+    providers[cli] = sortModelFamilies(ids).map((model) => {
+      const classified = classifyDynamicModel(cli, modelId(model));
+      return typeof model === 'string' || !model.displayName ? classified : { ...classified, displayName: model.displayName };
+    });
   }
   return { updatedAt: cache.updatedAt, providers };
 }
 
-function mergeIds(current: readonly string[] | undefined, incoming: readonly string[]): string[] {
-  const seen = new Set((current ?? []).map((id) => id.toLowerCase()));
-  const out = [...(current ?? [])];
-  for (const raw of incoming) {
-    const id = normalizeAgyModelId(raw.trim());
+function modelId(model: ProviderModel): string {
+  return typeof model === 'string' ? model : model.id;
+}
+
+function mergeModels(current: readonly ProviderModel[], incoming: readonly ProviderModel[], cli?: CliId): ProviderModel[] {
+  const unique = new Map<string, ProviderModel>();
+  for (const model of [...incoming, ...current]) {
+    const id = normalizeAgyModelId(modelId(model).trim());
     if (!CACHE_ID.test(id)) continue;
+    if (cli !== undefined && !isProviderModelAllowed(cli, id)) continue;
     const key = id.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(id);
+    const displayName = typeof model === 'string' ? '' : cleanModelDisplayName(model.displayName);
+    const existing = unique.get(key);
+    if (existing === undefined || (typeof existing === 'string' && displayName)) {
+      unique.set(key, displayName ? { id, displayName } : id);
+    }
   }
-  return out;
+  return [...unique.values()];
+}
+
+function modelVersion(id: string): { family: string; version: number[] } | null {
+  const match = /(?:^|[-_])v?(\d+(?:[.-]\d{1,2})*)(?=[-_]|$)/i.exec(id);
+  if (!match) return null;
+  const family = (id.slice(0, match.index) + id.slice(match.index + match[0].length))
+    .replace(/-\d{8}$/, '').replace(/^[-_]/, '').toLowerCase();
+  return { family, version: match[1]!.split(/[.-]/).map(Number) };
+}
+
+function sortModelFamilies(models: readonly ProviderModel[]): ProviderModel[] {
+  const groups = new Map<string, { model: ProviderModel; version: number[] }[]>();
+  const families = models.map((model) => {
+    const parsed = modelVersion(modelId(model));
+    if (!parsed) return undefined;
+    const group = groups.get(parsed.family) ?? [];
+    group.push({ model, version: parsed.version });
+    groups.set(parsed.family, group);
+    return group;
+  });
+  for (const group of groups.values()) {
+    group.sort((left, right) => compareVersion(right.version, left.version)).reverse();
+  }
+  return models.map((model, index) => families[index]?.pop()?.model ?? model);
+}
+
+function compareVersion(left: readonly number[], right: readonly number[]): number {
+  for (let i = 0; i < Math.max(left.length, right.length); i += 1) {
+    const difference = (left[i] ?? 0) - (right[i] ?? 0);
+    if (difference !== 0) return difference;
+  }
+  return 0;
+}
+
+export function resolveActiveCliModel({ cli, requestedModel, liveModels, pinnedByUser }: {
+  readonly cli: CliId;
+  readonly requestedModel?: string | null;
+  readonly liveModels: readonly ProviderModel[];
+  readonly pinnedByUser?: boolean;
+}): string {
+  const requested = requestedModel ?? '';
+  const ids = liveModels.map(modelId).filter((id) => CACHE_ID.test(id));
+  if (pinnedByUser || ids.includes(requested)) return requested;
+  const auto = /^(?:auto|cli-latest)?$/i.test(requested.trim());
+  const target = modelVersion(requested);
+  if (!auto && !target) return requested;
+  const requestedTier = classifyDynamicModel(cli, requested);
+  let selected = requested;
+  let latest = auto ? [] : target!.version;
+  for (const id of ids) {
+    const classified = classifyDynamicModel(cli, id);
+    if ((classified.highCost || classified.tier === 'flagship') &&
+      (auto || !requestedTier.highCost || requestedTier.tier !== 'flagship')) continue;
+    const candidate = modelVersion(id);
+    if (!auto && (classified.tier !== requestedTier.tier || candidate?.family !== target!.family)) continue;
+    const version = candidate?.version ?? [];
+    const comparison = compareVersion(version, latest);
+    if (comparison > 0 || (auto && selected === requested)) {
+      selected = id;
+      latest = version;
+    }
+  }
+  return selected;
 }
 
 function defaultExecAgyModels(timeoutMs: number): Promise<AgyModelsExecResult> {
@@ -238,21 +317,84 @@ export function createDynamicModelCatalog(deps: DynamicModelCatalogDeps): Dynami
 
   void serialized(loadUnlocked);
 
-  return {
+  const providerRefreshes = new Map<CliId, Promise<DynamicModelCatalogSnapshot>>();
+  let allRefresh: Promise<DynamicModelCatalogSnapshot> | undefined;
+
+  async function readAgyModels(timeoutMs: number): Promise<readonly ProviderModel[]> {
+    const result = await execAgy(timeoutMs);
+    if (!result.ok) return [];
+    try { return parseProviderModels(JSON.parse(result.stdout)); }
+    catch { return parseAgyModelsOutput(result.stdout); }
+  }
+
+  const catalog: DynamicModelCatalog = {
+    refreshAllProviders(timeoutMs = 6_000) {
+      if (allRefresh) return allRefresh;
+      const timeout = Math.min(6_000, Math.max(1, timeoutMs));
+      const results = CLI_IDS.map(async (cli) => {
+        const probe = deps.providerProbes?.[cli] ?? (cli === 'agy' ? readAgyModels : undefined);
+        if (!probe) return null;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const deadline = new Promise<readonly ProviderModel[]>((resolve) => {
+            timer = setTimeout(() => resolve([]), timeout);
+          });
+          const models = await Promise.race([deadline, Promise.resolve().then(() => probe(timeout))]);
+          return { cli, models };
+        } finally {
+          clearTimeout(timer);
+        }
+      });
+      allRefresh = Promise.allSettled(results).then((settled) => serialized(async () => {
+        await loadUnlocked();
+        const providers = { ...cache.providers };
+        let changed = false;
+        for (const result of settled) {
+          if (result.status !== 'fulfilled' || !result.value || result.value.models.length === 0) continue;
+          const { cli, models } = result.value;
+          const current = providers[cli] ?? [];
+          const merged = mergeModels(current, models, cli);
+          if (JSON.stringify(current) === JSON.stringify(merged)) continue;
+          providers[cli] = merged;
+          changed = true;
+        }
+        if (changed) {
+          cache = { ...cache, providers, updatedAt: now().toISOString() };
+          try { await persistUnlocked(); } catch { /* Keep the in-memory result. */ }
+        }
+        return snapshotOf(cache);
+      })).finally(() => { allRefresh = undefined; });
+      return allRefresh;
+    },
+    refreshProviderModels(cli, timeoutMs = DEFAULT_AGY_MODELS_TIMEOUT_MS) {
+      const probe = deps.providerProbes?.[cli];
+      if (!probe) return cli === 'agy' ? catalog.refreshAgyModels(timeoutMs) : Promise.resolve(snapshotOf(cache));
+      const existing = providerRefreshes.get(cli);
+      if (existing) return existing;
+      const refresh = (async () => {
+        try {
+          const models = await probe(timeoutMs);
+          if (mergeModels([], models, cli).length > 0) return await catalog.ingestProviderModels(cli, models, { replace: true });
+          return snapshotOf(cache);
+        } catch {
+          return snapshotOf(cache);
+        }
+      })().finally(() => providerRefreshes.delete(cli));
+      providerRefreshes.set(cli, refresh);
+      return refresh;
+    },
     refreshAgyModels(timeoutMs = DEFAULT_AGY_MODELS_TIMEOUT_MS) {
       if (inFlightRefresh) return inFlightRefresh;
       if (now().getTime() < nextRefreshAt) return Promise.resolve(snapshotOf(cache));
       inFlightRefresh = serialized(async () => {
         await loadUnlocked();
         try {
-          const result = await execAgy(timeoutMs);
-          if (!result.ok) return snapshotOf(cache);
-          const ids = parseAgyModelsOutput(result.stdout);
+          const ids = await readAgyModels(timeoutMs);
           if (ids.length === 0) return snapshotOf(cache);
           cache = {
             version: MODEL_CATALOG_SCHEMA_VERSION,
             updatedAt: now().toISOString(),
-            providers: { ...cache.providers, agy: mergeIds(cache.providers.agy, ids) },
+            providers: { ...cache.providers, agy: mergeModels([], ids, 'agy') },
           };
           try { await persistUnlocked(); } catch { /* 캐시 저장 실패는 스냅샷만 유지 */ }
           return snapshotOf(cache);
@@ -265,10 +407,10 @@ export function createDynamicModelCatalog(deps: DynamicModelCatalogDeps): Dynami
       });
       return inFlightRefresh;
     },
-    async ingestProviderModels(cli, modelIds) {
+    async ingestProviderModels(cli, modelIds, { replace = false } = {}) {
       return serialized(async () => {
         await loadUnlocked();
-        const merged = mergeIds(cache.providers[cli], modelIds);
+        const merged = mergeModels(replace ? [] : (cache.providers[cli] ?? []), modelIds, cli);
         cache = {
           version: MODEL_CATALOG_SCHEMA_VERSION,
           updatedAt: now().toISOString(),
@@ -282,4 +424,5 @@ export function createDynamicModelCatalog(deps: DynamicModelCatalogDeps): Dynami
       return snapshotOf(cache);
     },
   };
+  return catalog;
 }

@@ -1,5 +1,5 @@
 /**
- * TASK-255(DEC-433): BUSY 중 Ctrl+Enter(Cmd+Enter)는 예약이 아니라 바로 끼어들기(steer)다.
+ * TASK-255(DEC-433): BUSY 중 Ctrl+Enter(Cmd+Enter)는 예약이 아니라 강제 전송(steer)이다.
  * 일반 Enter는 예약(submit) 유지, Shift+Enter 줄바꿈, IME 조합 중·승인 대기에서는 steer를 부르지 않는다.
  */
 import { readFileSync } from 'node:fs';
@@ -57,14 +57,14 @@ describe('Composer 연결 · 안내', () => {
     target: '코어팀', disabled: false, mode: mode as never, queued: [], onSend: () => true, ...(onSteer ? { onSteer } : {}),
   }));
 
-  it('BUSY 안내(placeholder)와 [바로 끼어들기] 툴팁에 Ctrl+Enter가 보인다', () => {
+  it('BUSY 안내(placeholder)와 [강제 전송] 툴팁에 Ctrl+Enter가 보인다', () => {
     const html = render('busy', () => true);
     expect(STEER_SHORTCUT_HINT).toBe('Ctrl+Enter');
-    expect(html).toContain('Ctrl+Enter 바로 끼어들기');
+    expect(html).toContain('Ctrl+Enter 강제 전송');
     expect(html).toMatch(/title="[^"]*\(Ctrl\+Enter\)"/);
   });
 
-  it('승인 대기 모드에는 끼어들기 버튼이 없다', () => {
-    expect(render('awaiting-approval', () => true)).not.toContain('바로 끼어들기');
+  it('승인 대기 모드에는 강제 전송 버튼이 없다', () => {
+    expect(render('awaiting-approval', () => true)).not.toContain('강제 전송');
   });
 });

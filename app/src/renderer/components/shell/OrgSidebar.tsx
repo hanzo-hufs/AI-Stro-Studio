@@ -4,7 +4,7 @@
  * 오케스트레이션 메뉴 · 6-AI 개별 AI 잔여 한도 막대(꺼진 AI는 문구) · [■ 긴급 정지 (E-STOP)].
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import type { CliId } from '../../../../contracts/cli-adapter';
 import type { SessionState } from '../../../../contracts/hub-events';
 import type { AwayModeSettings, BlockerPingItemPayload, GlobalAppSettings, ProjectSummary, RoleFailoverStatePayload } from '../../../../contracts/ipc-channels';
@@ -23,15 +23,18 @@ import {
 import { subSessionsOf, type ChatView } from '../../logic/chat-stream';
 import { isActingStatus } from '../../logic/failover';
 import { pctClass } from '../../logic/gauge';
+import { formatLibraryCount } from '../../logic/library';
 import { resolveAppLanguage, t, type AppLanguage } from '../../logic/i18n';
 import { isApiTokenCli, isApiZombieActive, isWorking, workingCount } from '../../logic/office';
 import { DEEPSEEK_TOPUP_USD, deepseekBalanceUsd, deepseekBudgetPct, deepseekLine, resolveGlobalPlans, type QuotaSnapshots } from '../../logic/quota';
 import { SESSION_STATE_VIEW } from '../../logic/readable';
 import { balanceRemainingPct, balanceWindowBars, elapsedSince } from '../../logic/quota-popover';
+import { resolveVisibleQuotaAis, useProjectQuotaDisplayMode } from '../../logic/quota-display-pref';
 import { DEFAULT_GLOBAL_SETTINGS } from '../../logic/settings';
-import { AI_KEYS, PLAN_CATALOG, activeAis, aiToCli, tokenAllocation } from '../../logic/wizard';
+import { AI_KEYS, PLAN_CATALOG, activeAis, aiToCli } from '../../logic/wizard';
 import { IconBoard, IconGear, IconMonitor, IconSession, IconShield } from '../common/Icons';
 import { QuotaPopover } from './QuotaPopover';
+import { useStableHandlers } from '../../data/useStudio';
 import { ContextMenu, type ContextMenuAction } from '../common/ContextMenu';
 import { manualFailoverActions } from '../../logic/failover-candidates';
 import type { CanRetireRoleResult, RetirePhase } from '../../logic/role-retire';
@@ -93,20 +96,11 @@ interface Props {
   readonly collapsed?: boolean;
   /** TASK-203: 접기/펼치기 토글. 생략하면 내부 상태를 토글한다. */
   readonly onToggleCollapsed?: () => void;
-  /** TASK-287(REQ-3 · C-02 3.3.0): 현재 프로젝트의 미해결 막힘 핑 목록. 있으면 해당 Body 행에 주황 `막힘` 배지를 띄운다. */
+  /** TASK-537(DEC-592): 호출부(`Studio.tsx` 등) 하위 호환용으로 prop 정의만 유지한다(사이드바 주황 `막힘` 배지 미표시). */
   readonly blockerPings?: readonly BlockerPingItemPayload[];
+  /** DEC-574: 새 프로젝트 초기 Set-UP 전용 화면 잠금. true이면 내비게이션을 비활성화하고 안내 배지를 표시한다(E-STOP은 예외). */
+  readonly setupLocked?: boolean;
   readonly lang?: AppLanguage;
-}
-
-/** TASK-287(REQ-3): 부서(roleKey)별 가장 최근 막힘 핑 1건을 고른다(없으면 undefined). */
-function blockerPingOf(pings: readonly BlockerPingItemPayload[] | undefined, roleKey: string): BlockerPingItemPayload | undefined {
-  if (!pings || pings.length === 0) return undefined;
-  let latest: BlockerPingItemPayload | undefined;
-  for (const ping of pings) {
-    if (ping.resolved || ping.roleKey !== roleKey) continue;
-    if (latest === undefined || Date.parse(ping.createdAt) >= Date.parse(latest.createdAt)) latest = ping;
-  }
-  return latest;
 }
 
 /** TASK-160(DEC-238): AI 잔여 한도 목록 접힘 저장 키(기본 펼침). */
@@ -134,6 +128,7 @@ function SessionItem({
   state,
   view,
   active,
+  disabled = false,
   onClick,
   acting = false,
   dimLabel,
@@ -145,12 +140,12 @@ function SessionItem({
   onRetireRole,
   onManualFailover,
   onReturnOriginalRole,
-  blockerPing,
 }: {
   readonly s: StudioSession;
   readonly state: SessionState | undefined;
   readonly view: ChatView | undefined;
   readonly active: boolean;
+  readonly disabled?: boolean;
   readonly onClick: () => void;
   /** 권한대행 Head 채널이다(단일 지휘실 줄 표시). */
   readonly acting?: boolean;
@@ -166,42 +161,41 @@ function SessionItem({
   readonly onRetireRole?: (key: string) => void;
   readonly onManualFailover?: (key: string) => void;
   readonly onReturnOriginalRole?: (key: string) => void;
-  /** TASK-287(REQ-3): 이 Body 부서의 미해결 막힘 핑(있으면 주황 `막힘` 배지). */
-  readonly blockerPing?: BlockerPingItemPayload;
 }) {
-  const blockerTitle = blockerPing ? `${blockerPing.taskId} · ${blockerPing.reason}` : '';
   const [contextMenu, setContextMenu] = useState<{ readonly x: number; readonly y: number } | null>(null);
   const v = state ? SESSION_STATE_VIEW[state] : { label: s.sessionId ? '연결' : '미시작', tone: 'muted' as const };
   const hasApproval = (view?.openApprovals.length ?? 0) > 0;
   const runningSubs = view ? subSessionsOf(view).filter((x) => x.running).length : 0;
   const currentCli = roleFailover?.hotSwapped ? (roleFailover.actingCli ?? s.role.cli) : s.role.cli;
   const rightTag = runningSubs > 0 ? `+${runningSubs}` : CLI_SHORT[currentCli];
+  const isHead = s.role.rank === 'Head';
   const menuActions: ContextMenuAction[] = [
     { id: 'open-chat', label: '💬 채팅창 열기', onSelect: onClick },
     ...manualFailoverActions(s.key, roleFailover?.hotSwapped === true, retirementPhase !== undefined, onManualFailover, onReturnOriginalRole),
-    {
+    ...(!isHead ? [{
       id: 'retire',
       label: '🗑 부서 해체(삭제)…',
       ...(retirementEligibility && !retirementEligibility.ok ? { disabledReason: retirementEligibility.reason } : {}),
       danger: true,
       onSelect: () => onRetireRole?.(s.key),
-    },
+    }] : []),
   ];
   return (
     <div className="nav-channel-shell">
       <button
         type="button"
         className={`nav-item nav-channel${active ? ' active' : ''}${acting ? ' nav-acting' : ''}${dimLabel ? ' nav-dim' : ''}${acting ? ' nav-acting-single' : ''}`}
-        title={`${s.title} · ${v.label}${titleHint ? ` · ${titleHint}` : ''}${roleFailover?.originalResetsAt ? ` · 원래 AI 복구 ${formatClock(roleFailover.originalResetsAt)}` : ''}${blockerPing ? ` · 막힘: ${blockerPing.taskId} · ${blockerPing.reason}` : ''}`}
-        aria-current={active ? 'true' : undefined}
+        title={`${s.title} · ${v.label}${titleHint ? ` · ${titleHint}` : ''}${roleFailover?.originalResetsAt ? ` · 원래 AI 복구 ${formatClock(roleFailover.originalResetsAt)}` : ''}`}
+        aria-current={active ? 'page' : undefined}
+        disabled={disabled}
         onClick={onClick}
         onContextMenu={(e) => {
-          if (s.role.rank !== 'Body') return;
+          if (disabled) return;
           e.preventDefault();
           setContextMenu({ x: e.clientX, y: e.clientY });
         }}
         onKeyDown={(e) => {
-          if (s.role.rank !== 'Body' || !(e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10'))) return;
+          if (disabled || !(e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10'))) return;
           e.preventDefault();
           const rect = e.currentTarget.getBoundingClientRect();
           setContextMenu({ x: rect.left, y: rect.bottom });
@@ -210,23 +204,12 @@ function SessionItem({
         <span className="nav-left">
           <span className={`status-dot ${dotToneOf(state, hasApproval)}`} aria-hidden />
           {retirementPhase && <span className="pill tone-warn retire-nav-badge">해체 중</span>}
-          {blockerPing && (
-            <span
-              className="pill tone-warn nav-blocker-badge"
-              data-blocker-ping={blockerPing.id}
-              data-blocker-role={s.key}
-              title={blockerTitle}
-              aria-label={`${s.role.dept} 막힘 — ${blockerTitle}`}
-            >
-              막힘
-            </span>
-          )}
           <span className="nav-text">{dimLabel ?? s.role.dept}</span>
           {statusBadge && <span className="pill tone-accent nav-acting-status">{statusBadge}</span>}
         </span>
         <span className={`nav-tag mono${runningSubs > 0 ? ' has-subs' : ''}`}>{rightTag}</span>
       </button>
-      {s.role.rank === 'Body' && contextMenu && (
+      {contextMenu && (
         <ContextMenu
           x={contextMenu.x}
           y={contextMenu.y}
@@ -239,7 +222,48 @@ function SessionItem({
   );
 }
 
-export function OrgSidebar(props: Props) {
+/** TASK-731(GM11): 한도 팝오버는 마우스를 올리거나 초점이 들어온 동안에만 만든다(대화 사용량 합산 비용 제거). */
+function QuotaPopoverWrap({ children, ...popover }: ComponentProps<typeof QuotaPopover> & { readonly children: ReactNode }) {
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  return (
+    <div
+      className="quota-popover-wrap"
+      onPointerEnter={() => setHovered(true)}
+      onPointerLeave={() => setHovered(false)}
+      onFocus={() => setFocused(true)}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
+      }}
+    >
+      {children}
+      {(hovered || focused) && <QuotaPopover {...popover} />}
+    </div>
+  );
+}
+
+/** 사이드바가 대화에서 읽는 값(승인 수·실행 중 하위 세션 수·사용량·끝난 턴 수)이 같은지 본다. */
+function sidebarViewEqual(prev: ChatView | undefined, next: ChatView | undefined): boolean {
+  if (prev === next) return true;
+  if (!prev || !next) return false;
+  const running = (view: ChatView) => subSessionsOf(view).filter((sub) => sub.running).length;
+  const turns = (view: ChatView) => view.items.reduce((count, item) => count + (item.kind === 'turn-end' ? 1 : 0), 0);
+  return prev.openApprovals.length === next.openApprovals.length
+    && prev.usage === next.usage
+    && turns(prev) === turns(next)
+    && running(prev) === running(next);
+}
+
+/** TASK-731(GM05): 답변 글자만 늘어난 동안에는 사이드바를 다시 그리지 않는다. */
+export function orgSidebarPropsEqual(prev: Props, next: Props): boolean {
+  const keys = Object.keys(next) as (keyof Props)[];
+  if (keys.length !== Object.keys(prev).length) return false;
+  return keys.every((key) => key === 'chats'
+    ? next.sessions.every((s) => sidebarViewEqual(prev.chats?.[s.key], next.chats?.[s.key]))
+    : Object.is(prev[key], next[key]));
+}
+
+const MemoOrgSidebar = memo(function OrgSidebarView(props: Props) {
   const { project, sessions, chats = {}, states, quota = null, activeKey, view, pendingCount, previewCount, estop } = props;
   const settings = props.settings ?? DEFAULT_GLOBAL_SETTINGS;
   const lang = props.lang ?? resolveAppLanguage(settings.language);
@@ -251,11 +275,15 @@ export function OrgSidebar(props: Props) {
   const actingNow = headFailover !== undefined && isActingStatus(headFailover.status);
   const actingBadge = actingNow && headFailover?.actingCli ? `대행 중: ${CLI_LABEL[headFailover.actingCli]}` : undefined;
   const bodies = sessions.filter((s) => s.role.rank === 'Body');
-  const blockerPings = props.blockerPings ?? [];
   const resetClock = headFailover?.originalResetsAt ? formatClock(headFailover.originalResetsAt) : '';
   const quotaPlans = resolveGlobalPlans(quota, settings);
-  const alloc = tokenAllocation(quotaPlans);
   const active = activeAis(quotaPlans);
+  // TASK-745 (`DEC-689`): 프로젝트별 AI 사용량 표시 범위 설정(기본값: 사용 중인 AI만 보기).
+  const [quotaDisplayMode, , toggleQuotaDisplayMode] = useProjectQuotaDisplayMode(project.id);
+  const visibleQuotaAis = resolveVisibleQuotaAis(project.roles, quotaDisplayMode, AI_KEYS);
+  const visibleActiveCount = quotaDisplayMode === 'project-only' ? visibleQuotaAis.length : active.length;
+  const [headMoreMenu, setHeadMoreMenu] = useState<{ readonly x: number; readonly y: number } | null>(null);
+  const setupLocked = props.setupLocked === true;
   const stateOf = (s: StudioSession) => states[s.key];
   const working = workingCount(sessions.map(stateOf));
   // TASK-160(DEC-238): AI 잔여 한도 목록(.balance-rows)만 접는다. 자리비움 스위치·긴급 정지는 접지 않는다.
@@ -280,9 +308,8 @@ export function OrgSidebar(props: Props) {
   const changeAway = (next: AwayModeSettings) => {
     props.onAwayMode?.(next);
   };
-  const discordAlarmOn = settings.remoteApproval?.enabled === true;
   const awaySub = away.active
-    ? `디스코드 알림 ${discordAlarmOn ? 'ON' : 'OFF'} · ${awayStatus}`
+    ? `자리비움 자율 진행 중 · ${awayStatus}`
     : `화면보호기 자동 감지 ${away.autoOnScreenLock ? '켜짐' : '꺼짐'}`;
 
   // TASK-203(DEC-272): 좌측 사이드바 40px 아이콘 스트립 접기/펼치기. 제어 prop이 있으면 Studio 상태를 쓰고, 없으면 내부 상태(localStorage)를 쓴다.
@@ -349,7 +376,7 @@ export function OrgSidebar(props: Props) {
   if (collapsed) {
     const stripSessions = [...heads, ...bodies];
     return (
-      <aside className="org-sidebar is-collapsed" aria-label={t(lang, 'sidebar.aria.collapsed')}>
+      <aside className="org-sidebar is-collapsed" data-theme-bg-zone="sidebar" aria-label={t(lang, 'sidebar.aria.collapsed')}>
         <div className="org-strip" role="toolbar" aria-label="접힌 사이드바 도구 모음" aria-orientation="vertical">
           <button type="button" className="org-strip-btn org-strip-expand" aria-label={t(lang, 'sidebar.expand')} title={`${t(lang, 'sidebar.expand')} (Ctrl+B)`} onClick={toggleCollapsed}>
             ›
@@ -360,6 +387,7 @@ export function OrgSidebar(props: Props) {
             aria-label={t(lang, 'sidebar.officeShort')}
             title={`${t(lang, 'sidebar.office')} · 작업 중 ${working}명`}
             aria-current={view === 'office' ? 'page' : undefined}
+            disabled={setupLocked}
             onClick={() => props.onView('office')}
           >
             <IconBoard />
@@ -370,6 +398,7 @@ export function OrgSidebar(props: Props) {
             aria-label={t(lang, 'sidebar.worktree')}
             title={t(lang, 'sidebar.worktree')}
             aria-current={view === 'worktree' ? 'page' : undefined}
+            disabled={setupLocked}
             onClick={() => props.onView('worktree')}
           >
             <IconSession />
@@ -380,22 +409,19 @@ export function OrgSidebar(props: Props) {
             const cli = rf?.hotSwapped ? (rf.actingCli ?? s.role.cli) : s.role.cli;
             const activeItem = view === 'session' && s.key === activeKey;
             const hasApproval = (chats[s.key]?.openApprovals.length ?? 0) > 0;
-            // TASK-287(REQ-3): 접힌 40px 스트립에서도 Body 막힘 핑을 점/배지로 식별한다.
-            const stripPing = s.role.rank === 'Body' ? blockerPingOf(blockerPings, s.key) : undefined;
-            const stripPingTitle = stripPing ? ` · 막힘: ${stripPing.taskId} · ${stripPing.reason}` : '';
             return (
               <button
                 key={s.key}
                 type="button"
-                className={`org-strip-btn org-strip-session${activeItem ? ' active' : ''}${stripPing ? ' has-blocker-ping' : ''}`}
-                aria-label={`${s.role.dept} · ${CLI_SHORT[cli]}${stripPing ? ' · 막힘' : ''}`}
-                title={`${s.role.dept} (${CLI_LABEL[cli]})${stripPingTitle}`}
-                aria-current={activeItem ? 'true' : undefined}
+                className={`org-strip-btn org-strip-session${activeItem ? ' active' : ''}`}
+                aria-label={`${s.role.dept} · ${CLI_SHORT[cli]}`}
+                title={`${s.role.dept} (${CLI_LABEL[cli]})`}
+                aria-current={activeItem ? 'page' : undefined}
+                disabled={setupLocked}
                 onClick={() => props.onSession(s.key)}
               >
                 <span className="org-strip-initial mono">{CLI_SHORT[cli]}</span>
                 <span className={`status-dot ${dotToneOf(stateOf(s), hasApproval)}`} aria-hidden />
-                {stripPing && <span className="org-strip-blocker-dot" data-blocker-ping={stripPing.id} aria-hidden />}
               </button>
             );
           })}
@@ -405,6 +431,7 @@ export function OrgSidebar(props: Props) {
             className="org-strip-btn org-strip-approvals"
             aria-label={`통합 컨펌함 ${pendingCount}건`}
             title={`통합 컨펌함 ${pendingCount}건`}
+            disabled={setupLocked}
             onClick={props.onApprovals}
           >
             <IconShield />
@@ -440,7 +467,7 @@ export function OrgSidebar(props: Props) {
   }
 
   return (
-    <aside className="org-sidebar" aria-label={t(lang, 'sidebar.aria')}>
+    <aside className="org-sidebar" data-theme-bg-zone="sidebar" aria-label={t(lang, 'sidebar.aria')}>
       <div className="ws-head">
         <div className="ws-head-text">
           <span className="ws-name" title={project.dirPath}>
@@ -457,11 +484,17 @@ export function OrgSidebar(props: Props) {
       </div>
 
       <div className="nav-scroll">
+        {setupLocked && (
+          <div className="setup-lock-banner pill tone-accent" role="status">
+            초기 Set-UP을 완료하면 모든 화면이 열립니다
+          </div>
+        )}
         <div className="nav-section">
           <button
             type="button"
             className={`nav-item nav-office${view === 'office' ? ' active-gold' : ''}`}
             aria-current={view === 'office' ? 'page' : undefined}
+            disabled={setupLocked}
             onClick={() => props.onView('office')}
           >
             <span className="nav-left">🏢 {t(lang, 'sidebar.office')}</span>
@@ -474,6 +507,7 @@ export function OrgSidebar(props: Props) {
             type="button"
             className={`nav-item nav-worktree${view === 'worktree' ? ' active' : ''}`}
             aria-current={view === 'worktree' ? 'page' : undefined}
+            disabled={setupLocked}
             onClick={() => props.onView('worktree')}
           >
             <span className="nav-left">🌳 {t(lang, 'sidebar.worktree')}</span>
@@ -483,25 +517,56 @@ export function OrgSidebar(props: Props) {
         <div className="nav-section">
           <div className="nav-group-label">
             <span>{t(lang, 'sidebar.group.head')}</span>
+            {headSlot !== null && (props.onTakeover || props.onManualFailover || props.onReturnOriginalRole) && (
+              <span className="nav-group-tools v262-head-more-wrap">
+                <button
+                  type="button"
+                  className="nav-add"
+                  aria-label="Head 더보기 메뉴"
+                  aria-haspopup="menu"
+                  title="Head 더보기 (수동 권한대행 전환 등)"
+                  disabled={setupLocked || props.failoverBusy}
+                  onClick={(e) => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    setHeadMoreMenu({ x: rect.left, y: rect.bottom });
+                  }}
+                >
+                  ⋯
+                </button>
+              </span>
+            )}
           </div>
-          {headFailover?.status === 'takeover-pending' && props.onTakeover && (
-            <button type="button" className="btn btn-accent btn-sm nav-takeover" disabled={props.failoverBusy} onClick={props.onTakeover}>
-              권한대행 시작
-            </button>
+          {headMoreMenu && headSlot !== null && (
+            <ContextMenu
+              x={headMoreMenu.x}
+              y={headMoreMenu.y}
+              label="Head 더보기 메뉴"
+              actions={[
+                { id: 'open-head-chat', label: '💬 채팅창 열기', onSelect: () => props.onSession(headSlot.key) },
+                ...(!actingNow && (props.onManualFailover || props.onTakeover)
+                  ? [{
+                      id: 'manual-head-failover',
+                      label: '🔄 수동 권한대행 전환',
+                      onSelect: () => {
+                        if (props.onManualFailover) props.onManualFailover(headSlot.key);
+                        else props.onTakeover?.();
+                      },
+                    }]
+                  : []),
+                ...(actingNow && props.onReturnOriginalRole
+                  ? [{
+                      id: 'return-head-original',
+                      label: '↩ 원래 AI로 복귀',
+                      onSelect: () => props.onReturnOriginalRole?.(headSlot.key),
+                    }]
+                  : []),
+              ]}
+              onClose={() => setHeadMoreMenu(null)}
+            />
           )}
-          {/* TASK-202(DEC-273): 수동 전환도 자동 1순위로 직행하지 않고 ManualFailoverModal을 연다(AI·모델·추론 선택). */}
-          {(headFailover === undefined || headFailover.status === 'normal') && headSlot !== null && (props.onTakeover || props.onManualFailover) && (
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm nav-takeover"
-              disabled={props.failoverBusy}
-              title="원래 Head 대신 다른 AI가 Head를 임시 대행합니다 — AI·모델·추론 수준을 골라 전환합니다"
-              onClick={() => {
-                if (props.onManualFailover && headSlot) props.onManualFailover(headSlot.key);
-                else props.onTakeover?.();
-              }}
-            >
-              수동 권한대행 전환
+          {headFailover?.status === 'takeover-pending' && props.onTakeover && (
+            <button type="button" className="btn btn-accent btn-sm nav-takeover" disabled={setupLocked || props.failoverBusy} onClick={props.onTakeover}>
+              권한대행 시작
             </button>
           )}
           {/* TASK-239(DEC-381): 대행 중에도 Head 줄은 원래 슬롯 하나이고 `대행 중: <AI>` 배지만 붙는다. */}
@@ -514,16 +579,19 @@ export function OrgSidebar(props: Props) {
                 state={stateOf(s)}
                 view={chats[s.key]}
                 active={view === 'session' && s.key === activeKey}
+                disabled={setupLocked}
                 onClick={() => props.onSession(s.key)}
                 acting={isActing}
                 statusBadge={isActing ? actingBadge : undefined}
                 titleHint={isActing ? `원래 AI 복구 대기${resetClock ? ` (${resetClock})` : ''}` : undefined}
                 roleFailover={roleFailovers[s.key]}
+                onManualFailover={props.onManualFailover ?? (props.onTakeover ? () => props.onTakeover?.() : undefined)}
+                onReturnOriginalRole={props.onReturnOriginalRole}
               />
             );
           })}
           {actingNow && headSlot !== null && props.onReturnOriginalRole && (
-            <button type="button" className="btn btn-sm nav-return" disabled={props.failoverBusy} onClick={() => props.onReturnOriginalRole?.(headSlot.key)}>
+            <button type="button" className="btn btn-sm nav-return" disabled={setupLocked || props.failoverBusy} onClick={() => props.onReturnOriginalRole?.(headSlot.key)}>
               원래 AI로 복귀
             </button>
           )}
@@ -534,13 +602,13 @@ export function OrgSidebar(props: Props) {
             <span>{t(lang, 'sidebar.group.body')}</span>
             <span className="nav-group-tools">
               {(props.proposalCount ?? 0) > 0 && (
-                <button type="button" className="pill tone-warn nav-proposal" title="조직 개편 · 부서 제안 팝업 열기" aria-label={`조직 개편 제안 ${props.proposalCount}건 팝업 열기`} onClick={props.onShowProposals}>
+                <button type="button" className="pill tone-warn nav-proposal" title="조직 개편 · 부서 제안 팝업 열기" aria-label={`조직 개편 제안 ${props.proposalCount}건 팝업 열기`} disabled={setupLocked} onClick={props.onShowProposals}>
                   제안 {props.proposalCount}
                 </button>
               )}
               <span className="mono">{bodies.length}</span>
               {props.onAddRole && (
-                <button type="button" className="nav-add" aria-label={t(lang, 'sidebar.addRole')} title={`+ ${t(lang, 'sidebar.addRole')}`} onClick={props.onAddRole}>
+                <button type="button" className="nav-add" aria-label={t(lang, 'sidebar.addRole')} title={`+ ${t(lang, 'sidebar.addRole')}`} disabled={setupLocked} onClick={props.onAddRole}>
                   +
                 </button>
               )}
@@ -553,6 +621,7 @@ export function OrgSidebar(props: Props) {
               state={stateOf(s)}
               view={chats[s.key]}
               active={view === 'session' && s.key === activeKey}
+              disabled={setupLocked}
               onClick={() => props.onSession(s.key)}
               roleFailover={roleFailovers[s.key]}
               retirementEligibility={props.retirementEligibility?.[s.key]}
@@ -560,7 +629,6 @@ export function OrgSidebar(props: Props) {
               onRetireRole={props.onRetireRole}
               onManualFailover={props.onManualFailover}
               onReturnOriginalRole={props.onReturnOriginalRole}
-              blockerPing={blockerPingOf(blockerPings, s.key)}
             />
           ))}
         </div>
@@ -569,21 +637,29 @@ export function OrgSidebar(props: Props) {
           <div className="nav-group-label">
             <span>{t(lang, 'sidebar.group.ops')}</span>
           </div>
-          <button type="button" className="nav-item" onClick={props.onApprovals}>
+          <button type="button" className="nav-item" disabled={setupLocked} onClick={props.onApprovals}>
             <span className="nav-left">
               <IconShield />
               {t(lang, 'sidebar.approvals')}
             </span>
             <span className={`pill ${pendingCount > 0 ? 'tone-warn' : 'tone-muted'}`}>{pendingCount}</span>
           </button>
-          <button type="button" className="nav-item" onClick={props.onPreview} disabled={previewCount === 0}>
+          <button type="button" className="nav-item" onClick={props.onPreview} disabled={setupLocked || previewCount === 0}>
             <span className="nav-left">
               <IconMonitor />
               {t(lang, 'sidebar.library')}
             </span>
-            <span className="pill tone-muted">{previewCount}</span>
+            <span className="pill tone-muted" title={`전체 산출물 ${previewCount}개`} aria-label={`전체 산출물 ${previewCount}개`}>
+              {formatLibraryCount(previewCount)}
+            </span>
           </button>
-          <button type="button" className={`nav-item${(props.settingsActive ?? (view === 'settings')) ? ' active' : ''}`} onClick={() => props.onView('settings')}>
+          <button
+            type="button"
+            className={`nav-item${(props.settingsActive ?? (view === 'settings')) ? ' active' : ''}`}
+            aria-current={(props.settingsActive ?? (view === 'settings')) ? 'page' : undefined}
+            disabled={setupLocked}
+            onClick={() => props.onView('settings')}
+          >
             <span className="nav-left">
               <IconGear />
               {t(lang, 'sidebar.settings')}
@@ -606,26 +682,39 @@ export function OrgSidebar(props: Props) {
               <span aria-hidden>{quotaCollapsed ? '▸' : '▾'}</span> {t(lang, 'sidebar.quota')}
             </button>
             <span className="row quota-balance-tools">
-              <span className="mono balance-ai-tag">{active.length}-AI · {elapsedSince(props.probedAt ?? null)}</span>
+              <span className="mono balance-ai-tag">{visibleActiveCount}-AI · {elapsedSince(props.probedAt ?? null)}</span>
+              <button
+                type="button"
+                className="quota-refresh"
+                data-testid="quota-display-mode-toggle"
+                aria-pressed={quotaDisplayMode === 'all-linked'}
+                aria-label={quotaDisplayMode === 'project-only' ? '사용 중인 AI만 사용량 보기 (클릭하여 전체 보기 전환)' : '연동해 놓은 AI 한도 전부 보기 (클릭하여 사용 중만 보기 전환)'}
+                title={quotaDisplayMode === 'project-only' ? '사용 중인 AI만 사용량 보기 · 클릭해 전체 보기 전환' : '연동해 놓은 AI 한도 전부 보기 · 클릭해 사용 중만 보기 전환'}
+                onClick={toggleQuotaDisplayMode}
+              >
+                {quotaDisplayMode === 'project-only' ? '사용 중' : '전체'}
+              </button>
               <button type="button" className="quota-refresh" aria-label="AI 한도 새로고침" title="AI 한도 즉시 새로고침" disabled={props.probing ?? false} onClick={props.onRefreshQuota}>
                 ↻
               </button>
             </span>
           </div>
           {!quotaCollapsed && <div className="balance-rows" id="quota-balance-rows">
-            {AI_KEYS.map((k) => {
+            {visibleQuotaAis.length === 0 && (
+              <span className="small muted" data-testid="quota-empty-project-ais">이 프로젝트에 배정된 AI가 없습니다.</span>
+            )}
+            {visibleQuotaAis.map((k) => {
               const snapshot = quota?.[aiToCli(k)];
               if (!active.includes(k)) {
                 // 꺼졌거나 설치되지 않은 AI도 행 자리는 지킨다(막대 대신 문구).
                 const offText = snapshot && !snapshot.installed ? '미설치' : '사용 안 함';
                 return (
-                  <div className="quota-popover-wrap" key={k}>
+                  <QuotaPopoverWrap key={k} cli={aiToCli(k)} snapshot={quota?.[aiToCli(k)]} quota={quota} settings={settings} sessions={sessions} chats={chats}>
                     <button type="button" className="balance-row off quota-trigger" title={`${PLAN_CATALOG[k].label} ${offText}`}>
                       <span className="balance-name muted">{PLAN_CATALOG[k].label}</span>
                       <span className="balance-off">{offText}</span>
                     </button>
-                    <QuotaPopover cli={aiToCli(k)} snapshot={quota?.[aiToCli(k)]} quota={quota} settings={settings} sessions={sessions} chats={chats} />
-                  </div>
+                  </QuotaPopoverWrap>
                 );
               }
               // TASK-139: 딥시크는 종량제라 막대 대신 "종량제 · 잔액 …" 한 줄(키 없음·확인 불가도 같은 줄).
@@ -635,7 +724,7 @@ export function OrgSidebar(props: Props) {
                 // TASK-145(DEC-219): `$30` 충전 대비 잔액이 읽히면 다른 AI와 같은 막대 + %. 금액을 모르면(Deploy.com·키 없음·감지 전) 기존 한 줄.
                 if (budgetPct !== null) {
                   return (
-                    <div className="quota-popover-wrap" key={k}>
+                    <QuotaPopoverWrap key={k} cli={aiToCli(k)} snapshot={snapshot} quota={quota} settings={settings} sessions={sessions} chats={chats}>
                       <button type="button" className="balance-row quota-trigger" title={`${PLAN_CATALOG[k].label} $${(deepseekBalanceUsd(snapshot) ?? 0).toFixed(2)} / $${DEEPSEEK_TOPUP_USD} (${budgetPct}%)`}>
                         <span className="balance-name muted">{PLAN_CATALOG[k].label}</span>
                         <span className="balance-bars">
@@ -648,18 +737,16 @@ export function OrgSidebar(props: Props) {
                           </span>
                         </span>
                       </button>
-                      <QuotaPopover cli={aiToCli(k)} snapshot={snapshot} quota={quota} settings={settings} sessions={sessions} chats={chats} />
-                    </div>
+                    </QuotaPopoverWrap>
                   );
                 }
                 return (
-                  <div className="quota-popover-wrap" key={k}>
+                  <QuotaPopoverWrap key={k} cli={aiToCli(k)} snapshot={snapshot} quota={quota} settings={settings} sessions={sessions} chats={chats}>
                     <button type="button" className="balance-row quota-trigger" title={`${PLAN_CATALOG[k].label} ${line}`}>
                       <span className="balance-name muted">{PLAN_CATALOG[k].label}</span>
                       <span className="balance-line mono">{line}</span>
                     </button>
-                    <QuotaPopover cli={aiToCli(k)} snapshot={snapshot} quota={quota} settings={settings} sessions={sessions} chats={chats} />
-                  </div>
+                  </QuotaPopoverWrap>
                 );
               }
               // 팝오버와 같은 계산(5시간·주간/월간 개별 창 + 알 수 있는 창이 없으면 요금제 비중 폴백).
@@ -677,7 +764,7 @@ export function OrgSidebar(props: Props) {
                     : '';
                 const apiTooltip = `${PLAN_CATALOG[k].label} · ${modeNote}${windowNote ? ` · ${windowNote}` : ''}`;
                 return (
-                  <div className="quota-popover-wrap" key={k}>
+                  <QuotaPopoverWrap key={k} cli={cli} snapshot={snapshot} quota={quota} settings={settings} sessions={sessions} chats={chats}>
                     <button type="button" className="balance-row is-api-zombie quota-trigger" title={apiTooltip}>
                       <span className="balance-name muted">{PLAN_CATALOG[k].label}</span>
                       <span className="balance-api-row">
@@ -687,40 +774,41 @@ export function OrgSidebar(props: Props) {
                         <span className="balance-api-pill">🧟 API 사용중</span>
                       </span>
                     </button>
-                    <QuotaPopover cli={cli} snapshot={snapshot} quota={quota} settings={settings} sessions={sessions} chats={chats} />
-                  </div>
+                  </QuotaPopoverWrap>
                 );
               }
-              const tooltip = bars.length > 0
+              const hasLiveBars = snapshot?.source === 'cli-live' && bars.length > 0;
+              const noQuotaText = !snapshot
+                ? '감지 전'
+                : !snapshot.installed
+                  ? '미설치'
+                  : snapshot.loggedIn === false
+                    ? '로그인 필요'
+                    : '한도 정보 없음';
+              const tooltip = hasLiveBars
                 ? `${PLAN_CATALOG[k].label} ${bars.map((b) => `${b.label} ${b.pct}%`).join(' · ')}`
-                : livePct !== null
-                  ? `${PLAN_CATALOG[k].label} 실시간 남은 한도 ${Math.round(livePct)}%`
-                  : `${PLAN_CATALOG[k].label} 요금제 비중 ${alloc[k]}%`;
+                : `${PLAN_CATALOG[k].label} ${noQuotaText}`;
               return (
-                <div className="quota-popover-wrap" key={k}>
+                <QuotaPopoverWrap key={k} cli={cli} snapshot={snapshot} quota={quota} settings={settings} sessions={sessions} chats={chats}>
                   <button type="button" className="balance-row quota-trigger" title={tooltip}>
                     <span className="balance-name muted">{PLAN_CATALOG[k].label}</span>
-                    <span className="balance-bars">
-                      {bars.length > 0 ? bars.map((bar) => (
-                        <span className="balance-bar-line" key={bar.key}>
-                          <span className="balance-win-label muted">{bar.label}</span>
-                          <span className="balance-track">
-                            <span className={`fill-${k} ${pctClass(bar.pct)}${bar.key === 'weekly' || bar.key === 'monthly' ? ' is-secondary' : ''}`} />
+                    {hasLiveBars ? (
+                      <span className="balance-bars">
+                        {bars.map((bar) => (
+                          <span className="balance-bar-line" key={bar.key}>
+                            <span className="balance-win-label muted">{bar.label}</span>
+                            <span className="balance-track">
+                              <span className={`fill-${k} ${pctClass(bar.pct)}${bar.key === 'weekly' || bar.key === 'monthly' ? ' is-secondary' : ''}`} />
+                            </span>
+                            <span className="balance-pct mono">{bar.pct}%</span>
                           </span>
-                          <span className="balance-pct mono">{bar.pct}%</span>
-                        </span>
-                      )) : (
-                        <span className="balance-bar-line is-fallback">
-                          <span className="balance-track">
-                            <span className={`fill-${k} ${pctClass(alloc[k])}`} />
-                          </span>
-                          <span className="balance-pct mono">{alloc[k]}%</span>
-                        </span>
-                      )}
-                    </span>
+                        ))}
+                      </span>
+                    ) : (
+                      <span className="balance-off">{noQuotaText}</span>
+                    )}
                   </button>
-                  <QuotaPopover cli={cli} snapshot={snapshot} quota={quota} settings={settings} sessions={sessions} chats={chats} />
-                </div>
+                </QuotaPopoverWrap>
               );
             })}
           </div>}
@@ -763,4 +851,8 @@ export function OrgSidebar(props: Props) {
       </div>
     </aside>
   );
+}, orgSidebarPropsEqual);
+
+export function OrgSidebar(props: Props) {
+  return <MemoOrgSidebar {...useStableHandlers(props)} />;
 }

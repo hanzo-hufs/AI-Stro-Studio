@@ -2,7 +2,6 @@ import type { RemoteApprovalChallengePayload, RemoteApprovalSettings } from '../
 import { createChallengeStore } from './challenge';
 import type { TotpSessionStore } from './totp-session';
 
-const MARKER = '<!-- USER-CHOICE:';
 const CAP = 32_000;
 
 function clean(value: unknown, limit: number): string | null {
@@ -20,13 +19,18 @@ export interface UserChoiceBlock {
 export function choiceQuestionId(choice: UserChoiceBlock): string | undefined {
   const heading = choice.title.match(/\bQ-\d+\b/i)?.[0]?.toUpperCase();
   if (heading) return heading;
-  const ids = new Set(choice.options.map(option => option.value.match(/^\s*(Q-\d+)\s*:/i)?.[1]?.toUpperCase()));
+  const ids = new Set(choice.options.map(option => option.value.match(/^\s*(Q-\d+)(?:\s*:|\s+|\b)/i)?.[1]?.toUpperCase()));
   return ids.size === 1 ? ids.values().next().value : undefined;
 }
 
-export function extractUserChoiceBlock(markdown: string): UserChoiceBlock | null {
+/** 코드펜스 밖에서 줄 첫머리에 놓인 `<!-- 이름: … -->` 주석의 본문을 순서대로 돌려준다(여러 줄 허용). 닫히지 않은 주석은 건너뛴다. */
+export function visibleMarkerBodies(markdown: string, name: string): string[] {
+  const open = `<!-- ${name}:`;
+  const lines = markdown.split('\n');
+  const bodies: string[] = [];
   let fence: string | undefined;
-  for (const line of markdown.split('\n')) {
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]!;
     const token = /^\s*(\x60{3,}|~{3,})(.*)$/.exec(line);
     if (token) {
       if (fence === undefined) fence = token[1];
@@ -35,8 +39,22 @@ export function extractUserChoiceBlock(markdown: string): UserChoiceBlock | null
     }
     if (fence !== undefined) continue;
     const trimmed = line.trim();
-    if (!trimmed.startsWith(MARKER) || !trimmed.endsWith('-->')) continue;
-    const json = trimmed.slice(MARKER.length, -3).trim();
+    if (!trimmed.startsWith(open)) continue;
+    let body = trimmed.slice(open.length);
+    let end = index;
+    while (!body.includes('-->') && body.length <= CAP && end + 1 < lines.length && !lines[end + 1]!.trim().startsWith('<!--')) {
+      end += 1;
+      body += '\n' + lines[end]!.trim();
+    }
+    if (!body.endsWith('-->')) continue;
+    bodies.push(body.slice(0, -3).trim());
+    index = end;
+  }
+  return bodies;
+}
+
+export function extractUserChoiceBlock(markdown: string): UserChoiceBlock | null {
+  for (const json of visibleMarkerBodies(markdown, 'USER-CHOICE')) {
     if (json.length > CAP || json.includes('-->')) return null;
     let data: unknown;
     try { data = JSON.parse(json); } catch { return null; }

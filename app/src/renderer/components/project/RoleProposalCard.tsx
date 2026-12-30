@@ -133,7 +133,7 @@ function RestructureStatusLine({ state, onCancel, busy }: { readonly state: Rest
       <div className="org-status-line is-completed" role="status">
         <span className="org-status-dot is-done" aria-hidden />
         <strong>완료</strong>
-        <span className="org-status-text">{sanitizeDisplayText(state.summary || '조직 개편이 완료되었습니다.', 200)}</span>
+        <span className="org-status-text">{sanitizeDisplayText(state.summary || '조직 개편을 마쳤습니다.', 200)}</span>
       </div>
     );
   }
@@ -156,6 +156,16 @@ function RestructureCard({ proposal, roles, plans, onDecide, onRestructure, rest
   readonly busyCount?: number;
 }) {
   const busyN = normalizeBusyCount(busyCount);
+  const isScheduled =
+    restructureState?.phase === 'scheduled' &&
+    (!restructureState.proposalId || restructureState.proposalId === proposal.proposalId);
+  const scheduledSig = isScheduled ? `${proposal.proposalId}:${restructureState.updatedAt ?? ''}` : null;
+  const [revealed, setRevealed] = useState(false);
+  const [prevScheduledSig, setPrevScheduledSig] = useState<string | null>(scheduledSig);
+  if (prevScheduledSig !== scheduledSig) {
+    setPrevScheduledSig(scheduledSig);
+    if (revealed) setRevealed(false);
+  }
   const [confirmingNow, setConfirmingNow] = useState(false);
   const [ack, setAck] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
@@ -232,148 +242,222 @@ function RestructureCard({ proposal, roles, plans, onDecide, onRestructure, rest
     setError(failure);
   };
 
+  const blurred = isScheduled && !revealed;
+  const scheduledSummaryText = isScheduled
+    ? sanitizeDisplayText(restructureState.summary || '예약된 개편이 대기 중입니다.', 200)
+    : '';
+
   return (
-    <div className="card proposal-card org-restructure-card" data-proposal-kind={proposal.kind}>
-      <div className="org-tag">{tag}</div>
-      {drifted && (
-        <p className="org-drift-warning small" role="alert">
-          제안 이후 조직도가 변경되었습니다 — 최신 구성으로 개편안을 다시 제안받으세요.
-        </p>
-      )}
-      <h3 className="org-title">{sanitizeDisplayText(title, 160)}</h3>
-      <p className="small secondary org-reason">{sanitizeDisplayText(proposal.reason, 600)}</p>
-
-      {(before.length > 0 || after.length > 0) && (
-        <div className="org-ba" aria-label="전·후 조직도 비교">
-          <div className="org-ba-col org-ba-before">
-            <strong className="org-ba-head">현재</strong>
-            {before.map((r, i) => (
-              <div key={`${roleKey(r)}:${i}`} className={`org-ba-row${afterKeys.has(roleKey(r)) ? '' : ' is-gone'}`}>
-                {r.dept} · {r.cli}
-              </div>
-            ))}
-          </div>
-          <div className="org-ba-arrow" aria-hidden>→</div>
-          <div className="org-ba-col org-ba-after">
-            <strong className="org-ba-head">개편 후</strong>
-            {after.map((r, i) => (
-              <div key={`${roleKey(r)}:${i}`} className={`org-ba-row${beforeKeys.has(roleKey(r)) ? '' : ' is-new'}`}>
-                {r.dept} · {r.cli}{beforeKeys.has(roleKey(r)) ? '' : ' (신설)'}
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {mcpServerIds.length > 0 && (
-        <div className="v18-mcp-section" aria-label="연결 예정 MCP">
-          <div className="v18-mcp-section-head">
-            <strong className="small">연결 예정 MCP</strong>
-            <span className="v18-mcp-section-count">{mcpServerIds.length}</span>
-          </div>
-          <div className="v18-mcp-dept-badges">
-            {mcpServerIds.map((serverId, i) => (
-              <span key={`${serverId}:${i}`} className="pill">
-                {serverId}
-              </span>
-            ))}
-          </div>
-          <p className="small secondary">승인 시 해당 MCP가 전역 설정에서 활성화됩니다.</p>
-        </div>
-      )}
-
-      {metrics.length > 0 && (
-        <div className="org-metrics" aria-label="근거 지표">
-          {metrics.map((m, i) => (
-            <div className={`org-metric${m.tone && m.tone !== 'neutral' ? ` tone-${m.tone}` : ''}`} key={i}>
-              <b>{sanitizeDisplayText(m.value, 60)}</b>
-              <span>{sanitizeDisplayText(m.label, 120)}</span>
-            </div>
-          ))}
-        </div>
-      )}
-
-      <details className="org-details" open>
-        <summary>기대 효과</summary>
-        <ul>
-          {(proposal.effects && proposal.effects.length > 0 ? proposal.effects : ['기대 효과가 아직 작성되지 않았습니다.']).map((line, i) => (
-            <li key={i}>{sanitizeDisplayText(line, 400)}</li>
-          ))}
-        </ul>
-      </details>
-      <details className="org-details" open>
-        <summary>대가·위험</summary>
-        <ul>
-          {(proposal.tradeoffs && proposal.tradeoffs.length > 0 ? proposal.tradeoffs : ['대가·위험이 아직 작성되지 않았습니다.']).map((line, i) => (
-            <li key={i}>{sanitizeDisplayText(line, 400)}</li>
-          ))}
-        </ul>
-      </details>
-      <details className="org-details org-irrev" open>
-        <summary>되돌릴 수 없는 부분 · 신중히 결정하세요</summary>
-        <ul>
-          <li>{sanitizeDisplayText(proposal.irreversibleNote?.trim() || '조직 개편은 되돌리기 기능이 없습니다. 되돌리려면 반대 개편안을 다시 요청해야 합니다.', 500)}</li>
-        </ul>
-      </details>
-
-      <label className="org-confirm">
-        <input type="checkbox" checked={ack} disabled={busy} onChange={(e) => {
-          setAck(e.target.checked);
-          // 신중 확인을 해제하면 열려 있던 [지금 적용] 2차 확인도 닫는다(오래된 확인 상태 방지).
-          if (!e.target.checked) setConfirmingNow(false);
-        }} />
-        <span>{CONFIRM_TEXT}</span>
-      </label>
-
-      {feedbackOpen && (
-        <div className="org-feedback">
-          <label className="label" htmlFor={`feedback-${proposal.proposalId}`}>사항별 피드백</label>
-          <textarea
-            id={`feedback-${proposal.proposalId}`}
-            className="textarea org-feedback-input"
-            rows={3}
-            maxLength={1000}
-            value={feedback}
+    <div
+      className={`card proposal-card org-restructure-card${blurred ? ' is-scheduled-blurred' : ''}`}
+      data-proposal-kind={proposal.kind}
+      data-scheduled-blurred={blurred ? 'true' : 'false'}
+    >
+      {isScheduled && revealed && (
+        <div className="org-scheduled-reveal-bar" data-testid="org-scheduled-reveal-bar">
+          <span className="small secondary">예약 대기 중인 제안서를 열람하고 있습니다.</span>
+          <button
+            type="button"
+            className="btn btn-sm"
             disabled={busy}
-            placeholder="예: UI 팀 이름을 '화면 개발팀'으로 하고 싶어요."
-            onChange={(e) => setFeedback(e.target.value)}
-          />
+            onClick={() => setRevealed(false)}
+          >
+            예약 안내로 접기
+          </button>
         </div>
       )}
 
-      {(error ?? sentNote) !== null && (
-        <p className={`small ${error !== null ? 'proposal-error' : 'secondary'}`} role={error !== null ? 'alert' : 'status'}>
-          {error ?? sentNote}
-        </p>
-      )}
+      <div
+        className={`org-restructure-body${blurred ? ' is-blurred' : ''}`}
+        aria-hidden={blurred ? true : undefined}
+        inert={blurred}
+        data-testid="org-restructure-body"
+      >
+        <div className="org-tag">{tag}</div>
+        {drifted && (
+          <p className="org-drift-warning small" role="alert">
+            제안 이후 조직도가 변경되었습니다 — 최신 구성으로 개편안을 다시 제안받으세요.
+          </p>
+        )}
+        <h3 className="org-title">{sanitizeDisplayText(title, 160)}</h3>
+        <p className="small secondary org-reason">{sanitizeDisplayText(proposal.reason, 600)}</p>
 
-      {busyN > 0 && (
-        <p className="org-busy-note small" role="status">
-          현재 진행 중인 작업 {busyN}건이 있습니다 — 안전한 [예약하고 승인]을 권장합니다.
-        </p>
-      )}
+        {(before.length > 0 || after.length > 0) && (
+          <div className="org-ba" aria-label="전·후 조직도 비교">
+            <div className="org-ba-col org-ba-before">
+              <strong className="org-ba-head">현재</strong>
+              {before.map((r, i) => (
+                <div key={`${roleKey(r)}:${i}`} className={`org-ba-row${afterKeys.has(roleKey(r)) ? '' : ' is-gone'}`}>
+                  {r.dept} · {r.cli}
+                </div>
+              ))}
+            </div>
+            <div className="org-ba-arrow" aria-hidden>→</div>
+            <div className="org-ba-col org-ba-after">
+              <strong className="org-ba-head">개편 후</strong>
+              {after.map((r, i) => (
+                <div key={`${roleKey(r)}:${i}`} className={`org-ba-row${beforeKeys.has(roleKey(r)) ? '' : ' is-new'}`}>
+                  {r.dept} · {r.cli}{beforeKeys.has(roleKey(r)) ? '' : ' (신설)'}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
-      <div className="org-actions">
-        <button type="button" className="btn btn-sm" disabled={busy} aria-expanded={feedbackOpen} onClick={() => setFeedbackOpen((v) => !v)}>
-          사항별 피드백
-        </button>
-        <button type="button" className="btn btn-accent btn-sm" disabled={busy || !ack} onClick={() => void runAction('schedule')}>
-          예약하고 승인
-        </button>
-        <button type="button" className={busyN > 0 ? 'btn btn-sm' : 'btn btn-accent btn-sm'} disabled={busy || !ack} onClick={requestApplyNow}>
-          지금 적용
-        </button>
-        <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void reject()}>
-          거절
-        </button>
+        {mcpServerIds.length > 0 && (
+          <div className="v18-mcp-section" aria-label="연결 예정 MCP">
+            <div className="v18-mcp-section-head">
+              <strong className="small">연결 예정 MCP</strong>
+              <span className="v18-mcp-section-count">{mcpServerIds.length}</span>
+            </div>
+            <div className="v18-mcp-dept-badges">
+              {mcpServerIds.map((serverId, i) => (
+                <span key={`${serverId}:${i}`} className="pill">
+                  {serverId}
+                </span>
+              ))}
+            </div>
+            <p className="small secondary">승인 시 해당 MCP가 전역 설정에서 활성화됩니다.</p>
+          </div>
+        )}
+
+        {metrics.length > 0 && (
+          <div className="org-metrics" aria-label="근거 지표">
+            {metrics.map((m, i) => (
+              <div className={`org-metric${m.tone && m.tone !== 'neutral' ? ` tone-${m.tone}` : ''}`} key={i}>
+                <b>{sanitizeDisplayText(m.value, 60)}</b>
+                <span>{sanitizeDisplayText(m.label, 120)}</span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <details className="org-details" open>
+          <summary>기대 효과</summary>
+          <ul>
+            {(proposal.effects && proposal.effects.length > 0 ? proposal.effects : ['기대 효과가 아직 작성되지 않았습니다.']).map((line, i) => (
+              <li key={i}>{sanitizeDisplayText(line, 400)}</li>
+            ))}
+          </ul>
+        </details>
+        <details className="org-details" open>
+          <summary>대가·위험</summary>
+          <ul>
+            {(proposal.tradeoffs && proposal.tradeoffs.length > 0 ? proposal.tradeoffs : ['대가·위험이 아직 작성되지 않았습니다.']).map((line, i) => (
+              <li key={i}>{sanitizeDisplayText(line, 400)}</li>
+            ))}
+          </ul>
+        </details>
+        <details className="org-details org-irrev" open>
+          <summary>되돌릴 수 없는 부분 · 신중히 결정하세요</summary>
+          <ul>
+            <li>{sanitizeDisplayText(proposal.irreversibleNote?.trim() || '조직 개편은 되돌리기 기능이 없습니다. 되돌리려면 반대 개편안을 다시 요청해야 합니다.', 500)}</li>
+          </ul>
+        </details>
+
+        <label className="org-confirm">
+          <input type="checkbox" checked={ack} disabled={busy} onChange={(e) => {
+            setAck(e.target.checked);
+            // 신중 확인을 해제하면 열려 있던 [지금 적용] 2차 확인도 닫는다(오래된 확인 상태 방지).
+            if (!e.target.checked) setConfirmingNow(false);
+          }} />
+          <span>{CONFIRM_TEXT}</span>
+        </label>
+
+        {feedbackOpen && (
+          <div className="org-feedback">
+            <label className="label" htmlFor={`feedback-${proposal.proposalId}`}>사항별 피드백</label>
+            <textarea
+              id={`feedback-${proposal.proposalId}`}
+              className="textarea org-feedback-input"
+              rows={3}
+              maxLength={1000}
+              value={feedback}
+              disabled={busy}
+              placeholder="예: UI 팀 이름을 '화면 개발팀'으로 하고 싶어요."
+              onChange={(e) => setFeedback(e.target.value)}
+            />
+          </div>
+        )}
+
+        {(error ?? sentNote) !== null && (
+          <p className={`small ${error !== null ? 'proposal-error' : 'secondary'}`} role={error !== null ? 'alert' : 'status'}>
+            {error ?? sentNote}
+          </p>
+        )}
+
+        {busyN > 0 && (
+          <p className="org-busy-note small" role="status">
+            현재 진행 중인 작업 {busyN}건이 있습니다 — 안전한 [예약하고 승인]을 권장합니다.
+          </p>
+        )}
+
+        <div className="org-actions">
+          <button type="button" className="btn btn-sm" disabled={busy} aria-expanded={feedbackOpen} onClick={() => setFeedbackOpen((v) => !v)}>
+            사항별 피드백
+          </button>
+          <button type="button" className="btn btn-accent btn-sm" disabled={busy || !ack} onClick={() => void runAction('schedule')}>
+            예약하고 승인
+          </button>
+          <button type="button" className={busyN > 0 ? 'btn btn-sm' : 'btn btn-accent btn-sm'} disabled={busy || !ack} onClick={requestApplyNow}>
+            지금 적용
+          </button>
+          <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void reject()}>
+            거절
+          </button>
+        </div>
+
+        {busyN > 0 && confirmingNow && ack && (
+          <ApplyNowConfirm busyCount={busyN} disabled={busy || !ack} onConfirm={() => void runAction('apply-now')} onCancel={() => setConfirmingNow(false)} />
+        )}
+
+        {restructureState && restructureState.phase !== 'idle' && (
+          <RestructureStatusLine state={restructureState} busy={busy} onCancel={onRestructure && restructureState.phase === 'scheduled' ? () => void cancelSchedule() : undefined} />
+        )}
       </div>
 
-      {busyN > 0 && confirmingNow && ack && (
-        <ApplyNowConfirm busyCount={busyN} disabled={busy || !ack} onConfirm={() => void runAction('apply-now')} onCancel={() => setConfirmingNow(false)} />
-      )}
-
-      {restructureState && restructureState.phase !== 'idle' && (
-        <RestructureStatusLine state={restructureState} busy={busy} onCancel={onRestructure && restructureState.phase === 'scheduled' ? () => void cancelSchedule() : undefined} />
+      {blurred && (
+        <div
+          className="org-scheduled-overlay"
+          role="region"
+          aria-label="예약 중인 조직 개편 안내"
+          data-testid="org-scheduled-overlay"
+        >
+          <div className="org-scheduled-overlay-card">
+            <span className="pill tone-warn org-scheduled-overlay-badge">예약 대기 중</span>
+            <p className="org-scheduled-overlay-title">
+              예약 중인 작업입니다. 정정 사항이나 취소를 원하시나요?
+            </p>
+            <p className="small secondary org-scheduled-overlay-summary">
+              {scheduledSummaryText}
+            </p>
+            {error !== null && (
+              <p className="small proposal-error" role="alert">
+                {error}
+              </p>
+            )}
+            <div className="org-scheduled-overlay-actions">
+              <button
+                type="button"
+                className="btn btn-accent btn-sm"
+                disabled={busy}
+                onClick={() => setRevealed(true)}
+              >
+                원래 제안서 보기
+              </button>
+              {onRestructure && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={busy}
+                  onClick={() => void cancelSchedule()}
+                >
+                  예약 취소
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

@@ -274,7 +274,7 @@ describe('TASK-221 REQ-5 이름표 숨김 체크박스·동작', () => {
     expect(html).toContain('>지휘실</text>');
     expect(html).toContain('>아틀리에 스튜디오</text>');
     expect(html).toContain('>보건 코너</text>');
-    expect(html).toContain('>야외 묘지</text>');
+    expect(html).toContain('>충전 정원</text>');
     expect(html).toContain('>📋 컨펌 보드</text>');
   });
 
@@ -298,7 +298,7 @@ describe('TASK-221 REQ-5 이름표 숨김 체크박스·동작', () => {
     expect(html).not.toContain('svg-tag-text');
     expect(html).not.toContain('>2F 개발 1팀</text>');
     expect(html).not.toContain('>3F 보건실</text>');
-    expect(html).not.toContain('>야외 묘지</text>');
+    expect(html).not.toContain('>충전 정원</text>');
     expect(html).not.toContain('>📋 컨펌 보드</text>');
     // 캐릭터 이름표·말풍선·컨펌 보드 숫자·접근성 이름은 그대로.
     expect(html).toContain('svg-name-text');
@@ -341,7 +341,7 @@ describe('TASK-221 REQ-5 이름표 숨김 체크박스·동작', () => {
         shutdownProgress: null, startShutdown: () => Promise.resolve(false), cancelShutdown: () => Promise.resolve(false), probe: () => Promise.resolve(true),
       };
       return renderToStaticMarkup(createElement(SettingsView, {
-        policy: null, diagnose: DEMO_DIAGNOSE, theme: 'nocturne', global, projectId: 'demo', onTheme: noop, onPolicy: noop, onOpenSetup: noop,
+        policy: null, diagnose: DEMO_DIAGNOSE, theme: 'nocturne', global, projectId: 'demo', initialTab: 'display', onTheme: noop, onPolicy: noop, onOpenSetup: noop,
       }));
     };
     const off = renderSettings();

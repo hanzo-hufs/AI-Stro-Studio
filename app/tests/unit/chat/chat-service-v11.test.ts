@@ -160,7 +160,10 @@ describe('REQ-1 동일 세션 인플레이스 드라이버 핫스왑(DEC-56)', (
     const acting = t.drivers[2]!;
     expect(acting.cli).toBe('claude');
     expect(acting.start).toHaveBeenCalledWith(expect.objectContaining({ sessionId: head, resume: null, selection: { model: 'claude-sonnet-5-5', effort: 'high' } }));
-    expect(acting.sendTurn).toHaveBeenCalledWith([{ type: 'text', text: '취임 인계 브리핑' }], 'handover');
+    expect(acting.sendTurn).toHaveBeenCalledWith([
+      { type: 'text', text: expect.stringContaining('현재 Head 권한대행이다') },
+      { type: 'text', text: '취임 인계 브리핑' },
+    ], 'handover');
     expect(headDriver!.close).toHaveBeenCalledWith('model-switch');
 
     // 같은 타임라인: 이전 대화 → 구분선 → 인계 브리핑(handover)이 이어진다.
@@ -220,7 +223,10 @@ describe('REQ-1 동일 세션 인플레이스 드라이버 핫스왑(DEC-56)', (
     const back = t.drivers[2]!;
     expect(back.cli).toBe('codex');
     expect(back.start).toHaveBeenCalledWith(expect.objectContaining({ sessionId: head, resume: original.providerRef }));
-    expect(back.sendTurn).toHaveBeenCalledWith([{ type: 'text', text: '복귀 브리핑' }], 'handover');
+    expect(back.sendTurn).toHaveBeenCalledWith([
+      { type: 'text', text: expect.stringContaining('사용자와의 대화가 최우선') },
+      { type: 'text', text: '복귀 브리핑' },
+    ], 'handover');
     expect(t.service.roleRuntime(PID, 'role-0')).toMatchObject({ cli: 'codex', actingSessionKey: null });
     await vi.waitFor(async () => {
       const items = await t.history('role-0');
@@ -429,7 +435,9 @@ describe('DEC-74 Head 위임 승인', () => {
     const count = () => t.service.activitySessions().find(session => session.rank === 'Body')?.approvalCount;
     const reviewStarted = async () => {
       await vi.advanceTimersByTimeAsync(0);
-      expect(head.sendTurn).toHaveBeenCalledWith([{ type: 'text', text: expect.stringContaining('APPROVAL-REVIEW') }], 'approval-review');
+      expect(head.sendTurn).toHaveBeenCalledWith(expect.arrayContaining([
+        { type: 'text', text: expect.stringContaining('APPROVAL-REVIEW') },
+      ]), 'approval-review');
     };
     const reply = (driver: MockDriver, output: string) => {
       driver.emit({ type: 'text.delta', turnId: driver.current, messageId: 'message-1', delta: output });

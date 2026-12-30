@@ -280,6 +280,55 @@
 .setup-question-label { font-size: var(--fs-sm); font-weight: var(--fw-bold); color: var(--text-secondary); }
 .setup-question-text { margin: 0; font-size: var(--fs-body); font-weight: var(--fw-semibold); overflow-wrap: anywhere; }
 
+/* ── 인터뷰 깊이 · 1클릭 선택지 · 조기 탈출 ── */
+.setup-depth {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+}
+.setup-depth-btn,
+.setup-decision-option {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 11px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.setup-depth-btn[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.setup-depth-summary,
+.setup-decision-desc { color: var(--text-secondary); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.setup-decision-list { display: flex; flex-direction: column; gap: 6px; margin: 6px 0 0; padding: 0; list-style: none; }
+.setup-decision-option { border-color: var(--line-strong); background: var(--bg-card); }
+.setup-decision-option:hover:not(:disabled) { border-color: var(--accent); }
+.setup-decision-title { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.setup-depth-btn:disabled,
+.setup-decision-option:disabled { cursor: not-allowed; opacity: 0.55; }
+.setup-depth-btn:focus-visible,
+.setup-decision-option:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.setup-finish-early {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 13px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--accent-soft);
+  font-size: var(--fs-sm);
+}
+
 .setup-missing-axes { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .setup-missing-title { font-size: var(--fs-sm); color: var(--text-secondary); font-weight: var(--fw-semibold); }
 
@@ -531,6 +580,35 @@
 .setup-role-scope { font-size: var(--fs-sm); color: var(--text-muted); overflow-wrap: anywhere; }
 .setup-role-remove { flex: none; }
 .setup-role-add { align-self: flex-start; }
+.setup-role-card.is-editing {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  border-color: var(--line-strong);
+}
+.setup-role-edit-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.setup-role-edit-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr) minmax(0, 0.9fr);
+  gap: 6px;
+}
+.setup-role-input,
+.setup-role-select {
+  min-width: 0;
+  font-size: var(--fs-sm);
+}
+.setup-role-input { flex: 1 1 auto; }
+.setup-role-rank { flex: 0 0 88px; }
+.setup-role-scope-input { width: 100%; }
+.setup-role-error {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--st-danger);
+}
 
 /* ── 필수 공고 카드 (중립) ── */
 .setup-notice-card {

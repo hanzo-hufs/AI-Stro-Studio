@@ -36,8 +36,8 @@ const APPROVAL_AUDIT_REASONS = new Set([...APPROVAL_TRIAGE_REASONS, ...REVIEW_FA
 const APPROVAL_FIELDS = {
   route: ['auto', 'delegate', 'user'], approvalKind: ['command', 'file-change', 'permissions', 'tool', 'question', 'unknown'],
   cli: ['agy', 'claude', 'codex', 'copilot', 'deepseek', 'grok'], rank: ['Head', 'Body'], role: ['Head', 'Body'],
-  mode: ['ask', 'accept-edits', 'proactive', 'plan', 'full-access'], gateId: ['G-03'], decision: ['allow', 'deny'],
-  decidedBy: ['head-delegate', 'user-click', 'proactive-policy', 'remote-approval', 'full-access'],
+  mode: ['ask', 'accept-edits', 'proactive', 'plan', 'full-access', 'custom'], gateId: ['G-03'], decision: ['allow', 'deny'],
+  decidedBy: ['head-delegate', 'user-click', 'proactive-policy', 'remote-approval', 'full-access', 'custom-permission'],
 } as const;
 
 // TASK-118(DEC-133·DEC-139): 원격 승인 감사. 카드·계정 ID는 서비스가 해시한 값만 받고, 코드·본문·원문 ID가 들어올 자리가 없다.
@@ -132,7 +132,7 @@ export function sanitizeAuditRecord(input: unknown): AuditRecord | null {
     if (id === undefined) delete out['approvalId'];
     else out['approvalId'] = id;
     if (source['route'] === 'user') out['route'] = 'user';
-    if (source['ok'] === true && (source['decidedBy'] === 'user-click' || source['decidedBy'] === 'remote-approval' || source['decidedBy'] === 'full-access')) out['decidedBy'] = source['decidedBy'];
+    if (source['ok'] === true && (source['decidedBy'] === 'user-click' || source['decidedBy'] === 'remote-approval' || source['decidedBy'] === 'full-access' || source['decidedBy'] === 'custom-permission')) out['decidedBy'] = source['decidedBy'];
   }
   return out;
 }

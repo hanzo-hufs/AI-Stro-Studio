@@ -96,7 +96,7 @@ describe('로컬 Anthropic 브리지', () => {
     const result = events(await (await bridge.post({ ...request, stream: true })).text());
     expect(result.filter(e => e.type === 'content_block_start').map(e => e.content_block.id)).toEqual(['a', 'b']);
     expect(result.filter(e => e.type === 'content_block_delta').map(e => [e.index, e.delta.partial_json]))
-      .toEqual([[0, '{"q":'], [0, '"A"}'], [1, '{"q":'], [1, '"B"}']]);
+      .toEqual([[0, '{"q":"A"}'], [1, '{"q":"B"}']]);
     expect(result.at(-2)?.delta.stop_reason).toBe('tool_use');
   });
 

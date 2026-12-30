@@ -12,8 +12,8 @@ import { HEAD_RULES_TEXT } from './head-rules-text';
 
 export { HEAD_RULES_TEXT };
 
-/** 정본 `HEAD_RULES.md`(UTF-8 무 BOM · LF, 2,588바이트)의 SHA-256. 규칙을 바꿀 때만 DEC와 함께 갱신한다. */
-export const HEAD_RULES_SHA256 = '870d5fb986892d15d394c95cadc7e3b04d649c6af16836c96c4a90b90ba2f750';
+/** 정본 `HEAD_RULES.md`(UTF-8 무 BOM · LF, 2,853바이트)의 SHA-256. 규칙을 바꿀 때만 DEC와 함께 갱신한다. */
+export const HEAD_RULES_SHA256 = 'bb14943debd040567997e63d67eaa4fd034b04459d8c669405d88960bd7b468e';
 
 /** 프로젝트에 둔 규칙 파일의 상대 경로(프로젝트 루트 기준). */
 export const HEAD_RULES_RELATIVE_PATH = '_ai_hub/00_plan/HEAD_RULES.md';

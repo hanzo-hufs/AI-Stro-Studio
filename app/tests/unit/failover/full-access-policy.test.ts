@@ -160,12 +160,11 @@ describe('Head 지침서 — full-access 사전 브리핑 (DEC-478)', () => {
   it('Head 지침서에 사전 상세 브리핑 조항이 있다', () => {
     const doc = initialRootDocuments(request)['CLAUDE.md'];
     expect(doc).toContain('full-access');
-    expect(doc).toContain('DEC-478');
-    expect(doc).toContain('DEC-497');
+    expect(doc).toContain('전체 권한');
     expect(doc).toMatch(/변경 대상 파일·명령·영향 범위/);
     expect(doc).toMatch(/자리비움 중에도 전체 권한이 유지/);
   });
   it('Head가 아닌 AI의 지침서에는 조항이 없다', () => {
-    expect(initialRootDocuments(request)['GPT.md']).not.toContain('DEC-478');
+    expect(initialRootDocuments(request)['GPT.md']).not.toMatch(/변경 대상 파일·명령·영향 범위/);
   });
 });

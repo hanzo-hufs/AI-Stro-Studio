@@ -54,11 +54,11 @@ describe('설치 호스트 러너 — 허용 명령만, 셸 없이', () => {
       onProgress: () => undefined,
     });
     await expect(installer.install('git', true)).resolves.toMatchObject({ ok: true });
-    expect(exec).toHaveBeenLastCalledWith(PATHS['winget.exe'], ['install', '--id', 'Git.Git', '--exact', '--source', 'winget'], expect.anything());
+    expect(exec).toHaveBeenLastCalledWith(PATHS['winget.exe'], ['install', '--id', 'Git.Git', '--exact', '--source', 'winget', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity'], expect.anything());
     await expect(installer.install('codex', true)).resolves.toMatchObject({ ok: true });
     expect(exec).toHaveBeenLastCalledWith(`${SYS}\\System32\\cmd.exe`, ['/d', '/c', PATHS['npm.cmd'], 'install', '--global', '@openai/codex'], expect.anything());
     await expect(installer.install('claude', true)).resolves.toMatchObject({ ok: true });
-    expect(exec).toHaveBeenLastCalledWith(PATHS['winget.exe'], ['install', '--id', 'Anthropic.ClaudeCode', '--exact', '--source', 'winget'], expect.anything());
+    expect(exec).toHaveBeenLastCalledWith(PATHS['winget.exe'], ['install', '--id', 'Anthropic.ClaudeCode', '--exact', '--source', 'winget', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity'], expect.anything());
   });
 
   it('허용 목록 밖 명령·인자는 실행하지 않는다', async () => {
@@ -67,6 +67,21 @@ describe('설치 호스트 러너 — 허용 명령만, 셸 없이', () => {
     expect(await host.runInstall('powershell', ['-c', 'calc'])).toEqual({ exitCode: null, stdout: '' });
     expect(await host.runInstall('npm', ['install', '--global', '@openai/codex', '&&', 'calc'])).toEqual({ exitCode: null, stdout: '' });
     expect(exec).not.toHaveBeenCalled();
+  });
+
+  it('설치 도구가 없거나 경로가 위험하면 실패 종류를 남기고, 중단 신호를 실행기에 넘긴다', async () => {
+    const install = ['install', '--global', '@openai/codex'];
+    const missing = hostSetup({});
+    expect(missing.host.resolveInstaller('npm.cmd')).toBeNull();
+    expect(await missing.host.runInstall('npm', install)).toEqual({ exitCode: null, stdout: '', probeStatus: 'not-found' });
+    const unsafe = hostSetup({ 'npm.cmd': 'C:\\Tools & Bad\\npm.cmd' });
+    expect(await unsafe.host.runInstall('npm', install)).toEqual({ exitCode: null, stdout: '', probeStatus: 'blocked' });
+    expect(unsafe.exec).not.toHaveBeenCalled();
+    const { host, exec } = hostSetup();
+    const { signal } = new AbortController();
+    await host.runInstall('npm', install, signal);
+    await host.installAgy(signal);
+    expect(exec.mock.calls.map(([, , options]) => options.signal)).toEqual([signal, signal]);
   });
 
   it('버전 확인은 절대 경로 + --version만 허용한다', async () => {

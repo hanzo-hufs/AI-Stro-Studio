@@ -16,11 +16,11 @@ vi.mock('electron', () => ({
 }));
 
 describe('C-02 v2.5.0+ 채널 허용 목록', () => {
-  it('invoke 86 · send 7 · 이벤트 25 = 118이고 계약 IPC 값과 정확히 같다', () => {
-    expect(INVOKE_CHANNELS).toHaveLength(86);
+  it('invoke 143 · send 7 · 이벤트 37 = 187이고 계약 IPC 값과 정확히 같다', () => {
+    expect(INVOKE_CHANNELS).toHaveLength(143);
     expect(SEND_CHANNELS).toHaveLength(7);
-    expect(EVENT_CHANNELS).toHaveLength(25);
-    expect(new Set(ALL_CHANNELS).size).toBe(118);
+    expect(EVENT_CHANNELS).toHaveLength(37);
+    expect(new Set(ALL_CHANNELS).size).toBe(187);
     expect([...ALL_CHANNELS].sort()).toEqual([...Object.values(IPC)].sort());
   });
 });

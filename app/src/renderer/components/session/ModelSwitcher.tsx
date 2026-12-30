@@ -7,10 +7,34 @@
 import { useEffect, useId, useState } from 'react';
 import type { CliId, ModelSelection } from '../../../../contracts/cli-adapter';
 import type { PersonalPlansConfig } from '../../../../contracts/ipc-channels';
-import { isDynamicHighCostModel, mergeDynamicModelOptions, normalizeCustomModelId } from '../../logic/dynamic-models';
-import { cliToAi, effortsFor, modelsFor } from '../../logic/wizard';
+import { filterDynamicModelsForCli, formatRendererModelDisplayName, isDynamicHighCostModel, mergeDynamicModelOptions, normalizeCustomModelId, splitModelEffortSuffix, stripEffortFromModelOptions } from '../../logic/dynamic-models';
+import { DEEPSEEK_DEPLOY_MODELS, cliToAi, detectDeepSeekProviderKind, effortsFor, modelsFor, modelsForDeepSeekProvider, planIdOf } from '../../logic/wizard';
 
 const CUSTOM_MODEL_SENTINEL = '__custom__';
+const DEPLOY_MODEL_SET: ReadonlySet<string> = new Set(DEEPSEEK_DEPLOY_MODELS);
+
+function hasDeployModelHint(model: string, dynamicModels?: readonly string[]): boolean {
+  const candidates = dynamicModels ? [model, ...dynamicModels] : [model];
+  return candidates.some((id) => {
+    const trimmed = id.trim();
+    return DEPLOY_MODEL_SET.has(trimmed) || trimmed.startsWith('deepseek-ai/') || trimmed.startsWith('zai-org/');
+  });
+}
+
+function resolveModelsForSwitcher(
+  cli: CliId,
+  plans: PersonalPlansConfig,
+  model: string,
+  dynamicModels?: readonly string[],
+  deepseekRawPlanLabel?: string | null,
+): readonly string[] {
+  if (cli !== 'deepseek') return modelsFor(cliToAi(cli), plans);
+  if (planIdOf('deepseek', plans) === 'disabled') return [];
+  if (typeof deepseekRawPlanLabel === 'string' && deepseekRawPlanLabel.trim() !== '') {
+    return modelsForDeepSeekProvider(deepseekRawPlanLabel);
+  }
+  return hasDeployModelHint(model, dynamicModels) ? DEEPSEEK_DEPLOY_MODELS : modelsForDeepSeekProvider(deepseekRawPlanLabel);
+}
 
 interface Props {
   readonly cli: CliId;
@@ -19,35 +43,51 @@ interface Props {
   readonly plans: PersonalPlansConfig;
   readonly disabled: boolean;
   readonly dynamicModels?: readonly string[];
+  /** DeepSeek 공급자 판별용 스냅샷 `rawPlanLabel`(예: `'Deploy.com 연결됨'` · `'잔액 약 $15.00 (50%)'`). */
+  readonly deepseekRawPlanLabel?: string | null;
   readonly onRequest: (to: ModelSelection) => Promise<boolean | null>;
 }
 
-export function ModelSwitcher({ cli, model, effort, plans, disabled, dynamicModels, onRequest }: Props) {
+export function ModelSwitcher({ cli, model, effort, plans, disabled, dynamicModels, deepseekRawPlanLabel, onRequest }: Props) {
   const id = useId();
   const ai = cliToAi(cli);
-  const models = modelsFor(ai, plans);
+  const models = resolveModelsForSwitcher(cli, plans, model, dynamicModels, deepseekRawPlanLabel);
+  const effectiveDynamicModels =
+    cli === 'deepseek' && typeof deepseekRawPlanLabel === 'string' && deepseekRawPlanLabel.trim() !== ''
+      ? (dynamicModels ?? []).filter((m) =>
+          detectDeepSeekProviderKind(deepseekRawPlanLabel) === 'deploy' ? true : !DEPLOY_MODEL_SET.has(m.trim()),
+        )
+      : (dynamicModels ?? []);
   const efforts = effortsFor(ai);
-  const [nextModel, setNextModel] = useState(model);
-  const [nextEffort, setNextEffort] = useState(effort ?? efforts[0] ?? '');
+  // TASK-612: agy는 저장된 결합 ID를 모델명·추론 깊이로 나눠 다룬다. 다른 CLI는 값을 그대로 쓴다.
+  const isAgy = cli === 'agy';
+  const parsed = isAgy ? splitModelEffortSuffix(model) : null;
+  const baseModel = parsed?.model ?? model;
+  const baseEffort = effort ?? parsed?.effort ?? '';
+  const [nextModel, setNextModel] = useState(baseModel);
+  const [nextEffort, setNextEffort] = useState(isAgy ? baseEffort : (effort ?? efforts[0] ?? ''));
   const [customMode, setCustomMode] = useState(false);
   const [customInput, setCustomInput] = useState('');
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    setNextModel(model);
-    setNextEffort(effort ?? '');
+    setNextModel(baseModel);
+    setNextEffort(baseEffort);
     setCustomMode(false);
     setCustomInput('');
-  }, [model, effort]);
+  }, [model, effort, baseModel, baseEffort]);
 
   // 현재 활성 모델이 요금제 목록에 없으면 맨 앞에 보존하고 동적 감지 모델과 중복 제거해 병합한다.
-  const options = mergeDynamicModelOptions(models, dynamicModels ?? [], nextModel);
+  const options = isAgy
+    ? mergeDynamicModelOptions(stripEffortFromModelOptions(models), filterDynamicModelsForCli('agy', effectiveDynamicModels), nextModel)
+    : mergeDynamicModelOptions(models, filterDynamicModelsForCli(cli, effectiveDynamicModels), nextModel);
   const effortOptions = nextEffort === '' || efforts.includes(nextEffort) ? efforts : [nextEffort, ...efforts];
   const normalizedCustom = customMode ? normalizeCustomModelId(customInput) : null;
-  const effectiveModel = customMode ? (normalizedCustom ?? '') : nextModel;
+  const customModel = isAgy && normalizedCustom !== null ? splitModelEffortSuffix(normalizedCustom).model : normalizedCustom;
+  const effectiveModel = customMode ? (customModel ?? '') : nextModel;
   const validModel = effectiveModel !== '';
   const customInvalid = customMode && customInput.trim() !== '' && normalizedCustom === null;
-  const changed = validModel && (effectiveModel !== model || nextEffort !== (effort ?? ''));
+  const changed = validModel && (effectiveModel !== baseModel || nextEffort !== baseEffort);
   const highCost = validModel && isDynamicHighCostModel(cli, effectiveModel, nextEffort);
 
   const handleModelChange = (value: string) => {
@@ -64,7 +104,15 @@ export function ModelSwitcher({ cli, model, effort, plans, disabled, dynamicMode
   const cancelCustom = () => {
     setCustomMode(false);
     setCustomInput('');
-    setNextModel(model);
+    setNextModel(baseModel);
+    setNextEffort(baseEffort);
+  };
+
+  // 직접 입력한 ID에 추론 접미사가 있으면 추론 수준 칸에 옮겨 보이게 한다(TASK-612).
+  const handleCustomInput = (value: string) => {
+    setCustomInput(value);
+    const typed = isAgy ? splitModelEffortSuffix(value).effort : null;
+    if (typed !== null && efforts.includes(typed)) setNextEffort(typed);
   };
 
   const request = async () => {
@@ -91,7 +139,7 @@ export function ModelSwitcher({ cli, model, effort, plans, disabled, dynamicMode
       >
         {options.map((m) => (
           <option key={m} value={m}>
-            {m}
+            {formatRendererModelDisplayName(m)}
           </option>
         ))}
         <option value={CUSTOM_MODEL_SENTINEL}>직접 모델 ID 입력…</option>
@@ -107,7 +155,7 @@ export function ModelSwitcher({ cli, model, effort, plans, disabled, dynamicMode
             placeholder="예: gemini-4-neon-high"
             aria-label="직접 모델 ID"
             maxLength={80}
-            onChange={(e) => setCustomInput(e.target.value)}
+            onChange={(e) => handleCustomInput(e.target.value)}
           />
           <button type="button" className="btn btn-sm" disabled={disabled || busy} onClick={cancelCustom}>
             취소

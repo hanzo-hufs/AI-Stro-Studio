@@ -81,20 +81,25 @@ export function createWindowsLidMonitor(onError: (error: Error) => void) {
     timeout.unref();
     const lines = createInterface({ input: processHandle.stdout });
 
-    function fail(message: string): void {
-      if (child !== processHandle) return;
+    function disable(): boolean {
+      if (child !== processHandle) return false;
       disabled = true;
       child = undefined;
       clearTimeout(timeout);
       lines.close();
       processHandle.kill();
-      onError(new Error(message));
+      return true;
+    }
+
+    function fail(message: string): void {
+      if (disable()) onError(new Error(message));
     }
 
     lines.on('line', line => {
       if (child !== processHandle) return;
       if (line === 'READY') { clearTimeout(timeout); return; }
-      if (line === 'NO_LID') { fail('덮개 스위치가 없는 환경에서 덮개 감지를 비활성화했습니다.'); return; }
+      // 데스크톱 PC에는 덮개가 없다. 오류가 아니므로 조용히 끈다.
+      if (line === 'NO_LID') { disable(); return; }
       if ((line !== 'LID 0' && line !== 'LID 1') || line === previous) return;
       const listeners = line === 'LID 0' ? [...close] : previous === 'LID 0' ? [...open] : [];
       previous = line;

@@ -5,8 +5,8 @@
 import type { CliId } from '../../../contracts/cli-adapter';
 import type { PersonalPlansConfig, SetupDiagnoseResult, SetupToolId } from '../../../contracts/ipc-channels';
 import {
-  AI_TO_CLI, CLI_LABEL, SETUP_AI_KEYS, defaultEffortFor, isPlanActive, planEntryOf, planIdOf, rankScore,
-  type SetupAiKey,
+  AI_TO_CLI, CLI_LABEL, SETUP_AI_KEYS, defaultEffortFor, isPlanActive, modelsForPlan, planEntryOf, planIdOf, rankScore,
+  type SetupAiKey, type SetupModelsByCli,
 } from './catalog';
 import type { SetupModelCandidate, SetupModelRecommendation } from './types';
 
@@ -34,12 +34,13 @@ export function isCliReadyForSetup(cli: CliId, diagnose: SetupDiagnoseResult | u
   return tool.installed && tool.loggedIn !== false;
 }
 
-function bestModelOnPlan(ai: SetupAiKey, plans: PersonalPlansConfig): { model: string; score: number } | null {
+function bestModelOnPlan(ai: SetupAiKey, plans: PersonalPlansConfig, dynamicModels?: SetupModelsByCli): { model: string; score: number } | null {
   const entry = planEntryOf(ai, plans);
-  if (entry === null || entry.models.length === 0) return null;
-  let best = entry.models[0]!;
+  const [first, ...rest] = modelsForPlan(ai, plans, dynamicModels);
+  if (entry === null || first === undefined) return null;
+  let best = first;
   let bestScore = rankScore(best, entry.weight);
-  for (const model of entry.models.slice(1)) {
+  for (const model of rest) {
     const score = rankScore(model, entry.weight);
     if (score > bestScore) {
       best = model;
@@ -52,13 +53,14 @@ function bestModelOnPlan(ai: SetupAiKey, plans: PersonalPlansConfig): { model: s
 export function recommendSetupModel(
   plans: PersonalPlansConfig,
   diagnose?: SetupDiagnoseResult,
+  dynamicModels?: SetupModelsByCli,
 ): SetupModelRecommendation {
   const found: SetupModelCandidate[] = [];
   for (const ai of SETUP_AI_KEYS) {
     if (!isPlanActive(ai, plans)) continue;
     const cli = AI_TO_CLI[ai];
     if (!isCliReadyForSetup(cli, diagnose)) continue;
-    const best = bestModelOnPlan(ai, plans);
+    const best = bestModelOnPlan(ai, plans, dynamicModels);
     if (best === null) continue;
     found.push({
       cli,

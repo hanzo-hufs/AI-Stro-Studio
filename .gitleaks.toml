@@ -4,10 +4,58 @@ title = "AI-Stro Studio Gitleaks Configuration"
 useDefault = true
 
 [allowlist]
-description = "Allowlist synthetic unit-test fixtures and non-secret localStorage key constants"
-paths = [
-  '''^app/tests/unit/''',
-]
+description = "Allowlist only synthetic fake-marker fixtures and the unit-test files that embed synthetic secret fixtures; no directory-wide exemption"
 regexes = [
   '''ai-stro\.ui-zoom\.v1''',
+  '''(?i)(?:^|[-_])(?:test|fake|dummy|example|synthetic|placeholder|fixture|not-a-secret)(?:[-_]|$)''',
+]
+paths = [
+  # 비밀키·토큰 형태의 합성 픽스처를 포함하는 단위 테스트 파일만 개별 허용한다.
+  '''^app/tests/unit/chat/code-block-runner\.test\.ts$''',
+  '''^app/tests/unit/failover/brief-builder-composition\.test\.ts$''',
+  '''^app/tests/unit/failover/brief-builder-redaction\.test\.ts$''',
+  '''^app/tests/unit/failover/brief-tool-output\.test\.ts$''',
+  '''^app/tests/unit/failover/safety-classifier\.test\.ts$''',
+  '''^app/tests/unit/failover/web-lookup-guard\.test\.ts$''',
+  '''^app/tests/unit/grok/profile\.test\.ts$''',
+  '''^app/tests/unit/grok/usage-parser\.test\.ts$''',
+  '''^app/tests/unit/ipc/v18-wave3-main\.test\.ts$''',
+  '''^app/tests/unit/org/diagnostics\.test\.ts$''',
+  '''^app/tests/unit/org/plan-history\.test\.ts$''',
+  '''^app/tests/unit/protocol/api-token-mode\.test\.ts$''',
+  '''^app/tests/unit/protocol/claude/extra-usage\.test\.ts$''',
+  '''^app/tests/unit/protocol/grok-acp\.test\.ts$''',
+  '''^app/tests/unit/renderer/phase2-ui\.test\.ts$''',
+  '''^app/tests/unit/security/v19-sec-batch1\.test\.ts$''',
+  '''^app/tests/unit/security/v19-sec-batch2-masking\.test\.ts$''',
+  '''^app/tests/unit/security/v19-sec-batch4-cu-keys\.test\.ts$''',
+  '''^app/tests/unit/shutdown/file-store-and-doc\.test\.ts$''',
+  '''^app/tests/unit/shutdown/orchestrator\.test\.ts$''',
+  '''^app/tests/unit/stability/v19-stab-batch-a\.test\.ts$''',
+  '''^app/tests/unit/updater/github-releases\.test\.ts$''',
+  '''^app/tests/unit/updater/security-audit\.test\.ts$''',
+  '''^app/tests/unit/updater/service\.test\.ts$''',
+  '''^app/tests/unit/v110-audit-fixes-b\.test\.ts$''',
+  '''^app/tests/unit/v110-mcp-cu\.test\.ts$''',
+  '''^app/tests/unit/v1110-dev-mode\.test\.ts$''',
+  '''^app/tests/unit/v1110-drive-backup\.test\.ts$''',
+  '''^app/tests/unit/v1120-security-audit-fixes\.test\.ts$''',
+  '''^app/tests/unit/v1120-security-hardening\.test\.ts$''',
+  '''^app/tests/unit/v200-android-emulator-and-mcp\.test\.ts$''',
+  '''^app/tests/unit/v200-claude-api-mode-fixes\.test\.ts$''',
+  '''^app/tests/unit/v200-mobile-shell-ui\.test\.ts$''',
+  '''^app/tests/unit/v200-phase4c-ui-prereq-wiring\.test\.ts$''',
+  '''^app/tests/unit/v200-plugins-manager\.test\.ts$''',
+  '''^app/tests/unit/v200-remote-client-bridge\.test\.ts$''',
+  '''^app/tests/unit/v200-remote-preview-proxy-mobile\.test\.ts$''',
+  '''^app/tests/unit/v200-server-client-crypto-interop\.test\.ts$''',
+  '''^app/tests/unit/v221-deepseek-equal-treatment-and-telemetry\.test\.ts$''',
+  '''^app/tests/unit/v221-mobile-voice-brainstorm-wiring\.test\.ts$''',
+  '''^app/tests/unit/v221-voice-brainstorm-logic\.test\.ts$''',
+  '''^app/tests/unit/v221-voice-brainstorm-ui\.test\.ts$''',
+  '''^app/tests/unit/v244-fresh-install-driver-hardening\.test\.ts$''',
+  '''^app/tests/unit/v244-setup-helper-backend\.test\.ts$''',
+  '''^app/tests/unit/v244-setup-helper-logic\.test\.ts$''',
+  '''^app/tests/unit/v244-setup-helper-ui\.test\.ts$''',
+  '''^app/tests/unit/v260-peer-ipc-wiring\.test\.ts$''',
 ]

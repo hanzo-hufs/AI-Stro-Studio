@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { publishDeepSeekTelemetry, type DeepSeekTelemetryEvent } from './deadlock-telemetry';
 import { secureEndpoint, wireArray, wireObject } from './provider';
 
 const MAX_REQUEST = 8 * 1024 * 1024;
@@ -115,20 +116,60 @@ function messageHeader(data: Record<string, unknown>, model: string, id: string)
   };
 }
 
-function toolBlock(call: Record<string, unknown>) {
+export function parseBridgeToolArgs(raw: string, onRepair?: () => void): Record<string, unknown> {
+  try {
+    return wireObject(JSON.parse(raw));
+  } catch (error) {
+    const input = raw.trim();
+    if (!input.startsWith('{')) throw error;
+    let first: Record<string, unknown> | undefined;
+    let start = 0;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let i = 0; i < input.length; i += 1) {
+      const char = input[i];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (char === '\\') escaped = true;
+        else if (char === '"') inString = false;
+      } else if (depth === 0) {
+        if (char === ' ' || char === '\t' || char === '\r' || char === '\n') continue;
+        if (char !== '{') throw error;
+        start = i;
+        depth = 1;
+      } else if (char === '"') {
+        inString = true;
+      } else if (char === '{') {
+        depth += 1;
+      } else if (char === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          const parsed = wireObject(JSON.parse(input.slice(start, i + 1)));
+          first ??= parsed;
+        }
+      }
+    }
+    if (depth !== 0 || first === undefined) throw error;
+    onRepair?.();
+    return first;
+  }
+}
+
+function toolBlock(call: Record<string, unknown>, onRepair?: () => void) {
   const fn = wireObject(call.function);
   const rawArgs = typeof fn.arguments === 'string' && fn.arguments.trim() !== '' ? fn.arguments : '{}';
   return {
     type: 'tool_use', id: requiredString(call.id), name: requiredString(fn.name),
-    input: wireObject(JSON.parse(rawArgs)),
+    input: parseBridgeToolArgs(rawArgs, onRepair),
   };
 }
 
-function toAnthropicMessage(raw: unknown, model: string, id: string) {
+function toAnthropicMessage(raw: unknown, model: string, id: string, onRepair?: () => void) {
   const data = wireObject(raw);
   const choice = wireObject(wireArray(data.choices)[0]);
   const message = wireObject(choice.message);
-  const calls = message.tool_calls === undefined ? [] : wireArray(message.tool_calls).map(value => toolBlock(wireObject(value)));
+  const calls = message.tool_calls === undefined ? [] : wireArray(message.tool_calls).map(value => toolBlock(wireObject(value), onRepair));
   const text = typeof message.content === 'string' ? message.content : '';
   return { ...messageHeader(data, model, id), content: [...(text ? [{ type: 'text', text }] : []), ...calls],
     stop_reason: stopReason(choice.finish_reason, calls.length > 0), usage: usageOf(data.usage) };
@@ -143,16 +184,31 @@ export function estimateAnthropicInputTokens(raw: unknown): number {
   return Math.max(1, Math.ceil(totalChars / 3));
 }
 
-async function* eventData(body: NonNullable<Response['body']>, onActivity?: () => void): AsyncGenerator<string> {
+async function* eventData(body: NonNullable<Response['body']>, onGap?: (gapMs: number) => void): AsyncGenerator<string> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
   let lines: string[] = [];
   let size = 0;
+  let gapTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastFrameAt = Date.now();
+  let gapReported = false;
   try {
     while (true) {
+      if (onGap && !gapReported) {
+        const reportGap = () => {
+          gapReported = true;
+          onGap(Date.now() - lastFrameAt);
+        };
+        const remaining = 30_000 - (Date.now() - lastFrameAt);
+        if (remaining <= 0) reportGap();
+        else {
+          gapTimer = setTimeout(reportGap, remaining);
+          gapTimer.unref();
+        }
+      }
       const chunk = await reader.read();
-      if (!chunk.done) onActivity?.();
+      clearTimeout(gapTimer);
       buffer += chunk.done ? decoder.decode() + '\n\n' : decoder.decode(chunk.value, { stream: true });
       let newline = buffer.indexOf('\n');
       while (newline >= 0) {
@@ -162,7 +218,11 @@ async function* eventData(body: NonNullable<Response['body']>, onActivity?: () =
           const event = lines.join('\n');
           lines = [];
           size = 0;
-          if (event !== '') yield event;
+          if (event !== '') {
+            yield event;
+            lastFrameAt = Date.now();
+            gapReported = false;
+          }
         } else if (line.startsWith('data:')) {
           size += line.length;
           if (size > MAX_EVENT) throw upstreamProtocolError();
@@ -174,6 +234,7 @@ async function* eventData(body: NonNullable<Response['body']>, onActivity?: () =
       if (chunk.done) return;
     }
   } finally {
+    clearTimeout(gapTimer);
     await reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
@@ -192,6 +253,8 @@ async function relayStream(
   model: string,
   id: string,
   onActivity?: () => void,
+  onRepair?: () => void,
+  onGap?: (gapMs: number) => void,
 ) {
   if (!upstream.body || !upstream.headers.get('content-type')?.includes('text/event-stream')) throw upstreamProtocolError();
   const emit = async (type: string, payload: Record<string, unknown> = {}) => {
@@ -199,13 +262,27 @@ async function relayStream(
     if (!res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...payload })}\n\n`)) await once(res, 'drain', { signal });
   };
   let started = false;
-  let text = false;
+  let index = 0;
+  let block: 'thinking' | 'text' | undefined;
+  const stopBlock = async () => {
+    if (block === undefined) return;
+    await emit('content_block_stop', { index });
+    index += 1;
+    block = undefined;
+  };
+  const emitText = async (type: 'thinking' | 'text', value: string) => {
+    if (block !== type) {
+      await stopBlock();
+      await emit('content_block_start', { index, content_block: { type, [type]: '' } });
+      block = type;
+    }
+    await emit('content_block_delta', { index, delta: { type: `${type}_delta`, [type]: value } });
+  };
   let finish: string | undefined;
   let usage = usageOf(null);
   let argumentSize = 0;
   const tools = new Map<number, ToolFragments>();
-  for await (const frame of eventData(upstream.body, onActivity)) {
-    onActivity?.();
+  for await (const frame of eventData(upstream.body, onGap)) {
     if (frame === '[DONE]') break;
     const data = wireObject(JSON.parse(frame));
     if (data.error != null) throw upstreamProtocolError();
@@ -213,18 +290,23 @@ async function relayStream(
     const choiceValue = data.choices == null ? undefined : wireArray(data.choices)[0];
     if (choiceValue === undefined) continue;
     const choice = wireObject(choiceValue);
+    const delta = wireObject(choice.delta ?? {});
+    const reasoning = typeof delta.reasoning_content === 'string' && delta.reasoning_content !== ''
+      ? delta.reasoning_content : delta.reasoning;
+    const thinking = typeof reasoning === 'string' ? reasoning : '';
+    const text = typeof delta.content === 'string' ? delta.content : '';
+    const calls = delta.tool_calls === undefined ? [] : wireArray(delta.tool_calls);
+    const reason = typeof choice.finish_reason === 'string' ? choice.finish_reason : '';
+    if (!thinking && !text && calls.length === 0 && !reason) continue;
+    onActivity?.();
     if (!started) {
       res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache' });
       await emit('message_start', { message: { ...messageHeader(data, model, id), content: [], stop_reason: null, usage } });
       started = true;
     }
-    const delta = wireObject(choice.delta ?? {});
-    if (typeof delta.content === 'string' && delta.content !== '') {
-      if (!text) await emit('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
-      text = true;
-      await emit('content_block_delta', { index: 0, delta: { type: 'text_delta', text: delta.content } });
-    }
-    for (const value of delta.tool_calls === undefined ? [] : wireArray(delta.tool_calls)) {
+    if (thinking) await emitText('thinking', thinking);
+    if (text) await emitText('text', text);
+    for (const value of calls) {
       const call = wireObject(value);
       const index = call.index;
       if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0 || index >= 128) throw upstreamProtocolError();
@@ -239,17 +321,16 @@ async function relayStream(
       }
       tools.set(index, entry);
     }
-    if (typeof choice.finish_reason === 'string') finish = choice.finish_reason;
+    if (reason) finish = reason;
   }
   if (!started || finish === undefined) throw upstreamProtocolError();
-  if (text) await emit('content_block_stop', { index: 0 });
+  await stopBlock();
   // OpenAI may interleave multiple parallel calls. Emit complete Anthropic blocks in index order.
-  let index = text ? 1 : 0;
   for (const [, tool] of [...tools].sort(([a], [b]) => a - b)) {
     const rawArgs = tool.args.join('').trim() || '{}';
-    wireObject(JSON.parse(rawArgs));
+    const partial_json = JSON.stringify(parseBridgeToolArgs(rawArgs, onRepair));
     await emit('content_block_start', { index, content_block: { type: 'tool_use', id: requiredString(tool.id), name: requiredString(tool.name), input: {} } });
-    for (const partial_json of tool.args) await emit('content_block_delta', { index, delta: { type: 'input_json_delta', partial_json } });
+    await emit('content_block_delta', { index, delta: { type: 'input_json_delta', partial_json } });
     await emit('content_block_stop', { index });
     index += 1;
   }
@@ -311,6 +392,7 @@ function statusError(status: number): BridgeError {
 
 export async function startAnthropicOpenAiBridge(options: {
   readonly baseUrl: string; readonly apiKey: string; readonly model?: string; readonly timeoutMs?: number; readonly maxTotalMs?: number;
+  readonly onTelemetry?: (event: DeepSeekTelemetryEvent) => void;
 }) {
   const endpoint = secureEndpoint(`${options.baseUrl.replace(/\/+$/, '')}/chat/completions`);
   const localSecret = randomBytes(32).toString('base64url');
@@ -372,29 +454,41 @@ export async function startAnthropicOpenAiBridge(options: {
     const maxTimer = setTimeout(() => controller.abort(timeoutError()), maxTotalMs);
     const closed = () => controller.abort();
     res.once('close', closed);
+    const requestId = randomUUID();
+    const report = (event: DeepSeekTelemetryEvent) => publishDeepSeekTelemetry(options.onTelemetry, { ...event, requestId });
+    let requestStarted: number | undefined;
+    let repairs = 0;
+    const onRepair = () => report({ type: 'bridge.args.repaired', repairs: ++repairs });
     try {
       let body: ReturnType<typeof toChatCompletion>;
       try { body = toChatCompletion(await requestBody(req, controller.signal), options.model); }
       catch (error) { throw error instanceof BridgeError ? error : new BridgeError(400, 'invalid_request_error', '지원하지 않거나 올바르지 않은 Messages 요청입니다.'); }
+      requestStarted = Date.now();
+      report({ type: 'bridge.request', reason: 'start' });
       const upstream = await fetch(endpoint, {
         method: 'POST', redirect: 'error', signal: controller.signal,
         headers: { Authorization: `Bearer ${options.apiKey}`, 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
+      report({ type: 'bridge.request', status: upstream.status, elapsedMs: Date.now() - requestStarted });
       if (!upstream.ok) {
         void upstream.body?.cancel().catch(() => undefined);
         throw statusError(upstream.status);
       }
       const id = `msg_${randomUUID()}`;
-      if (body.stream) await relayStream(upstream, res, controller.signal, body.model, id, resetIdle);
+      if (body.stream) await relayStream(upstream, res, controller.signal, body.model, id, resetIdle, onRepair,
+        options.onTelemetry ? gapMs => report({ type: 'bridge.stream.gap', gapMs }) : undefined);
       else {
-        const result = toAnthropicMessage(await upstream.json(), body.model, id);
+        const result = toAnthropicMessage(await upstream.json(), body.model, id, onRepair);
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify(result));
       }
     } catch (error) {
       const abort = controller.signal.reason;
-      sendError(res, abort instanceof BridgeError ? abort : error instanceof BridgeError ? error : upstreamProtocolError());
+      const failure = abort instanceof BridgeError ? abort : error instanceof BridgeError ? error : upstreamProtocolError();
+      report({ type: 'bridge.error', status: failure.status, reason: failure.kind,
+        elapsedMs: requestStarted === undefined ? undefined : Date.now() - requestStarted });
+      sendError(res, failure);
     } finally {
       controller.abort();
       res.off('close', closed);

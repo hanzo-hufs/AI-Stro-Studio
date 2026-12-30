@@ -1,0 +1,76 @@
+/*
+ * TASK-542 (DEC-581): Skydive 하이브리드 Computer Use 정책·컨펌·조작 예정 HUD.
+ * DEC-33: HEX 리터럴 0건 — tokens.css 변수만 사용한다.
+ */
+
+.v21-skydive-control { display: flex; flex-direction: column; gap: 12px; color: var(--text-primary); font-size: var(--fs-body); }
+.v21-skydive-status { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.v21-skydive-badge {
+  padding: 2px 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-pill);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+}
+.v21-skydive-badge[data-mode="active-live"] { border-color: var(--st-run); background: var(--st-run-bg); color: var(--st-run); }
+.v21-skydive-badge[data-mode="awaiting-initial-confirm"] { border-color: var(--st-warn); background: var(--st-warn-bg); color: var(--st-warn); }
+.v21-skydive-note { color: var(--text-secondary); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+
+.v21-skydive-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 13px;
+  border: 1px solid var(--st-warn);
+  border-radius: var(--radius-md);
+  background: var(--st-warn-bg);
+}
+.v21-skydive-banner p { margin: 0; }
+.v21-skydive-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+
+.v21-skydive-policies { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; }
+.v21-skydive-policy {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  cursor: pointer;
+}
+.v21-skydive-policy input { margin: 3px 0 0; accent-color: var(--accent); }
+.v21-skydive-policy-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.v21-skydive-policy:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.v21-skydive-policy:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.v21-skydive-policy:has(input:disabled) { cursor: not-allowed; opacity: 0.55; }
+
+/* 조작을 가로막지 않도록 포인터 입력을 통과시킨다. */
+.v21-skydive-hud {
+  position: fixed;
+  top: 56px;
+  left: 50%;
+  z-index: 110;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  transform: translateX(-50%);
+  padding: 10px 12px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-lg);
+  background: var(--bg-card);
+  box-shadow: var(--stage-shadow);
+  color: var(--text-primary);
+  font-size: var(--fs-body);
+  pointer-events: none;
+}
+.v21-skydive-hud[data-placement="bottom"] { top: auto; bottom: 24px; }
+.v21-skydive-hud-list { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.v21-skydive-hud-card { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.v21-skydive-hud-card strong { overflow-wrap: anywhere; }
+.v21-skydive-hud-pos { flex: none; color: var(--text-secondary); font-family: var(--font-mono); font-size: var(--fs-sm); }
+.v21-skydive-hud-hint { margin: 0; color: var(--text-secondary); font-size: var(--fs-sm); }

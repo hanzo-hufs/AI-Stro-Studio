@@ -142,7 +142,7 @@ describe('구조: 안전 종료 진입점은 사용자 클릭·창 닫기/before
   it('`app:shutdown-start`/`cancel` 채널 이름은 채널 표·스키마·preload 다리·핸들러 정의 밖의 어떤 메인 코드도 쓰지 않는다(주석 제외)', () => {
     const code = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(/\s\/\/.*$/gm, '');
     const users = all.filter(({ text }) => /app:shutdown-(start|cancel)/.test(code(text))).map(({ file }) => file).sort();
-    expect(users).toEqual(['ipc/app-services.ts', 'ipc/channels.ts', 'ipc/schemas.ts', 'preload.ts']);
+    expect(users).toEqual(['ipc/app-services.ts', 'ipc/channels.ts', 'ipc/schemas.ts', 'preload.ts', 'remote-host/rpc-policy.ts']);
   });
 
   it('`services.shutdown.start`는 index.ts의 창 닫기·before-quit 두 곳에서만 호출된다', () => {

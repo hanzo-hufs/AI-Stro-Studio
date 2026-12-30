@@ -1,7 +1,14 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, powerMonitor, protocol, session, shell, WebContentsView } from 'electron';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createWindowOptions, TITLE_BAR_OVERLAY_COLORS, type MainThemeName } from './window-options';
+import {
+  createWindowOptions,
+  isBorderlessFullscreenToggleInput,
+  TITLE_BAR_OVERLAY_COLORS,
+  toggleBorderlessFullscreen,
+  type MainThemeName,
+} from './window-options';
 import { probeNodePty } from './pty-probe';
 import { createWindowsLidMonitor } from './away/windows-lid';
 import { createAppServices, type AppServices, type PushFn } from './ipc/app-services';
@@ -18,6 +25,7 @@ import {
   type ViewLike,
 } from './preview/isolated-view';
 import { readPreviewAsset, resolvePreviewPath } from './preview/safe-path';
+import { isAllowedExternalBrowserUrl } from './security/external-url';
 
 // `electron . --smoke`: 창을 띄우지 않고 렌더러 로드 · node-pty · IPC 브리지 왕복만 확인한 뒤 종료한다.
 const isSmoke = process.argv.includes('--smoke');
@@ -30,10 +38,41 @@ let mainWindow: BrowserWindow | null = null;
 let services: AppServices | null = null;
 let previewHost: ReturnType<typeof createIsolatedViewManager> | null = null;
 
+/** 이 시간 안에 미처리 예외가 한도만큼 쌓이면 상태가 깨진 것으로 보고 정리 후 종료한다. */
+const FATAL_BURST_WINDOW_MS = 10_000;
+const FATAL_BURST_LIMIT = 5;
+const fatalTimestamps: number[] = [];
+let fatalExitStarted = false;
+
+/** 메모리 고갈이거나 짧은 시간에 미처리 예외가 반복되면 복구할 수 없다고 본다. */
+function isUnrecoverable(error: unknown): boolean {
+  const code = (error as { readonly code?: unknown } | null | undefined)?.code;
+  if (code === 'ERR_WORKER_OUT_OF_MEMORY' || code === 'ENOMEM') return true;
+  const now = Date.now();
+  fatalTimestamps.push(now);
+  while (now - fatalTimestamps[0]! > FATAL_BURST_WINDOW_MS) fatalTimestamps.shift();
+  return fatalTimestamps.length >= FATAL_BURST_LIMIT;
+}
+
+/** 자식 프로세스가 남지 않게 서비스를 정리한 뒤 실패 코드로 끝낸다. 정리가 늦어도 제한 시간 뒤에는 끝낸다. */
+function exitAfterCleanup(): void {
+  if (fatalExitStarted) return;
+  fatalExitStarted = true;
+  const exit = (): void => app.exit(1);
+  const deadline = setTimeout(exit, QUIT_CLEANUP_TIMEOUT_MS);
+  void Promise.resolve()
+    .then(() => { previewHost?.disposeAll(); })
+    .catch(() => undefined)
+    .then(() => services?.dispose())
+    .catch(() => undefined)
+    .finally(() => { clearTimeout(deadline); exit(); });
+}
+
 // CRASH-C03: services 준비 전에도 미처리 예외/거부를 놓치지 않도록 모듈 최상단에서 선등록한다.
 process.on('uncaughtException', (error) => {
   if (services === null) console.error('[AI-Stro main] uncaughtException:', error);
   else services.recordError('main.uncaughtException', error);
+  if (isUnrecoverable(error)) exitAfterCleanup();
 });
 process.on('unhandledRejection', (reason) => {
   if (services === null) console.error('[AI-Stro main] unhandledRejection:', reason);
@@ -71,25 +110,71 @@ const push: PushFn = (channel, payload) => {
   try {
     win.webContents.send(channel, payload);
   } catch (error) {
-    console.warn('[AI-Stro push] send 실패:', error);
+    if (channel === 'setup:helper-chunk') console.warn('[AI-Stro push] 설정 도우미 이벤트 전송 실패');
+    else console.warn('[AI-Stro push] send 실패:', error);
   }
 };
 
 function createMainWindow(theme: MainThemeName): BrowserWindow {
-  const win = new BrowserWindow(createWindowOptions(path.join(__dirname, 'preload.js'), theme));
+  const icon = path.join(app.getAppPath(), 'resources', 'icon.png');
+  const win = new BrowserWindow({
+    ...createWindowOptions(path.join(__dirname, 'preload.js'), theme),
+    ...(existsSync(icon) ? { icon } : {}),
+  });
 
-  // TASK-466 · REQ-1 (DEC-551): 메인 창 기본 세션의 웹 권한 요청(카메라·마이크·위치·알림 등)을 명시적으로 전부 거부한다.
-  win.webContents.session.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
-  win.webContents.session.setPermissionCheckHandler(() => false);
+  // QR 스캔용 영상 전용 카메라와 메인 프레임의 안전한 클립보드 쓰기만 허용한다.
+  win.webContents.session.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    const fromMainFrame = webContents === win.webContents && details.isMainFrame;
+    if (permission === 'clipboard-sanitized-write') {
+      callback(fromMainFrame);
+      return;
+    }
+    const mediaTypes = (details as { readonly mediaTypes?: readonly string[] } | undefined)?.mediaTypes;
+    const isVideoOnlyCamera =
+      permission === 'media'
+      && Array.isArray(mediaTypes)
+      && mediaTypes.length === 1
+      && mediaTypes[0] === 'video';
+    callback(isVideoOnlyCamera && fromMainFrame);
+  });
+  win.webContents.session.setPermissionCheckHandler((webContents, permission, _requestingOrigin, details) => {
+    const fromMainFrame = webContents === win.webContents && details.isMainFrame;
+    if (permission === 'clipboard-sanitized-write') return fromMainFrame;
+    const mediaType = (details as { readonly mediaType?: string } | undefined)?.mediaType;
+    return permission === 'media' && mediaType === 'video' && fromMainFrame;
+  });
 
-  // 외부 페이지로 이동하거나 새 창을 여는 것을 막는다. 단, 릴리스 노트 등 허용된 https://github.com/ URL은 기본 브라우저로만 연다(TASK-322).
+  // 허용된 공식 HTTPS 링크는 기본 브라우저로 열고 Electron 내부 탐색은 차단한다.
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (typeof url === 'string' && /^https:\/\/github\.com\/[^\s]+$/.test(url)) {
+    if (isAllowedExternalBrowserUrl(url)) {
       void shell.openExternal(url).catch(() => {});
     }
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (event) => event.preventDefault());
+  win.webContents.on('will-redirect', (event) => event.preventDefault());
+  win.webContents.on('will-attach-webview', (event) => event.preventDefault());
+
+  win.webContents.on('context-menu', (_event, params) => {
+    const { editFlags, isEditable, selectionText } = params;
+    if (!isEditable && selectionText.trim().length === 0) return;
+
+    Menu.buildFromTemplate([
+      { label: '실행 취소', role: 'undo', enabled: editFlags.canUndo, visible: isEditable },
+      { label: '다시 실행', role: 'redo', enabled: editFlags.canRedo, visible: isEditable },
+      { label: '잘라내기', role: 'cut', enabled: editFlags.canCut, visible: isEditable },
+      { label: '복사', role: 'copy', enabled: editFlags.canCopy },
+      { label: '붙여넣기', role: 'paste', enabled: editFlags.canPaste, visible: isEditable },
+      { label: '모두 선택', role: 'selectAll', enabled: editFlags.canSelectAll },
+    ]).popup({ window: win });
+  });
+
+  // F11 단독 입력 시 테두리 없는 전체화면 창 모드(borderless fullscreen)를 토글한다.
+  win.webContents.on('before-input-event', (event, input) => {
+    if (!isBorderlessFullscreenToggleInput(input)) return;
+    event.preventDefault();
+    toggleBorderlessFullscreen(win);
+  });
 
   // TASK-356 · REQ-1 (`DEC-502` ④): 렌더러 비정상 종료·응답 없음 시 검은 화면 방치 대신 로그 기록 및 제한된 안전 자동 재로드.
   const rendererRecoveryTimestamps: number[] = [];
@@ -163,7 +248,15 @@ function createPreviewHost(win: BrowserWindow, roots: () => string[]) {
   const previewSession = session.fromPartition(PREVIEW_PARTITION, { cache: false });
   const assets = createAssetRegistry();
   const manager = createIsolatedViewManager({
-    createView: (preferences) => new WebContentsView({ webPreferences: { ...preferences } }) as unknown as ViewLike,
+    createView: (preferences) => {
+      const view = new WebContentsView({ webPreferences: { ...preferences } });
+      view.webContents.on('before-input-event', (event, input) => {
+        if (!isBorderlessFullscreenToggleInput(input)) return;
+        event.preventDefault();
+        toggleBorderlessFullscreen(win);
+      });
+      return view as unknown as ViewLike;
+    },
     host: {
       addChildView: (view) => {
         if (!win.isDestroyed()) win.contentView.addChildView(view as unknown as WebContentsView);
@@ -249,12 +342,13 @@ function runSmoke(win: BrowserWindow): void {
   });
 }
 
+// Electron 기본 메뉴를 만들지 않도록 ready 전에 끈다. 개발 모드 메뉴는 ready 뒤에 만든다.
+if (app.isPackaged) Menu.setApplicationMenu(null);
+
 if (gotSingleInstanceLock) {
   void app.whenReady().then(async () => {
   if (process.platform === 'win32') app.setAppUserModelId('dev.aistro.conductor');
-  if (app.isPackaged) {
-    Menu.setApplicationMenu(null);
-  } else {
+  if (!app.isPackaged) {
     Menu.setApplicationMenu(Menu.buildFromTemplate([
       { label: '편집', submenu: [
         { role: 'undo', label: '실행 취소' },
@@ -291,6 +385,29 @@ if (gotSingleInstanceLock) {
     } } : {}),
     resourcesPath: process.resourcesPath,
     push,
+    pickExportDest: async projectName => {
+      const date = new Date().toISOString().slice(0, 10).replaceAll('-', '');
+      const name = projectName.replace(/[<>:"/\\|?*\x00-\x1f]/gu, '_');
+      const options: Electron.SaveDialogOptions = {
+        defaultPath: name + '-' + date + '.aistro.zip',
+        filters: [{ name: 'AI-Stro 프로젝트 번들', extensions: ['aistro.zip'] }],
+        properties: ['dontAddToRecent'],
+      };
+      const owner = mainWindow;
+      const result = owner === null || owner.isDestroyed()
+        ? await dialog.showSaveDialog(options) : await dialog.showSaveDialog(owner, options);
+      return { canceled: result.canceled, filePath: result.filePath ?? null };
+    },
+    pickImportFile: async () => {
+      const options: Electron.OpenDialogOptions = {
+        filters: [{ name: 'AI-Stro 프로젝트 번들', extensions: ['aistro.zip', 'zip'] }],
+        properties: ['openFile', 'dontAddToRecent'],
+      };
+      const owner = mainWindow;
+      const result = owner === null || owner.isDestroyed()
+        ? await dialog.showOpenDialog(options) : await dialog.showOpenDialog(owner, options);
+      return { canceled: result.canceled, filePath: result.filePaths[0] ?? null };
+    },
     pickDirectory: async (defaultPath) => {
       const owner = mainWindow;
       const options: Electron.OpenDialogOptions = {
@@ -344,13 +461,15 @@ if (gotSingleInstanceLock) {
   const appServices = services;
   previewHost = createPreviewHost(win, () => appServices.previewRoots());
   win.webContents.once('did-finish-load', () => {
-    if (!isSmoke) void appServices.probeQuota().catch(error => appServices.recordError('quota.startup', error));
+    if (isSmoke) return;
+    void appServices.probeQuota().catch(error => appServices.recordError('quota.startup', error));
+    appServices.scheduleModelCatalogRefresh();
   });
   if (isSmoke) runSmoke(win);
   }).catch((error) => {
     console.error('[AI-Stro main] 초기화 실패:', error);
     services?.recordError('main.whenReady', error);
-    app.exit(1);
+    exitAfterCleanup();
   });
 }
 

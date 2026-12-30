@@ -114,7 +114,7 @@ describe('2D 오피스 — 완료·승인 말풍선(DEC-48 B-3)', () => {
 
   it('다섯 방을 표시하고 컨펌보드와 봇을 키보드로 선택할 수 있게 노출한다', () => {
     const html = render('IDLE_PROMPT', []);
-    for (const label of ['지휘실', '아틀리에 스튜디오', '보건 코너', '야외 묘지']) expect(html).toContain(`>${label}</text>`);
+    for (const label of ['지휘실', '아틀리에 스튜디오', '보건 코너', '충전 정원']) expect(html).toContain(`>${label}</text>`);
     expect(html).not.toContain('휴게실');
     // TASK-150(Q-123:2): 카드 목록 오버레이 대신 클릭 가능한 SVG 칠판 그룹(기본 0건).
     expect(html).toContain('class="svg-confirm-board" role="button" tabindex="0" aria-label="컨펌함 열기"');
@@ -505,7 +505,7 @@ describe('2D 오피스 — 한도 창별 구역 판정(clinic/grave) · 책상 �
     expect(html).toContain('aria-label="QA · 사무실 · 쌩쌩"');
     expect(html).not.toContain('휴게실');
     expect(html).toMatch(/<text[^>]*>보건 코너<\/text>/);
-    expect(html).toMatch(/<text[^>]*>야외 묘지<\/text>/);
+    expect(html).toMatch(/<text[^>]*>충전 정원<\/text>/);
     expect(html).toContain('class="svg-confirm-board" role="button" tabindex="0" aria-label="컨펌함 열기"');
     expect(html).toContain(`aria-label="문서 · 묘지 · 방전 · 복구 예정 ${expectedWeekly}"`);
     expect(html).toContain(`<title>코어 · 보건실 · 방전 · 복구 예정 ${expectedFive}</title>`);

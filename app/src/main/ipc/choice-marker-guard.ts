@@ -11,7 +11,8 @@
  *     (다) `choiceGuard.`가 든 줄 4개(`onChatState`·`onChatInput`·`handleChatActivity`의 `onState`·`onInput`·`onTurnCompleted`와 `dispose`의 `dispose`)를 지운다.
  *  ③ `app/src/main/ipc/audit-log.ts`의 `chat` 허용 키 목록에서 `// TASK-117` 주석 줄과 `'reminded'` 항목을 지운다(남겨도 해가 없다).
  *
- * 렌더러 `logic/user-choice.ts`의 `parseUserChoice` 규칙과 같게 자체 구현한다(렌더러 코드를 import하지 않는다). 어긋나면 시험(`choice-marker-detect.test.ts`)이 실패한다.
+ * 한 줄 마커는 렌더러 `logic/user-choice.ts`의 `parseUserChoice` 규칙과 같게 자체 구현한다(렌더러 코드를 import하지 않는다). 어긋나면 시험(`choice-marker-detect.test.ts`)이 실패한다.
+ * 여러 줄 마커(`TASK-711`)는 가드가 먼저 받아들인다.
  */
 import { createHash } from 'node:crypto';
 import type { SessionState } from '../../../contracts/hub-events';
@@ -64,27 +65,67 @@ function isValidChoiceBlock(text: string): boolean {
   return record['summary'] === undefined || cleanField(record['summary'], 500) !== null;
 }
 
-/** 렌더러 `parseUserChoice`가 이 마크다운에서 카드를 만드는가: 코드 펜스 밖, 한 줄에 단독인 첫 마커의 JSON이 유효. */
+/** 여러 줄 마커 본문 상한. 닫히지 않은 마커가 긴 답변 끝까지 이어지는 것을 막는다. */
+const MULTILINE_MARKER_CAP = 32_000;
+
+/** 코드 펜스 밖에서 단독으로 쓴 첫 마커의 JSON이 유효한가. 한 줄형과 여러 줄형(`<!-- USER-CHOICE: {` … `} -->`)을 모두 읽는다. */
 function hasValidMarker(markdown: string): boolean {
   let fenced = false;
-  let json: string | null = null;
+  let open: string[] | null = null;
+  let openChars = 0;
   for (const line of markdown.split('\n')) {
     if (/^\s*(```|~~~)/.test(line)) {
       fenced = !fenced;
+      open = null;
       continue;
     }
-    if (fenced || json !== null) continue;
+    if (fenced) continue;
+    if (open !== null) {
+      const end = line.indexOf('-->');
+      if (end >= 0) {
+        // 닫는 표시 뒤에 글자가 있으면 단독 마커가 아니므로 버리고 다음 마커를 찾는다.
+        if (line.slice(end + 3).trim() === '') return isValidChoiceBlock([...open, line.slice(0, end)].join('\n').trim());
+        open = null;
+        continue;
+      }
+      openChars += line.length + 1;
+      if (openChars <= MULTILINE_MARKER_CAP && !line.includes(MARKER_START)) { open.push(line); continue; }
+      open = null;
+    }
     const start = line.indexOf(MARKER_START);
-    const end = line.indexOf('-->', start);
-    if (start < 0 || end < 0 || line.slice(0, start).trim() !== '' || line.slice(end + 3).trim() !== '') continue;
-    json = line.slice(start + MARKER_START.length, end).trim();
+    if (start < 0 || line.slice(0, start).trim() !== '') continue;
+    const body = line.slice(start + MARKER_START.length);
+    const end = body.indexOf('-->');
+    if (end < 0) {
+      open = [body];
+      openChars = body.length;
+    } else if (body.slice(end + 3).trim() === '') {
+      return isValidChoiceBlock(body.slice(0, end).trim());
+    }
   }
-  return json !== null && isValidChoiceBlock(json);
+  return false;
 }
 
-const DECISION_WORDS = ['논안', '1안', '2안'] as const;
+const DECISION_SUBJECT = /논안|안건|선택지|\bQ-\d+\b/;
+/** 줄 머리에 쓴 선택지(`1안: …`, `- **2안(추천)** …`). 문장 속 언급("1안으로 확정")은 선택지로 보지 않는다. */
+const optionLine = (order: 1 | 2): RegExp => new RegExp(`^[ \\t]{0,8}(?:[-*>#]{1,6}[ \\t]+|\\d{1,2}[.)][ \\t]+)?[*_\`\\[]{0,4}${order}안(?![가-힣])`, 'm');
+const FIRST_OPTION_LINE = optionLine(1);
+const SECOND_OPTION_LINE = optionLine(2);
+/** `Q-n` 질문 아래의 번호 목록(`1. …`, `2) …`). */
+const FIRST_NUMBERED_LINE = /^[ \t]{0,8}[*_]{0,2}1[.)][ \t]/m;
+const SECOND_NUMBERED_LINE = /^[ \t]{0,8}[*_]{0,2}2[.)][ \t]/m;
+/** 번호 목록만으로는 결정 질문인지 알 수 없으므로, `Q-n`이 질문 머리(줄 시작)에 있고 고르라는 말이 있을 때만 본다. */
+const QUESTION_CUE = /[?？]|골라|선택해|정해 ?주/;
+const QUESTION_HEADING_LINE = /^[ \t]{0,8}(?:[-*>#]{1,6}[ \t]+)?[*_`\[]{0,4}Q-\d+\b/m;
 
-/** 한 답변: `논안`·`1안`·`2안`이 모두 있는데 유효한 선택 카드 마커가 없으면 true. */
+function asksForDecision(text: string): boolean {
+  if (text.includes('1안') && text.includes('2안')) {
+    if (DECISION_SUBJECT.test(text) || (FIRST_OPTION_LINE.test(text) && SECOND_OPTION_LINE.test(text))) return true;
+  }
+  return QUESTION_HEADING_LINE.test(text) && QUESTION_CUE.test(text) && FIRST_NUMBERED_LINE.test(text) && SECOND_NUMBERED_LINE.test(text);
+}
+
+/** 한 답변: 결정 질문(`1안`·`2안` 짝 또는 `Q-n` + 번호 선택지)인데 유효한 선택 카드 마커가 없으면 true. */
 export function needsChoiceMarker(text: string): boolean {
   return needsChoiceMarkerForTurn([text]);
 }
@@ -93,14 +134,14 @@ export function needsChoiceMarker(text: string): boolean {
 export function needsChoiceMarkerForTurn(texts: readonly string[]): boolean {
   if (texts.length === 0) return false;
   const joined = texts.length === 1 ? texts[0]! : texts.join('\n');
-  if (!DECISION_WORDS.every((word) => joined.includes(word))) return false;
+  if (!asksForDecision(joined)) return false;
   return !texts.some((text) => text.includes('USER-CHOICE:') && hasValidMarker(text));
 }
 
 // ── 알림 로직 ────────────────────────────────────────────────────────────────────────
 
 /** 알림 문구(고정). 비밀·본문 인용을 넣지 않는다. */
-export const CHOICE_REMINDER_TEXT = '직전 질문에 선택 카드 마커가 없습니다. 같은 질문을 HEAD_PLAYBOOK P5 형식의 USER-CHOICE 마커 한 개(질문 번호 Q-n을 제목과 value에 포함)와 함께 다시 올려 주세요. 내용은 바꾸지 말고 한 문장 사과도 생략합니다.';
+export const CHOICE_REMINDER_TEXT = '직전 질문에 선택 카드가 없습니다. 같은 질문을 사용자가 버튼으로 고를 수 있는 선택 카드 한 개(질문 번호를 제목과 선택값에 포함)와 함께 다시 올려 주세요. 내용은 바꾸지 말고 한 문장 사과도 생략합니다.';
 
 export const CHOICE_REMINDER_MAX_WAIT_MS = 60_000;
 const POLL_MS = 1_000;

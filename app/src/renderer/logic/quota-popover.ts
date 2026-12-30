@@ -38,12 +38,15 @@ function usageFor(view: ChatView | undefined): UsageTotals {
   const turnUsages = view.items.flatMap((item) => item?.kind === 'turn-end' && item.usage ? [item.usage] : []);
   if (view.usage && view.activeTurnId !== null && !turnUsages.some((u) => u === view.usage)) turnUsages.push(view.usage);
   const latest = turnUsages[turnUsages.length - 1];
+  const contextUsage = view.usage?.contextUsed !== null && view.usage?.contextUsed !== undefined && view.usage.contextSize
+    ? view.usage
+    : latest;
   return {
     inputTokens: turnUsages.reduce((sum, u) => sum + (u.inputTokens ?? 0), 0),
     outputTokens: turnUsages.reduce((sum, u) => sum + (u.outputTokens ?? 0), 0),
     thinkingTokens: turnUsages.reduce((sum, u) => sum + (u.thinkingTokens ?? 0), 0),
-    contextPct: latest?.contextUsed !== null && latest?.contextUsed !== undefined && latest.contextSize
-      ? Math.round((latest.contextUsed / latest.contextSize) * 100)
+    contextPct: contextUsage?.contextUsed !== null && contextUsage?.contextUsed !== undefined && contextUsage.contextSize
+      ? Math.round((contextUsage.contextUsed / contextUsage.contextSize) * 100)
       : null,
   };
 }
@@ -79,6 +82,7 @@ export function quotaPopoverSummary(
   const plan = effectivePlan(ai, snapshots, settings);
   const condition = conditionOf(snapshot, { tiredMaxPct: settings.quotaTiredMaxPct, overheatedMaxPct: settings.quotaOverheatedMaxPct });
   const usage = projectUsageForCli(cli, sessions, chats);
+  const hasLiveWindow = snapshot?.source === 'cli-live' && balanceWindowBars(snapshot).length > 0;
   return {
     ai,
     plan: planLabel(ai, plan.planId),
@@ -87,7 +91,7 @@ export function quotaPopoverSummary(
     windows: quotaWindows(snapshot),
     usage,
     detectedAt: snapshot?.detectedAt ?? null,
-    source: snapshot?.source === 'cli-live' ? '실측' : '요금제 비중',
+    source: hasLiveWindow ? '실측' : '한도 정보 없음',
   };
 }
 
@@ -114,8 +118,9 @@ export function windowUsedPct(window: QuotaWindowPayload): number | null {
   return remaining === null ? null : 100 - remaining;
 }
 
-/** 하단 `AI 잔여 한도` 값: 5시간·주간 창 중 더 적게 남은 값. 알 수 있는 창이 없으면 null. */
+/** 하단 `AI 잔여 한도` 값: 5시간·주간 창 중 더 적게 남은 값. 알 수 있는 창이 없거나 감지 불가/미로그인이면 null. */
 export function balanceRemainingPct(snapshot: CliQuotaPayload | undefined): number | null {
+  if (!snapshot || snapshot.source === 'unavailable' || snapshot.loggedIn === false) return null;
   const values = quotaWindows(snapshot).flatMap((window) => {
     const pct = windowRemainingPct(window);
     return pct === null ? [] : [pct];
@@ -129,8 +134,9 @@ export interface BalanceWindowBar {
   readonly pct: number;
 }
 
-/** 하단 `AI 잔여 한도` 개별 창 막대 목록(5시간 · 주간/월간 동시 표시). 알 수 있는 창만 반환한다. */
+/** 하단 `AI 잔여 한도` 개별 창 막대 목록(5시간 · 주간/월간 동시 표시). 감지 불가/미로그인 상태에서는 빈 배열을 반환한다. */
 export function balanceWindowBars(snapshot: CliQuotaPayload | undefined): readonly BalanceWindowBar[] {
+  if (!snapshot || snapshot.source === 'unavailable' || snapshot.loggedIn === false) return [];
   return quotaWindows(snapshot).flatMap((window): BalanceWindowBar[] => {
     const pct = windowRemainingPct(window);
     if (pct === null) return [];

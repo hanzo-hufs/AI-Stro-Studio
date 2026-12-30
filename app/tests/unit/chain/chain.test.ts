@@ -137,7 +137,11 @@ describe('chain approval and dispatch boundaries', () => {
     expect(ctx.notify.mock.calls).toMatchObject([[{ taskId: 'TASK-017', kind: 'review' }]]);
     ctx.change({ sessionId: 'body-1', role: 'Body', startEligible: true });
     ctx.observeHub({ type: 'status.changed', taskId: 'TASK-017', from: null, to: '발행됨', rev: 2 });
-    expect(ctx.opened).toHaveBeenCalledWith(expect.objectContaining({ ruleId: 'G-02' }));
+    // TASK-499 (DEC-52): A-2 발행만으로 G-02를 자동 발동하지 않는다. 명시적 modelConfirmation 사실일 때만 발동한다.
+    expect(ctx.opened).not.toHaveBeenCalled();
     expect(ctx.notify).toHaveBeenCalledOnce();
+    ctx.change({ facts: { modelConfirmation: true } });
+    ctx.observeHub({ type: 'status.changed', taskId: 'TASK-017', from: null, to: '발행됨', rev: 2 });
+    expect(ctx.opened).toHaveBeenCalledWith(expect.objectContaining({ ruleId: 'G-02' }));
   });
 });

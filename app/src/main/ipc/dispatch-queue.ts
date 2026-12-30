@@ -10,9 +10,13 @@ export interface DispatchQueueItem extends DispatchRequest {
   readonly cli: CliId;
   readonly stableRole: string;
   readonly allowHighCost: boolean;
+  /** 사용자 클릭이 아니라 권한 정책이 배정을 허용했다. 대기 후 착수할 때 정책을 다시 판정한다. */
+  readonly auto?: true;
   readonly queuedAt: number;
   readonly priority: TaskPriority;
 }
+
+export type QueuedDispatchItem = DispatchQueueItem;
 
 interface QueueStorage {
   load(): Promise<readonly DispatchQueueItem[]>;
@@ -29,6 +33,7 @@ function isQueueItem(raw: unknown): raw is StoredQueueItem {
   return typeof item.projectId === 'string' && item.projectId !== '' && typeof item.taskId === 'string' && typeof item.roleKey === 'string'
     && validDispatchTarget(item.taskId, item.roleKey) && typeof item.stableRole === 'string' && item.stableRole !== ''
     && typeof item.cli === 'string' && CLI_IDS.has(item.cli) && typeof item.allowHighCost === 'boolean'
+    && (item.auto === undefined || item.auto === true)
     && typeof item.queuedAt === 'number' && Number.isFinite(item.queuedAt)
     && (item.priority === undefined || item.priority === 0 || item.priority === 1 || item.priority === 2 || item.priority === 3)
     && typeof item.selection?.model === 'string' && (item.selection.effort === null || typeof item.selection.effort === 'string');
@@ -56,8 +61,8 @@ export function dispatchQueueStorage(userDataDir: string): QueueStorage {
     },
     async save(items) {
       await mkdir(userDataDir, { recursive: true });
-      await writeFileAtomically(file, JSON.stringify(items.map(({ projectId, taskId, roleKey, stableRole, cli, selection, allowHighCost, queuedAt, priority }) => ({
-        projectId, taskId, roleKey, stableRole, cli, selection: { model: selection.model, effort: selection.effort }, allowHighCost, queuedAt, priority,
+      await writeFileAtomically(file, JSON.stringify(items.map(({ projectId, taskId, roleKey, stableRole, cli, selection, allowHighCost, auto, queuedAt, priority }) => ({
+        projectId, taskId, roleKey, stableRole, cli, selection: { model: selection.model, effort: selection.effort }, allowHighCost, ...(auto ? { auto } : {}), queuedAt, priority,
       }))) + '\n');
     },
   };
@@ -69,8 +74,11 @@ export interface QueueDeps {
   readonly roleState: (projectId: string, roleKey: string) => DispatchLiveRole;
   readonly isPaused: (projectId: string) => boolean;
   readonly quotaBlocked?: (cli: string) => boolean;
+  /** 자동 배정 항목을 착수 직전의 권한 정책으로 다시 판정한다. 거부 사유 또는 null(허용). */
+  readonly autoRejection?: (item: DispatchQueueItem) => Promise<string | null>;
   readonly notice: (item: DispatchQueueItem, level: 'info' | 'warning', text: string) => void | Promise<void>;
   readonly onError: (error: unknown) => void;
+  readonly onDropped?: (item: QueuedDispatchItem, reason: string) => void;
   readonly onStall?: (event: { readonly action: 'dispatch-stalled' | 'dispatch-unstuck'; readonly projectId: string;
     readonly roleKey: string; readonly taskId: string; readonly reason: string; readonly state: SessionState | null; readonly waitMs: number }) => void;
 }
@@ -231,6 +239,16 @@ export function createDispatchQueue(deps: QueueDeps) {
     return { outcome: 'queued', response: { ok: true, sessionId: deps.roleState(item.projectId, item.roleKey).sessionId, error: null } };
   }
 
+  /** 정책을 읽지 못하면 착수하지 않는다. */
+  async function autoRejection(item: DispatchQueueItem): Promise<string | null> {
+    if (item.auto !== true || deps.autoRejection === undefined) return null;
+    try { return await deps.autoRejection(item); }
+    catch (error) {
+      deps.onError(error);
+      return '프로젝트 권한 정책을 확인하지 못했습니다.';
+    }
+  }
+
   async function execute(item: DispatchQueueItem, deferred: boolean): Promise<Submission> {
     const key = dispatchRoleKey(item.projectId, item.roleKey);
     let result: Submission = rejected(STORAGE_ERROR);
@@ -238,9 +256,11 @@ export function createDispatchQueue(deps: QueueDeps) {
     let storageFailed = false;
     try {
       if (closedProjects.has(item.projectId)) return rejected('프로젝트를 닫았습니다.');
-      const attempted = disposed || deps.isPaused(item.projectId)
+      const paused = disposed || deps.isPaused(item.projectId);
+      const denied = deferred && !paused ? await autoRejection(item) : null;
+      const attempted = paused
         ? { ...rejected('배정을 보류했습니다.'), outcome: 'stopped' as const }
-        : await deps.runner.run(item, item.cli, item.stableRole, () => serialize(async () => {
+        : denied !== null ? rejected(denied) : await deps.runner.run(item, item.cli, item.stableRole, () => serialize(async () => {
           if (disposed || closedProjects.has(item.projectId) || deps.isPaused(item.projectId)) return false;
           // 모델 적용까지는 대기열에 남긴다. 외부 전송 직전에만 영속 항목을 소비한다.
           await remove(item);
@@ -258,6 +278,9 @@ export function createDispatchQueue(deps: QueueDeps) {
         await serialize(() => remove(item));
         if (!result.response.ok && deferred) {
           await notify(item, 'warning', `⚠ ${item.taskId} 배정 대기열 처리 실패 — ${result.response.error ?? '착수하지 못했습니다.'}`);
+        }
+        if (attempted.outcome === 'rejected' || attempted.outcome === 'timeout') {
+          deps.onDropped?.(item, attempted.outcome);
         }
       }
       return result;
@@ -309,7 +332,7 @@ export function createDispatchQueue(deps: QueueDeps) {
   }
 
   return {
-    async submit(request: DispatchRequest, expectedCli?: CliId): Promise<Submission> {
+    async submit(request: DispatchRequest, expectedCli?: CliId, auto = false): Promise<Submission> {
       try {
         const choice = await serialize(async () => {
           if (closedProjects.has(request.projectId)) return { result: rejected('프로젝트를 닫았습니다.') } as const;
@@ -328,7 +351,7 @@ export function createDispatchQueue(deps: QueueDeps) {
           lastQueuedAt = Math.max(Date.now(), lastQueuedAt + 1);
           const item: DispatchQueueItem = { projectId: request.projectId, roleKey: request.roleKey, taskId: request.taskId,
             cli: validated.cli, stableRole: validated.stableRole, selection: validated.selection,
-            allowHighCost: request.allowHighCost === true, queuedAt: lastQueuedAt, priority };
+            allowHighCost: request.allowHighCost === true, ...(auto ? { auto } : {}), queuedAt: lastQueuedAt, priority };
           const key = dispatchRoleKey(item.projectId, item.roleKey);
           const older = entries.filter(entry => sameRole(entry, item.projectId, item.roleKey));
           if (older.length === 0 && blockedBy(item.projectId, item.roleKey, undefined, item.cli) === null) {
@@ -372,17 +395,24 @@ export function createDispatchQueue(deps: QueueDeps) {
           const index = roleKeys?.indexOf(item.stableRole);
           const newKey = index === undefined || index < 0 ? item.roleKey : `role-${index}`;
           const mapped = newKey === item.roleKey ? item : { ...item, roleKey: newKey };
-          const check = await deps.runner.validate(mapped, item.cli, item.stableRole, () => deps.roleState(mapped.projectId, mapped.roleKey))
+          const check = await deps.runner.validate(mapped, undefined, item.stableRole, () => deps.roleState(mapped.projectId, mapped.roleKey))
             .catch(error => { deps.onError(error); return null; });
           if (check !== null && 'error' in check) removed.push({ item: mapped, reason: check.error });
-          else next.push(mapped);
-          changed ||= mapped.roleKey !== item.roleKey;
+          else {
+            const resolved = check !== null && !('error' in check) && check.cli !== mapped.cli
+              ? { ...mapped, cli: check.cli } : mapped;
+            next.push(resolved);
+            changed ||= resolved.roleKey !== item.roleKey || resolved.cli !== item.cli;
+          }
         }
         if (changed || removed.length > 0) {
           await save(sortRoles(next));
           await flushSave();
         }
-        for (const { item, reason } of removed) await notify(item, 'warning', `⚠ ${item.taskId} 배정 대기열에서 제거됨 — ${reason}`);
+        for (const { item, reason } of removed) {
+          await notify(item, 'warning', `⚠ ${item.taskId} 배정 대기열에서 제거됨 — ${reason}`);
+          deps.onDropped?.(item, 'rejected');
+        }
       }).catch(deps.onError);
       resume(projectId);
     },
@@ -394,7 +424,10 @@ export function createDispatchQueue(deps: QueueDeps) {
           await save(entries.filter(item => item.projectId !== projectId));
           await flushSave();
         }
-        for (const item of removed) await notify(item, 'warning', `⚠ ${item.taskId} 배정 대기열에서 제거됨 — 프로젝트를 닫았습니다.`);
+        for (const item of removed) {
+          await notify(item, 'warning', `⚠ ${item.taskId} 배정 대기열에서 제거됨 — 프로젝트를 닫았습니다.`);
+          deps.onDropped?.(item, 'closeProject');
+        }
       }).catch(deps.onError);
     },
     async flush(): Promise<void> {

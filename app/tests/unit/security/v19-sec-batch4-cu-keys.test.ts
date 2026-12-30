@@ -11,8 +11,6 @@ import { filterDriverEnvForCli } from '../../../src/main/protocol/core/api-token
 import { agyModelId } from '../../../src/main/protocol/drivers/agy-acp';
 import { buildChildEnv } from '../../../src/main/pty/env';
 import { takeUpdateToken } from '../../../src/main/updater/service';
-import { buildDiscordNoticeMessage, stripDiscordNoticeLinks } from '../../../src/main/remote-approval/discord-notice';
-import { createRemoteApprovalService } from '../../../src/main/remote-approval/service';
 import {
   createProgressReportRelay,
   extractProgressReports,
@@ -155,49 +153,6 @@ describe('TASK-382 보안 배치 4 회귀 테스트', () => {
       expect(takeUpdateToken(processEnv)).toBe('ghp_update_token');
       expect(processEnv['AISTRO_UPDATE_TOKEN']).toBeUndefined();
       expect(takeUpdateToken(processEnv)).toBeNull();
-    });
-  });
-
-  describe('SEC-105: DISCORD-NOTICE E-STOP · webTainted 차단 및 마크다운 링크 제거', () => {
-    it('E-STOP 또는 webTainted 시 전송을 차단한다', async () => {
-      const postNotice = vi.fn(async () => true);
-      let stopped = true;
-      const service = createRemoteApprovalService({
-        settings: () => ({
-          enabled: true,
-          channelId: '123456789012345678',
-          allowedUserIds: ['987654321098765432'],
-          autoRejectMinutes: 30,
-        }),
-        isStopped: () => stopped,
-        now: () => 1_000_000,
-        schedule: () => () => undefined,
-        decide: async () => true,
-        challenge: () => undefined,
-        audit: () => undefined,
-        postNotice,
-      });
-
-      expect(await service.sendNotice('테스트 알림')).toEqual({ sent: false, reason: 'stopped' });
-      stopped = false;
-      expect(await service.sendNotice('테스트 알림', { webTainted: true })).toEqual({ sent: false, reason: 'web-tainted' });
-      expect(postNotice).not.toHaveBeenCalled();
-
-      expect(await service.sendNotice('정상 알림')).toEqual({ sent: true });
-      expect(postNotice).toHaveBeenCalledTimes(1);
-    });
-
-    it('마크다운 링크는 라벨만 남기고 원시 URL은 제거한다', () => {
-      expect(stripDiscordNoticeLinks('[확인하기](https://phish.example/login)')).toBe('확인하기');
-      const msg = buildDiscordNoticeMessage({
-        title: '안내',
-        body: '[여기를 클릭](https://evil.example) 또는 https://raw.example/path',
-        level: 'info',
-      });
-      expect(msg?.content).toContain('여기를 클릭');
-      expect(msg?.content).not.toContain('https://evil.example');
-      expect(msg?.content).not.toContain('https://raw.example');
-      expect(msg?.content).toContain('[링크 제거됨]');
     });
   });
 

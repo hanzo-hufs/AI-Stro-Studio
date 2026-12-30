@@ -6,7 +6,8 @@ import { isAllowedByDevModeException } from '../dev-mode';
 import { CHAT_LIMITS, type ApprovalRequestedEvent } from '../../../contracts/protocol-engine';
 import { isSimplePowerShellReview } from '../protocol/core/gate-patterns';
 import { decideFullAccessApproval } from './full-access-guard';
-import { commandHasHighRiskGate, evaluateProactiveApproval, INVISIBLE_CHARACTERS, isLocalReadOnlyGit, isLocalReadOnlyGitLoose, policyCommandText } from './proactive-policy';
+import { HARD_BLOCKED_REASONS, evaluateCustomPermissionApproval, type CustomPermissionGrant, type CustomPermissionProfile } from './custom-permission';
+import { commandHasHighRiskGate, evaluateProactiveApproval, INVISIBLE_CHARACTERS, isLocalReadOnlyGit, isLocalReadOnlyGitLoose, isProtectedMetaPath, policyCommandText } from './proactive-policy';
 import { inspectWebRequest, isReadOnlyLocalTool, isWebLookupTool } from './web-lookup-guard';
 
 // G-08(삭제·강제·배포·결제·비밀값 키워드)은 아래 `triageApproval`에서 정책 판정과 함께 따로 다룬다(로컬 사유로 설명될 때만 연다).
@@ -20,26 +21,7 @@ const LOCAL_ONLY_REASONS: ReadonlySet<string> = new Set([
   'system-setting-change', 'critical-gate:G-08',
 ]);
 
-/**
- * TASK-274 (DEC-456 · DEC-463): 하드 치명 6종(+시스템 불변 차단)의 사유 코드. 이 중 하나라도 붙은 요청은 1단계 규칙에서도 2단계 AI 안전 분류기에서도 **절대 자동 허용·위임할 수 없고** 항상 사용자 카드다.
- * 1단계 판정(`triageApproval`)과 2단계 분류기(`safety-classifier`)가 같은 경계를 쓰도록 이 집합을 단일 출처로 공개한다. 항목을 줄이는 변경은 보안 회귀다(시험이 6종을 모두 고정한다).
- */
-export const HARD_BLOCKED_REASONS: ReadonlySet<string> = new Set([
-  // 1. 원격 git push · 배포 · 결제 · 파괴
-  'git-remote-push', 'destructive-or-deploy', 'critical-gate:G-05', 'critical-gate:G-06', 'critical-gate:G-09', 'critical-gate:G-10', 'critical-gate:G-18', 'critical-gate:G-19',
-  // 2. 외부 네트워크 반출·업로드
-  'network-upload', 'web-request-sensitive', 'external-service-write',
-  // 3. 디스크·홈·드라이브 루트·워크스페이스 통째 삭제
-  'dangerous-delete-target',
-  // 4. 비밀 파일·자격증명 접근
-  'secret-file',
-  // TASK-304: 워크스페이스 내부 보호 메타 경로 쓰기(.git · .claude · .codex · .agents · .aws)
-  'protected-meta-path',
-  // 5. OS 보안·부팅·권한·지속성·안전 우회
-  'critical-system-setting', 'safety-bypass', 'target-swap', 'review-or-permission', 'git-history-or-remote', 'invisible-character',
-  // 6. 웹 오염 턴·긴급 정지·권한/질문 변경 및 판정 불가·제한 초과
-  'web-content-tainted', 'stopped', 'permission-change', 'user-question', 'unknown-kind', 'allow-once-unavailable', 'workspace-unavailable', 'mode-not-proactive', 'oversize-command', 'policy-error',
-]);
+export { HARD_BLOCKED_REASONS } from './custom-permission';
 
 /** 사유 목록에 하드 치명 사유가 하나라도 있는가. 빈 목록은 false(사유가 없다는 뜻이지 안전하다는 보증이 아니다 — 호출부가 따로 판정한다). */
 export function isHardBlockedReasons(reasons: readonly string[]): boolean {
@@ -88,8 +70,11 @@ export const APPROVAL_TRIAGE_REASONS = [
   'web-request-sensitive', 'web-content-tainted',
   // TASK-304: 보호 메타 경로 쓰기. HARD_BLOCKED와 같은 문자열.
   'protected-meta-path',
+  // TASK-747 (SEC-CL11): Body 세션의 허브 지시서·현황판·루트 규칙 파일 쓰기 차단.
+  'body-hub-write',
   // TASK-319 (DEC-478): `full-access` 모드의 자동 허용 사유.
   'full-access',
+  'custom-permission-allowed', 'custom-permission-confirm',
 ];
 
 export type ApprovalPolicy = typeof evaluateProactiveApproval;
@@ -103,6 +88,7 @@ export interface ApprovalTriageInput {
   readonly devMode?: DeveloperModeSettings | null | undefined;
   readonly projectId?: string;
   readonly permissionMode: string;
+  readonly customProfile?: CustomPermissionProfile;
   readonly event: ApprovalRequestedEvent;
   readonly workspaceRoot: string | null;
   /** Head는 확인 가능한 로컬 읽기 요청에 한해 2차 검진을 수행한다. */
@@ -362,6 +348,9 @@ function triageFullAccess(input: ApprovalTriageInput): ApprovalTriage {
 }
 
 export function triageApproval(input: ApprovalTriageInput): ApprovalTriage {
+  if (input.customProfile !== undefined) return triageBase({
+    ...input, stopped: input.stopped === true || input.estopActive === true, permissionMode: 'proactive',
+  });
   if (input.permissionMode === 'full-access') return triageFullAccess(input);
   if (input.estopActive === true && input.stopped !== true) return triageApproval({ ...input, stopped: true });
   const base = triageBase(input);
@@ -733,6 +722,69 @@ function localReviewCommand(event: ApprovalRequestedEvent, root: string): string
   return safe ? text : null;
 }
 
+const CUSTOM_RULE_PATH = /(?:^|[\\/\s"'`])(?:AGENTS\.md|GPT\.md|GEMINI\.md|CLAUDE\.md|COPILOT\.md|DEEPSEEK\.md|GROK\.md|HEAD_RULES\.md|settings\.json)(?:$|[:.\s"'`])/i;
+
+function customApprovalGrants(input: ApprovalTriageInput, root: string, reasons: readonly string[], web: boolean): readonly CustomPermissionGrant[] {
+  const { event } = input;
+  if (detailMayBeTruncated(event.detail)) return [];
+  if (web) return event.changes.length === 0 ? ['net-web'] : [];
+  if (event.kind === 'file-change') {
+    if (event.changes.length === 0 || CUSTOM_RULE_PATH.test(event.title)) return [];
+    const files = withCallBudget(input.fileSystem ?? defaultTriageFileSystem, MAX_FILE_SYSTEM_CALLS);
+    const rootReal = files.realpath(root);
+    if (rootReal === null) return [];
+    const grants = new Set<CustomPermissionGrant>();
+    const declared = readTargets(event);
+    const changed = new Set(event.changes.map(change => path.resolve(root, change.path)));
+    if (declared === null || declared.some(target => target.glob || !changed.has(path.resolve(root, target.value)))) return [];
+    if (reasons.includes('external-path') || reasons.includes('external-delete')) grants.add('file-outside');
+    for (const change of event.changes) {
+      if (!change.path || /[\x00-\x1f<>|?*]/.test(change.path) || change.path.split(/[\\/]/).some(part => part === '..')) return [];
+      const resolved = path.resolve(root, change.path);
+      const projected = path.resolve(rootReal, path.relative(root, resolved));
+      let candidate = resolved;
+      let expected = projected;
+      let verified = false;
+      for (let step = 0; step <= MAX_CLIMB_STEPS; step += 1) {
+        const actual = files.realpath(candidate);
+        if (actual !== null) {
+          verified = path.relative(expected, actual) === '';
+          break;
+        }
+        candidate = path.dirname(candidate);
+        expected = path.dirname(expected);
+      }
+      // 링크나 정션을 통해 다른 대상으로 바뀌는 경로는 확인한다.
+      if (!verified) return [];
+      if (CUSTOM_RULE_PATH.test(change.path) || isProtectedMetaPath(resolved) || isSecretRelativePath(resolved)) return [];
+      if (targetEscapes({ value: change.path, glob: false }, root, rootReal, files)) grants.add('file-outside');
+      grants.add(change.kind === 'delete' ? 'file-delete' : 'file-write');
+    }
+    return [...grants];
+  }
+  if (event.changes.length > 0) return [];
+  if (event.kind === 'tool') {
+    if ((input.cli != null && input.cli !== 'claude') || !isReadOnlyLocalTool(event.toolName)) return [];
+    const files = withCallBudget(input.fileSystem ?? defaultTriageFileSystem, MAX_FILE_SYSTEM_CALLS);
+    if (files.realpath(root) === null) return [];
+    if (readsHiddenSecret(input, event, root, files)) return [];
+    return readsOutsideWorkspace(event, root, files) ? ['file-read', 'file-outside'] : ['file-read'];
+  }
+  const command = policyCommandText(event.detail, root).trim();
+  if (command === '' || REVIEW_UNSAFE_META.test(command) || /[%^!]/.test(command) || reasons.includes('git-unrecognized-option')) return [];
+  if (isLocalReadOnlyGit(command, root)) return ['shell-readonly'];
+  if (REVIEW_SIMPLE_READ.test(command)) return ['shell-readonly'];
+  if (CUSTOM_RULE_PATH.test(command)) return [];
+  if (/^git\s+push(?:\s|$)/i.test(command)) return ['git-push'];
+  if (/^git\s+(?:reset|revert|clean|restore)(?:\s|$)/i.test(command)) return ['git-destructive'];
+  if (/^git\s+(?:add|commit|switch|checkout|branch)(?:\s|$)/i.test(command)) return ['git-local'];
+  if (/^(?:npm|pnpm|yarn)\s+(?:install|i|ci|add|remove|uninstall|update)(?:\s|$)/i.test(command)) return ['shell-package'];
+  if (/^(?:winget|pip|pip3)\s+(?:install|uninstall|upgrade)(?:\s|$)/i.test(command)) return ['shell-package'];
+  if (/^(?:(?:npm|pnpm|yarn)\s+(?:run\s+)?(?:build|test|lint|typecheck)|(?:dotnet|cargo|go)\s+(?:build|test)|pytest)(?:\s|$)/i.test(command)) return ['shell-build-test'];
+  if (reasons.includes('system-setting-change')) return ['sys-control'];
+  return reasons.includes('external-write') ? ['shell-general', 'file-outside'] : ['shell-general'];
+}
+
 function triageBase(input: ApprovalTriageInput): ApprovalTriage {
   const user = (...reasons: string[]): ApprovalTriage => ({ route: 'user', reasons });
   try {
@@ -762,11 +814,16 @@ function triageBase(input: ApprovalTriageInput): ApprovalTriage {
     // 드라이버는 승인 본문을 상한에서 자른다: 잘린 뒤쪽(URL·쿼리)을 볼 수 없으면 요청을 확인할 수 없으므로 카드.
     if (web && (event.detail.length >= CHAT_LIMITS.approvalDetailChars || inspectWebRequest(event.title, event.detail).length > 0)) return user('web-request-sensitive');
 
-    // 기존 잠금 판정은 항상 먼저 적용한다. 검토 정책이 잠금이나 미분류 입력을 덮어쓸 수 없다.
-    const policyInput = { permissionMode, event, workspaceRoot };
-    const baseline = evaluateProactiveApproval(policyInput);
     // Grok 훅에서 역할을 전달하지 않는 경우에도 Grok은 Body 전용이다.
     const body = input.isHeadSession === false || (input.isHeadSession === undefined && input.cli === 'grok');
+    // 기존 잠금 판정은 항상 먼저 적용한다. 검토 정책이 잠금이나 미분류 입력을 덮어쓸 수 없다.
+    const policyInput = {
+      permissionMode,
+      event,
+      workspaceRoot,
+      ...(body ? { sessionRole: 'Body' as const } : input.isHeadSession === true ? { sessionRole: 'Head' as const } : {}),
+    };
+    const baseline = evaluateProactiveApproval(policyInput);
     // TASK-292 (DEC-469): Head도 2단계 분류기가 켜져 있으면 비하드 애매 로컬 읽기를 `delegate`로 보낸다(자기 위임은 호출부가 막는다).
     const canDelegate = body || (input.isHeadSession === true && input.allowHeadClassifier === true);
     // DEC-90(사용자 지시 2안): 로컬에서 끝나는 위험 사유는 자동으로 열고, 열린 사유는 감사의 reasons에 남겨 사후 분석한다.
@@ -777,6 +834,17 @@ function triageBase(input: ApprovalTriageInput): ApprovalTriage {
     const g08 = web ? false : event.kind === 'command'
       ? commandHasHighRiskGate(event.detail, workspaceRoot)
       : event.gateRules.includes('G-08');
+    if (input.customProfile !== undefined) {
+      if (input.webTainted === true) return user('web-content-tainted');
+      const reviewed = policy?.(policyInput)?.reasons ?? [];
+      const reasons = [...new Set([...baseline.reasons, ...reviewed])];
+      if (isHardBlockedReasons(reasons)) return user(...reasons);
+      if (g08 && (event.kind === 'tool' || event.kind === 'command')) return user(...reasons, 'critical-gate:G-08');
+      if (reasons.includes('ambiguous-shell-script')) return user(...reasons);
+      return evaluateCustomPermissionApproval(input.customProfile, customApprovalGrants(input, workspaceRoot, reasons, web), reasons) === 'allow'
+        ? { route: 'auto', reasons: ['custom-permission-allowed', ...reasons] }
+        : user('custom-permission-confirm', ...reasons);
+    }
     const cleanReview = canDelegate && !g08 && !event.gateRules.includes('G-08')
       && event.gateRules.every(gate => gate === 'G-03') && !web;
     const localCommand = cleanReview ? localReviewCommand(event, workspaceRoot) : null;

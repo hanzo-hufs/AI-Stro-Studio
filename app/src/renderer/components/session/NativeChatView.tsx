@@ -11,11 +11,12 @@ import type { RemoteApprovalSettings, ShellCodeBlockRunResponse } from '../../..
 import type { ApprovalDecision, ApprovalRequestedEvent, TurnOrigin, TurnUsage } from '../../../../contracts/protocol-engine';
 import type { StagedAttachment, StageImageInput, UndoResult } from '../../data/useStudio';
 import { describeAttachment } from '../../logic/attachments';
-import { formatTime, getIpc } from '../../data/bridge';
+import { formatTime, useIpc } from '../../data/bridge';
 import { CHAT_WINDOW_PAGE_SIZE, HANDOVER_BRIEF_LIMIT_LABEL, failoverDividerLabel, formatThinkingElapsed, groupChatItems, isCompactedDividerNotice, isFailoverDividerNotice, shouldFoldAppTurn, shouldWarnContextUsage, sliceRecentTurnItems, startThinkingTicker, summarizeAppTurn, summarizeHandover, type ActivityGroupEntry, type ApprovalViewItem, type ChatView, type ChatViewItem, type ToolViewItem } from '../../logic/chat-stream';
 import { applyBundleDecision, groupOpenApprovals, type ApprovalBundleUnit } from '../../logic/approval-bundle';
 import { groupApprovalReviewItems, headApprovalResultLine, type ApprovalReviewFoldEntry } from '../../logic/approval-review-fold';
 import { parsePreviewLinks } from '../../logic/preview-links';
+import { stripInjectedPluginContext, stripInternalBackendMarkers } from '../../logic/backend-markers';
 import { isNanoBanana503, sanitizeDisplayText } from '../../logic/readable';
 import { parseUserChoice, pendingUserChoices } from '../../logic/user-choice';
 import { remoteApprovalBadgeVisible } from '../../logic/remote-approval';
@@ -23,6 +24,12 @@ import { usePageVisible } from '../../logic/visibility';
 import { findSessionMatches, nextSessionFindIndex, type SessionFindDocumentItem, type SessionFindMatch } from '../../logic/session-find';
 import { normalizeQuoteExcerpt, parseQuotedMessage, type ChatQuoteDraft, type ChatQuoteRole } from '../../logic/chat-quotes';
 import { SessionFindBar } from './SessionFindBar';
+import {
+  CHAT_TURN_MINIMAP_MIN_TURNS,
+  ChatTurnMinimap,
+  buildChatTurnMinimapEntries,
+  type ChatTurnMinimapEntry,
+} from './ChatTurnMinimap';
 
 /** 모델이 만든 문구(제목·경로)와 본문(입력·출력·diff)의 표시 상한. BiDi·제어 문자는 U+FFFD로 드러낸다. */
 const SHORT_CAP = 300;
@@ -32,10 +39,21 @@ import { createCodeBlockRunId, type CodeBlockRunRequest, type CodeBlockRunResult
 import { DirectChoiceCard } from './DirectChoiceCard';
 import { DeepResearchReportCard } from './DeepResearchReportCard';
 import { FeedbackCard } from './FeedbackCard';
-import { extractResearchCitations } from '../../logic/deep-research-viewer';
+import { extractResearchCitations, resolveTurnCitationsCollapsed } from '../../logic/deep-research-viewer';
 import { isFeedbackAlreadySent, parseFeedbackMarker } from '../../logic/feedback-marker';
 
 import { DevExceptionProposalCard, type DevExceptionProposalView } from '../dev-mode';
+import {
+  extractThemeDraftFromMessage,
+  type CustomThemePack,
+  type PermissionModeLike,
+} from '../../logic/custom-theme';
+import {
+  applyCustomThemePack,
+  setCustomThemeEnabled,
+  setLiveCustomThemePreview,
+  useCustomThemeStore,
+} from '../custom-theme/useCustomThemeRuntime';
 
 export function splitDeepResearchMessage(text: string): { readonly protocol: string | null; readonly body: string } {
   const marker = '[딥리서치 자료조사 프로토콜 활성화]';
@@ -93,6 +111,15 @@ interface Props {
   readonly onAddQuote?: (draft: Omit<ChatQuoteDraft, 'id' | 'comment'>) => void;
   /** TASK-435(DEC-533): 무대 실제 노출 여부. false이거나 창이 숨겨지면 생각 타이머를 멈춘다. 생략 시 true. */
   readonly visible?: boolean;
+  /** TASK-640: 상시 딥리서치 설정 활성화 여부. true일 때 생성된 답변의 출처 목록을 기본 접힘으로 표시한다(1회성 호출 제외). */
+  readonly deepResearchMode?: boolean;
+  /** TASK-693: THEME-DRAFT 카드 권한 범위 판정용 권한 모드(생략 시 Studio 런타임 스토어 값 사용). */
+  readonly permissionMode?: PermissionModeLike;
+  /** 빈 채팅 화면 부서 역할 소개 및 원클릭 예시 질문용 선택 메타데이터. */
+  readonly roleDept?: string;
+  readonly roleRank?: 'Head' | 'Body';
+  readonly roleScope?: string;
+  readonly onQuickPrompt?: (text: string) => void;
 }
 
 const DECISION_LABEL: Readonly<Record<ApprovalDecision, string>> = {
@@ -240,6 +267,14 @@ function ApprovalBundleCard({ bundle, items, onDecide }: {
           </button>
         </span>
       </div>
+      <ul className="ins-list approval-bundle-summary-list" aria-label="묶음 승인 1줄 요약">
+        {items.map((a, idx) => (
+          <li className="small" key={`summary-${a.approvalId}`}>
+            <span className="muted">{idx + 1}.</span> {sanitizeDisplayText(a.title, SHORT_CAP)}
+            {a.toolName ? <span className="muted"> ({sanitizeDisplayText(a.toolName, 60)})</span> : null}
+          </li>
+        ))}
+      </ul>
       {expanded && (
         <div className="approval-bundle-items">
           {items.map((a) => {
@@ -372,16 +407,143 @@ function HeadExceptionProposal({ proposal, enabled, onApplied }: {
   readonly onApplied?: () => Promise<void>;
 }) {
   const [dismissed, setDismissed] = useState(false);
+  const ipc = useIpc();
   if (dismissed) return null;
   return <DevExceptionProposalCard proposal={proposal} devModeEnabled={enabled}
     onDismiss={() => setDismissed(true)}
     onApply={async (request) => {
-      const ipc = getIpc();
       if (!ipc) throw new Error('앱 IPC 연결을 확인해 주세요.');
       const result = await ipc.invoke('dev-mode:apply-exception', request);
       if (!result.ok) throw new Error(result.error ?? '예외 규칙을 적용할 수 없습니다.');
       await onApplied?.();
     }} />;
+}
+
+/** TASK-693(DEC-666) · TASK-745(SEC-GM02): Head AI가 제안한 `THEME-DRAFT` 마커를 미리보기·적용하는 카드. */
+function ThemeDraftApplyCard({
+  draft,
+  warnings,
+  permissionMode,
+}: {
+  readonly draft: CustomThemePack;
+  readonly warnings: readonly string[];
+  readonly permissionMode: PermissionModeLike;
+}) {
+  const store = useCustomThemeStore();
+  const [status, setStatus] = useState<string | null>(null);
+  const [pendingEnableAction, setPendingEnableAction] = useState<'preview' | 'apply' | null>(null);
+  const isPreviewing = store.livePreviewPack?.id === draft.id && store.livePreviewPack?.updatedAt === draft.updatedAt;
+  const scopeLabel = draft.scope === 'global' ? '전체 클라이언트' : '현재 프로젝트 전용';
+
+  const handlePreview = () => {
+    if (isPreviewing) {
+      setLiveCustomThemePreview(null);
+      setPendingEnableAction(null);
+      setStatus('미리보기를 종료했습니다.');
+      return;
+    }
+    if (!store.state.enabled) {
+      setPendingEnableAction('preview');
+      setStatus('실험실 커스텀 테마가 꺼져 있습니다. 먼저 실험실을 켜거나 아래 확인 버튼을 눌러 주세요.');
+      return;
+    }
+    setPendingEnableAction(null);
+    setLiveCustomThemePreview(draft);
+    setStatus('커스텀 테마를 미리보기 중입니다.');
+  };
+
+  const handleApply = () => {
+    if (!store.state.enabled) {
+      setPendingEnableAction('apply');
+      setStatus('실험실 커스텀 테마가 꺼져 있습니다. 먼저 실험실을 켜거나 아래 확인 버튼을 눌러 주세요.');
+      return;
+    }
+    setPendingEnableAction(null);
+    applyCustomThemePack(draft, permissionMode);
+    setLiveCustomThemePreview(null);
+    setStatus(`"${draft.name}" 테마를 적용했습니다.`);
+  };
+
+  const handleConfirmEnable = () => {
+    const action = pendingEnableAction;
+    setCustomThemeEnabled(true);
+    setPendingEnableAction(null);
+    if (action === 'preview') {
+      setLiveCustomThemePreview(draft);
+      setStatus('실험실을 켜고 커스텀 테마를 미리보기 중입니다.');
+    } else if (action === 'apply') {
+      applyCustomThemePack(draft, permissionMode);
+      setLiveCustomThemePreview(null);
+      setStatus(`실험실을 켜고 "${draft.name}" 테마를 적용했습니다.`);
+    } else {
+      setStatus('실험실 커스텀 테마를 켰습니다.');
+    }
+  };
+
+  return (
+    <section
+      className="cth-draft-card"
+      aria-label="AI 커스텀 테마 제안"
+      data-testid="theme-draft-card"
+      data-session-find-ignore="true"
+    >
+      <div className="cth-draft-head">
+        <div className="cth-draft-title">
+          <strong>✨ AI 커스텀 테마 제안</strong>
+          <span>{draft.name}</span>
+        </div>
+        <span className="pill tone-accent">{scopeLabel}</span>
+      </div>
+      {draft.description && <p className="cth-draft-desc">{draft.description}</p>}
+      {warnings.length > 0 && (
+        <div className="cth-warn-box" role="status" data-testid="theme-draft-warnings">
+          보안·권한 조정 {warnings.length}건: {warnings.join(' · ')}
+        </div>
+      )}
+      {!store.state.enabled && (
+        <span className="small muted">실험실이 꺼져 있습니다. 먼저 실험실을 켠 뒤 미리보기 또는 적용할 수 있습니다.</span>
+      )}
+      <div className="cth-draft-actions">
+        <button type="button" className="btn btn-sm" onClick={handlePreview}>
+          {isPreviewing ? '미리보기 해제' : '미리보기'}
+        </button>
+        <button type="button" className="btn btn-sm btn-accent" onClick={handleApply}>
+          적용하기
+        </button>
+        {!store.state.enabled && pendingEnableAction === null && (
+          <button
+            type="button"
+            className="btn btn-sm"
+            data-testid="theme-draft-enable-lab"
+            onClick={() => {
+              setCustomThemeEnabled(true);
+              setStatus('실험실 커스텀 테마를 켰습니다.');
+            }}
+          >
+            실험실 켜기
+          </button>
+        )}
+        {status && <span className="small secondary" role="status">{status}</span>}
+      </div>
+      {!store.state.enabled && pendingEnableAction !== null && (
+        <div className="cth-draft-actions" role="group" aria-label="실험실 활성화 확인" data-testid="theme-draft-enable-confirm">
+          <button type="button" className="btn btn-sm btn-accent" onClick={handleConfirmEnable}>
+            {pendingEnableAction === 'preview' ? '실험실 켜고 미리보기' : '실험실 켜고 적용하기'}
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost"
+            onClick={() => {
+              setPendingEnableAction(null);
+              setStatus(null);
+            }}
+          >
+            취소
+          </button>
+        </div>
+      )}
+    </section>
+  );
 }
 
 const ApprovalItem = memo(function ApprovalItem({ a, onDecide, remoteApproval, onDevDiagnose, settled = false }: { readonly a: ApprovalViewItem; readonly onDecide: Props['onDecide']; readonly remoteApproval?: RemoteApprovalSettings; readonly onDevDiagnose?: DevDiagnose; readonly settled?: boolean }) {
@@ -407,7 +569,7 @@ const ApprovalReviewFold = memo(function ApprovalReviewFold({ entry, aiName, set
         ) : (
           <div className="approval-review-message" key={item.id} aria-label={`${aiName} 승인 검토 응답`}>
             <MarkdownView
-              source={sanitizeDisplayText(item.markdown, DETAIL_CAP).replace(/<!--\s*APPROVAL-DECISION\b[\s\S]*?-->/g, '')}
+              source={stripInternalBackendMarkers(sanitizeDisplayText(item.markdown, DETAIL_CAP))}
               className="md md-inline"
             />
           </div>
@@ -436,6 +598,16 @@ export function ThinkingTimer({ startedAt, visible = true, animationsEnabled, an
       {announce && <span className="sr-only" aria-live="polite">생각을 시작했습니다.</span>}
     </span>
   );
+}
+
+/**
+ * TASK-731(GM03): 묶음 객체는 렌더마다 새로 만들어지므로 내용으로 비교한다(요약·실행 표시는 모두 항목에서 나온다).
+ * 병렬 도구는 마지막이 아닌 항목이 먼저 끝날 수 있어 마지막 항목만이 아니라 모든 항목 참조를 본다.
+ */
+export function sameActivityGroup(prev: ActivityGroupEntry, next: ActivityGroupEntry): boolean {
+  return prev === next || (prev.id === next.id
+    && prev.items.length === next.items.length
+    && prev.items.every((item, i) => item === next.items[i]));
 }
 
 const ActivityGroupCard = memo(function ActivityGroupCard({ group, onDecide, visible = true, animationsEnabled, remoteApproval, onDevDiagnose, settled = false }: { readonly group: ActivityGroupEntry; readonly onDecide: Props['onDecide']; readonly visible?: boolean; readonly animationsEnabled: boolean; readonly remoteApproval?: RemoteApprovalSettings; readonly onDevDiagnose?: Props['onDevDiagnose']; readonly settled?: boolean }) {
@@ -478,7 +650,9 @@ const ActivityGroupCard = memo(function ActivityGroupCard({ group, onDecide, vis
       </div>
     </details>
   );
-});
+}, ({ group: prevGroup, ...prev }, { group: nextGroup, ...next }) =>
+  sameActivityGroup(prevGroup, nextGroup)
+  && (Object.keys(next) as (keyof typeof next)[]).every((key) => Object.is(prev[key], next[key])));
 
 export const QUOTE_MIN_SELECTION_CHARS = 2;
 export const QUOTE_JUMP_HIGHLIGHT_MS = 1_800;
@@ -533,7 +707,10 @@ function mapShellRunResponse(res: ShellCodeBlockRunResponse): CodeBlockRunResult
 }
 
 interface ChatItemCardProps {
+  readonly isHeadSession?: boolean;
   readonly proposalProjectId?: string;
+  readonly themeProjectId?: string;
+  readonly themePermissionMode: PermissionModeLike;
   readonly devModeEnabled?: boolean;
   readonly onDevDiagnose?: DevDiagnose;
   readonly onDevExceptionApplied?: () => Promise<void>;
@@ -553,6 +730,7 @@ interface ChatItemCardProps {
   readonly isUndoTarget: boolean;
   readonly undoBusy: boolean;
   readonly undoChangedFiles: number;
+  readonly undoChangedFilePaths: readonly string[];
   readonly onUndoToggle: (turnId: string) => void;
   readonly onUndoRun?: (turnId: string, revertFiles: boolean) => void;
   readonly visible: boolean;
@@ -565,13 +743,17 @@ interface ChatItemCardProps {
     readonly onRunCodeBlock?: (req: CodeBlockRunRequest) => Promise<CodeBlockRunResult>;
     readonly onAbortCodeBlock?: (runId: string) => void;
   };
+  readonly defaultCitationsCollapsed: boolean;
   readonly settled: boolean;
 }
 
 const ChatItemCard = memo(function ChatItemCard(props: ChatItemCardProps) {
   const {
     item: it,
+    isHeadSession,
     proposalProjectId,
+    themeProjectId,
+    themePermissionMode,
     devModeEnabled,
     onDevDiagnose,
     onDevExceptionApplied,
@@ -590,6 +772,7 @@ const ChatItemCard = memo(function ChatItemCard(props: ChatItemCardProps) {
     isUndoTarget,
     undoBusy,
     undoChangedFiles,
+    undoChangedFilePaths,
     onUndoToggle,
     onUndoRun,
     visible,
@@ -599,6 +782,7 @@ const ChatItemCard = memo(function ChatItemCard(props: ChatItemCardProps) {
     jumpMissingQuoteIndex,
     onJumpToQuote,
     runCode,
+    defaultCitationsCollapsed,
     settled,
   } = props;
   const settledClass = settled ? ' is-settled-turn' : '';
@@ -629,7 +813,7 @@ const ChatItemCard = memo(function ChatItemCard(props: ChatItemCardProps) {
       if (shouldFoldAppTurn(it.origin, it.text)) {
         const appSummary = summarizeAppTurn(it.origin, it.text);
         return (
-          <div className={`turn user${jumpTargetClass}${settledClass}`} data-item-id={it.id} data-quote-role="user">
+          <div className={`turn user${jumpTargetClass}${settledClass}`} data-item-id={it.id} data-turn-jump-id={it.origin === 'user' ? it.id : undefined} data-quote-role="user">
             <div className="turn-head">
               <span className="turn-who">{ORIGIN_LABEL[it.origin] ?? '사용자'}</span>
               <span className="turn-time">{formatTime(it.at)}</span>
@@ -645,10 +829,10 @@ const ChatItemCard = memo(function ChatItemCard(props: ChatItemCardProps) {
           </div>
         );
       }
-      const { protocol, body } = splitDeepResearchMessage(it.text);
+      const { protocol, body } = splitDeepResearchMessage(stripInjectedPluginContext(it.text));
       const parsedQuote = parseQuotedMessage(body);
       return (
-        <div className={`turn user${jumpTargetClass}${settledClass}`} data-item-id={it.id} data-quote-role="user">
+        <div className={`turn user${jumpTargetClass}${settledClass}`} data-item-id={it.id} data-turn-jump-id={it.origin === 'user' ? it.id : undefined} data-quote-role="user">
           <div className="turn-head">
             <span className="turn-who">{ORIGIN_LABEL[it.origin] ?? '사용자'}</span>
             <span className="turn-time">{formatTime(it.at)}</span>
@@ -731,13 +915,28 @@ const ChatItemCard = memo(function ChatItemCard(props: ChatItemCardProps) {
               </button>
               {isUndoTarget && (
                 <div className="retry-banner undo-inline" role="region" aria-label="이 메시지 되돌리기 확인">
-                  <span>{undoChangedFiles > 0 ? `이 턴에서 변경된 파일 ${undoChangedFiles}개를 감지했습니다.` : '이 사용자 턴과 이후 응답을 되돌립니다.'}</span>
+                  <div className="stack stack-tight">
+                    <span>
+                      {undoChangedFiles > 0
+                        ? `이 턴 이후 변경된 파일 총 ${undoChangedFiles}개를 감지했습니다.`
+                        : '이 사용자 턴과 이후 응답을 되돌립니다.'}
+                    </span>
+                    {undoChangedFilePaths.length > 0 && (
+                      <ul className="ins-list" aria-label="변경된 파일 경로 목록">
+                        {undoChangedFilePaths.map((filePath) => (
+                          <li key={filePath} className="small mono">
+                            <code>{sanitizeDisplayText(filePath, SHORT_CAP)}</code>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
                   <button type="button" className="btn btn-sm btn-accent" disabled={undoBusy} onClick={() => onUndoRun(it.turnId, false)}>
                     대화만 되돌리기
                   </button>
                   {undoChangedFiles > 0 && (
                     <button type="button" className="btn btn-sm btn-danger" disabled={undoBusy} onClick={() => onUndoRun(it.turnId, true)}>
-                      대화 + 파일 원복
+                      대화 + 파일 원복 ({undoChangedFiles}개)
                     </button>
                   )}
                   <button type="button" className="btn btn-sm btn-ghost" disabled={undoBusy} onClick={() => onUndoToggle(it.turnId)}>
@@ -752,7 +951,9 @@ const ChatItemCard = memo(function ChatItemCard(props: ChatItemCardProps) {
     }
     case 'assistant': {
       const proposals: DevExceptionProposalView[] = [];
-      const markdown = proposalProjectId === undefined ? it.markdown : it.markdown.replace(
+      // TASK-731(GM03): 숨은 주석 마커가 없는 답변은 마커 해석을 모두 건너뛴다.
+      const hasMarker = it.markdown.includes('<!--');
+      const markdown = proposalProjectId === undefined || !hasMarker ? it.markdown : it.markdown.replace(
         /<!--\s*DEV-EXCEPTION-PROPOSAL:\s*(\{[\s\S]*?\})\s*-->/g,
         (_marker, json: string) => {
           if (it.streaming) return '';
@@ -773,13 +974,18 @@ const ChatItemCard = memo(function ChatItemCard(props: ChatItemCardProps) {
           return '';
         },
       );
-      const parsed = parseUserChoice(markdown);
+      const parsed = hasMarker ? parseUserChoice(markdown) : null;
       const choiceMarkdown = parsed?.markdown ?? markdown;
-      const feedback = parseFeedbackMarker(choiceMarkdown);
+      const feedback = hasMarker ? parseFeedbackMarker(choiceMarkdown) : null;
       const feedbackMarkdown = feedback?.markdown ?? choiceMarkdown;
       const previewLinks = parsePreviewLinks(feedbackMarkdown);
-      const draftLinks = previewLinks.links.filter((link) => link.automatic);
-      const artifactLinks = previewLinks.links.filter((link) => !link.automatic);
+      // TASK-745(SEC-GM02): THEME-DRAFT 마커 파싱은 완료된(!streaming) Head 세션 응답으로만 한정한다.
+      const themeExtracted = hasMarker && !it.streaming && isHeadSession === true
+        ? extractThemeDraftFromMessage(previewLinks.markdown, { permissionMode: themePermissionMode, projectId: themeProjectId })
+        : { cleanedText: previewLinks.markdown.trim(), draft: null, warnings: EMPTY_STRING_ARRAY };
+      const displayMarkdown = stripInternalBackendMarkers(themeExtracted.cleanedText);
+      const draftLinks = previewLinks.links.filter((link) => link.automatic || link.featured === true);
+      const artifactLinks = previewLinks.links.filter((link) => !link.automatic && link.featured !== true);
       const renderPreviewLinkActions = (links: typeof previewLinks.links) => onOpenPreviewLink && (
         <div className="preview-link-actions" aria-label="메시지 산출물">
           {links.map((link) => {
@@ -796,7 +1002,7 @@ const ChatItemCard = memo(function ChatItemCard(props: ChatItemCardProps) {
                     </span>
                   )}
                 </span>
-                <span className="pill tone-accent">{link.automatic ? 'PREVIEW' : '산출물'}</span>
+                <span className="pill tone-accent">{link.automatic ? 'PREVIEW' : link.featured ? '초안' : '산출물'}</span>
                 {alreadyOpen ? (
                   <button type="button" className="btn btn-ghost preview-link-open" aria-label={`프리뷰에 열려 있음: ${fileName}`} disabled>
                     ✓ 프리뷰에 열려 있음
@@ -821,7 +1027,7 @@ const ChatItemCard = memo(function ChatItemCard(props: ChatItemCardProps) {
           {/* AI 출력은 말풍선 없이 플랫 문서형(Claude Code · AGY 스타일). 말풍선은 사용자 메시지만. */}
           <div className={`ai-body${it.streaming ? ' streaming' : ''}`} data-session-find-target={it.id} data-quote-source="true">
             <MarkdownView
-              source={previewLinks.markdown}
+              source={displayMarkdown}
               className="md md-inline"
               onRunCodeBlock={runCode?.onRunCodeBlock}
               onAbortCodeBlock={runCode?.onAbortCodeBlock}
@@ -839,8 +1045,19 @@ const ChatItemCard = memo(function ChatItemCard(props: ChatItemCardProps) {
           {proposals.map((proposal, index) => <HeadExceptionProposal key={index}
             proposal={proposal} enabled={devModeEnabled === true} onApplied={onDevExceptionApplied} />)}
           {parsed && <DirectChoiceCard choice={parsed.choice} onSend={onSendChoice} disabled={choicesDisabled} />}
+          {themeExtracted.draft && (
+            <ThemeDraftApplyCard
+              draft={themeExtracted.draft}
+              warnings={themeExtracted.warnings}
+              permissionMode={themePermissionMode}
+            />
+          )}
           {researchCitations.length >= 2 && (
-            <DeepResearchReportCard markdown={previewLinks.markdown} citations={researchCitations} />
+            <DeepResearchReportCard
+              markdown={previewLinks.markdown}
+              citations={researchCitations}
+              defaultCitationsCollapsed={defaultCitationsCollapsed}
+            />
           )}
           {feedback && onSendFeedback && onStageFeedbackImage && (
             <FeedbackCard
@@ -1291,10 +1508,14 @@ export function nextJumpButtonVisible(distanceFromBottom: number, current: boole
   return current;
 }
 
+const EMPTY_STRING_ARRAY: readonly string[] = [];
+const NO_FIND_DOCUMENTS: readonly SessionFindDocumentItem[] = [];
 const INITIAL_SESSION_KEY = Symbol('initial-session');
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
-export function NativeChatView({ view, aiName, loadingMore, onLoadMore, onLoadAllHistory, projectId, onDecide, onRetry, onOpenMedia, onOpenPreviewLink, selectedPreviewPath = null, onOpenTerminal, onUndoTurn, onSendChoice, onSendFeedback, onStageFeedbackImage, choicesDisabled = false, animationsEnabled = true, remoteApproval, sessionKey, contextUsedPct, manualCompactionAvailable = false, onCompactContext, onAddQuote, visible = true, isHead, devModeEnabled, onDevDiagnose, onDevExceptionApplied }: Props) {
+export function NativeChatView({ view, aiName, loadingMore, onLoadMore, onLoadAllHistory, projectId, onDecide, onRetry, onOpenMedia, onOpenPreviewLink, selectedPreviewPath = null, onOpenTerminal, onUndoTurn, onSendChoice, onSendFeedback, onStageFeedbackImage, choicesDisabled = false, animationsEnabled = true, remoteApproval, sessionKey, contextUsedPct, manualCompactionAvailable = false, onCompactContext, onAddQuote, visible = true, deepResearchMode = false, isHead, devModeEnabled, onDevDiagnose, onDevExceptionApplied, permissionMode, roleDept, roleRank, roleScope, onQuickPrompt }: Props) {
+  const customThemeStore = useCustomThemeStore();
+  const effectiveThemePermissionMode: PermissionModeLike = permissionMode ?? customThemeStore.activePermissionMode;
   const diagnose = devModeEnabled && !choicesDisabled ? onDevDiagnose : undefined;
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const scrollContentRef = useRef<HTMLDivElement | null>(null);
@@ -1323,7 +1544,25 @@ export function NativeChatView({ view, aiName, loadingMore, onLoadMore, onLoadAl
   // TASK-194-R1(DEC-275 · REQ-1): 최근 N턴 경량 렌더 + 컨텍스트 75% 경보 배너 상태.
   const [visibleTurns, setVisibleTurns] = useState(CHAT_WINDOW_PAGE_SIZE);
   const [contextWarnDismissed, setContextWarnDismissed] = useState(false);
+  const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
+  const pendingTurnJumpIdRef = useRef<string | null>(null);
+  const activeTurnFrameRef = useRef<number | null>(null);
   const findPreviousFocus = useRef<HTMLElement | null>(null);
+  const minimapEntries = useMemo(() => buildChatTurnMinimapEntries(view.items), [view.items]);
+  const userDeepResearchByTurn = useMemo(() => {
+    const map = new Map<string, { readonly protocolApplied: boolean; readonly body: string }>();
+    for (const item of view.items) {
+      if (item.kind !== 'user') continue;
+      const { protocol, body } = splitDeepResearchMessage(stripInjectedPluginContext(item.text));
+      map.set(item.turnId, { protocolApplied: protocol !== null, body });
+    }
+    return map;
+  }, [view.items]);
+  const hasMinimap = minimapEntries.length >= CHAT_TURN_MINIMAP_MIN_TURNS;
+  const effectiveActiveTurnId = useMemo(() => {
+    if (activeTurnId !== null && minimapEntries.some((entry) => entry.id === activeTurnId)) return activeTurnId;
+    return minimapEntries[minimapEntries.length - 1]?.id ?? null;
+  }, [activeTurnId, minimapEntries]);
 
   const effectiveContextPct = useMemo<number | null>(() => {
     if (contextUsedPct !== undefined) return contextUsedPct;
@@ -1336,7 +1575,7 @@ export function NativeChatView({ view, aiName, loadingMore, onLoadMore, onLoadAl
   // 한 턴의 사용자 메시지·생각·도구·승인·응답은 항목 수와 무관하게 한 묶음으로 유지된다.
   const turnWindow = useMemo(() => sliceRecentTurnItems(view.items, visibleTurns), [view.items, visibleTurns]);
   const windowed = turnWindow;
-  const ipc = getIpc();
+  const ipc = useIpc();
   const runCode = useMemo(() => {
     if (!projectId || !ipc) return undefined;
     return {
@@ -1372,10 +1611,11 @@ export function NativeChatView({ view, aiName, loadingMore, onLoadMore, onLoadAl
     void onLoadAllHistory?.();
   };
 
-  const findDocuments = useMemo<readonly SessionFindDocumentItem[]>(() => windowed.visible.flatMap<SessionFindDocumentItem>((item) => {
+  const findDocuments = useMemo<readonly SessionFindDocumentItem[]>(() => !findOpen ? NO_FIND_DOCUMENTS : windowed.visible.flatMap<SessionFindDocumentItem>((item) => {
     if (item.kind === 'user') {
-      const parsed = parseQuotedMessage(item.text);
-      return [{ id: item.id, kind: item.kind, text: parsed.quotes.length > 0 ? parsed.body : item.text }];
+      const visibleText = stripInjectedPluginContext(item.text);
+      const parsed = parseQuotedMessage(visibleText);
+      return [{ id: item.id, kind: item.kind, text: parsed.quotes.length > 0 ? parsed.body : visibleText }];
     }
     if (item.kind === 'assistant') {
       return [{ id: item.id, kind: item.kind, text: item.markdown }];
@@ -1384,7 +1624,7 @@ export function NativeChatView({ view, aiName, loadingMore, onLoadMore, onLoadAl
       return [{ id: item.id, kind: 'user', text: item.text }];
     }
     return [];
-  }), [windowed.visible]);
+  }), [findOpen, windowed.visible]);
   const findMatches = useMemo(() => findSessionMatches(findQuery, findDocuments), [findQuery, findDocuments]);
   const live = !view.exited && (view.state === 'STARTING' || view.state === 'BUSY');
   const streamingReply = live && view.state === 'BUSY' && view.items.some((item) => item.kind === 'assistant' && item.streaming);
@@ -1398,7 +1638,7 @@ export function NativeChatView({ view, aiName, loadingMore, onLoadMore, onLoadAl
   const lastUserText = useMemo(() => {
     for (let i = view.items.length - 1; i >= 0; i -= 1) {
       const it = view.items[i];
-      if (it?.kind === 'user' && it.origin === 'user') return it.text;
+      if (it?.kind === 'user' && it.origin === 'user') return stripInjectedPluginContext(it.text);
     }
     return null;
   }, [view.items]);
@@ -1426,13 +1666,18 @@ export function NativeChatView({ view, aiName, loadingMore, onLoadMore, onLoadAl
   }, [approvalUnits, view.items]);
   // 이미 사용자가 답한 선택 카드는 잠가 다시 답하거나(화면 전환 뒤 재활성 포함) 이전 선택을 덮어쓰지 못하게 한다(TASK-076).
   const pendingChoiceTurns = useMemo(() => new Set(pendingUserChoices(view).map((entry) => entry.turnId)), [view]);
-  const changedByTurn = useMemo(() => {
-    const map = new Map<string, Set<string>>();
-    for (const item of view.items) {
-      if (item?.kind !== 'tool') continue;
-      const files = map.get(item.turnId) ?? new Set<string>();
-      item.changes.forEach((change) => files.add(change.path));
-      map.set(item.turnId, files);
+  // 대상 사용자 턴부터 최신 턴까지 이후 모든 도구 변경 파일 경로를 누적 집계한다.
+  const changedFromTurn = useMemo(() => {
+    const map = new Map<string, readonly string[]>();
+    const cumulative = new Set<string>();
+    for (let i = view.items.length - 1; i >= 0; i -= 1) {
+      const item = view.items[i];
+      if (!item) continue;
+      if (item.kind === 'tool') {
+        item.changes.forEach((change) => cumulative.add(change.path));
+      } else if (item.kind === 'user' && item.origin === 'user') {
+        map.set(item.turnId, [...cumulative].reverse());
+      }
     }
     return map;
   }, [view.items]);
@@ -1447,11 +1692,15 @@ export function NativeChatView({ view, aiName, loadingMore, onLoadMore, onLoadAl
     // TASK-194-R1(DEC-275): 세션이 바뀌면 턴 경량 렌더 창과 경보 배너 닫힘을 초기화한다.
     setVisibleTurns(CHAT_WINDOW_PAGE_SIZE);
     setContextWarnDismissed(false);
+    setActiveTurnId(null);
+    pendingTurnJumpIdRef.current = null;
   }, [sessionKey]);
 
   useEffect(() => () => {
     if (jumpHighlightTimerRef.current !== null) clearTimeout(jumpHighlightTimerRef.current);
     if (jumpMissingTimerRef.current !== null) clearTimeout(jumpMissingTimerRef.current);
+    if (activeTurnFrameRef.current !== null) cancelAnimationFrame(activeTurnFrameRef.current);
+    activeTurnFrameRef.current = null;
   }, []);
 
   const syncQuoteSelection = useCallback(() => {
@@ -1720,7 +1969,44 @@ export function NativeChatView({ view, aiName, loadingMore, onLoadMore, onLoadAl
     scrollStateRef.current = next;
     setNewMsgPopup((cur) => (cur.count === next.unreadCount && cur.preview === next.preview ? cur : { count: next.unreadCount, preview: next.preview }));
     syncJumpButton();
+    // TASK-731(GM16): 미니맵 현재 위치는 말풍선 좌표를 모두 읽으므로 프레임당 한 번만 맞춘다.
+    if (typeof requestAnimationFrame !== 'function') syncActiveTurnId();
+    else activeTurnFrameRef.current ??= requestAnimationFrame(() => {
+      activeTurnFrameRef.current = null;
+      syncActiveTurnId();
+    });
   };
+  const syncActiveTurnId = useCallback(() => {
+    if (!hasMinimap) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    const nodes = el.querySelectorAll<HTMLElement>('[data-turn-jump-id]');
+    if (nodes.length === 0) return;
+    const containerTop = el.getBoundingClientRect().top;
+    let chosen: string | null = nodes[0]?.dataset.turnJumpId ?? null;
+    for (const node of nodes) {
+      const id = node.dataset.turnJumpId;
+      if (!id) continue;
+      if (node.getBoundingClientRect().top <= containerTop + 80) chosen = id;
+      else break;
+    }
+    if (chosen !== null) setActiveTurnId((prev) => (prev === chosen ? prev : chosen));
+  }, [hasMinimap]);
+  const scrollToTurnElement = useCallback((turnItemId: string): boolean => {
+    const el = scrollRef.current;
+    if (!el) return false;
+    const target = Array.from(el.querySelectorAll<HTMLElement>('[data-turn-jump-id]'))
+      .find((node) => node.dataset.turnJumpId === turnItemId);
+    if (!target) return false;
+    target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return true;
+  }, []);
+  useEffect(() => {
+    const pendingId = pendingTurnJumpIdRef.current;
+    if (pendingId === null) return;
+    if (!windowed.visible.some((item) => item.id === pendingId)) return;
+    if (scrollToTurnElement(pendingId)) pendingTurnJumpIdRef.current = null;
+  }, [windowed.visible, scrollToTurnElement]);
   const interruptBottomFollow = () => {
     const el = scrollRef.current;
     if (!visible || !el) return;
@@ -1738,10 +2024,51 @@ export function NativeChatView({ view, aiName, loadingMore, onLoadMore, onLoadAl
     setNewMsgPopup({ count: 0, preview: null });
     startBottomSettle(el);
   };
+  const handleMinimapJump = useCallback((entry: ChatTurnMinimapEntry) => {
+    setActiveTurnId(entry.id);
+    if (entry.index === entry.total) {
+      pendingTurnJumpIdRef.current = null;
+      const el = scrollRef.current;
+      if (!visible || !el) return;
+      scrollStateRef.current = markChatJumpedToBottom(scrollStateRef.current);
+      showJumpRef.current = false;
+      setShowJump(false);
+      setNewMsgPopup({ count: 0, preview: null });
+      startBottomSettle(el);
+      return;
+    }
+    scrollSettleRef.current?.cancel();
+    scrollStateRef.current = { ...scrollStateRef.current, atBottom: false };
+    if (windowed.visible.some((item) => item.id === entry.id)) {
+      pendingTurnJumpIdRef.current = null;
+      scrollToTurnElement(entry.id);
+      return;
+    }
+    pendingTurnJumpIdRef.current = entry.id;
+    setVisibleTurns(Number.MAX_SAFE_INTEGER);
+  }, [visible, windowed.visible, scrollToTurnElement, startBottomSettle]);
 
   if (view.items.length === 0 && !view.hasMore) {
+    const isHeadRole = isHead === true || roleRank === 'Head';
+    const roleIntro = roleScope && roleScope.trim() !== ''
+      ? roleScope.trim()
+      : isHeadRole
+        ? '기획 정리, 작업 분배, 실무 보고서 검수를 총괄하는 지휘실(Head)입니다.'
+        : '지휘실에서 배정받은 구현·점검 작업을 수행하는 실무 부서입니다.';
+    const quickPrompts = isHeadRole
+      ? [
+          '현재 프로젝트 상태를 요약해 줘',
+          '다음에 진행할 핵심 작업을 제안해 줘',
+          '기획서 기준으로 우선순위를 정리해 줘',
+        ]
+      : [
+          '현재 담당 영역 구조를 먼저 파악해 줘',
+          '핵심 파일과 테스트 현황을 확인해 줘',
+          '지금 바로 진행할 수 있는 개선점을 정리해 줘',
+        ];
+    const sendQuickPrompt = onQuickPrompt ?? onRetry;
     return (
-      <div className="stream" ref={scrollRef} onScroll={onScroll}>
+      <div className="stream" ref={scrollRef} onScroll={onScroll} data-theme-bg-zone="chat">
         {findOpen && (
           <SessionFindBar
             query={findQuery}
@@ -1755,7 +2082,26 @@ export function NativeChatView({ view, aiName, loadingMore, onLoadMore, onLoadAl
         )}
         {(!live || onOpenTerminal) && (
           <div className="empty">
-            {!live && <span>아직 대화가 없습니다. 아래 작성창에서 지시를 보내면 여기에 정리되어 보입니다.</span>}
+            {!live && (
+              <div className="card stack" data-testid="chat-empty-intro">
+                <strong>{roleDept ? `${roleDept} (${aiName})` : aiName}</strong>
+                <span className="small secondary">{roleIntro}</span>
+                <span className="small muted">아직 대화가 없습니다. 아래 예시 질문을 눌러 바로 시작하거나 작성창에 직접 입력해 보세요.</span>
+                <div className="row row-wrap" role="group" aria-label="예시 질문">
+                  {quickPrompts.map((prompt) => (
+                    <button
+                      key={prompt}
+                      type="button"
+                      className="q-chip"
+                      disabled={choicesDisabled}
+                      onClick={() => sendQuickPrompt(prompt)}
+                    >
+                      {prompt}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             {onOpenTerminal && (
               <button type="button" className="btn btn-sm" onClick={onOpenTerminal}>
                 비상 터미널로 전환
@@ -1769,12 +2115,14 @@ export function NativeChatView({ view, aiName, loadingMore, onLoadMore, onLoadAl
   }
 
   return (
-    <div
-      className="stream"
-      ref={scrollRef}
-      aria-live="polite"
-      tabIndex={0}
-      onScroll={onScroll}
+    <div className={`chat-stream-shell${hasMinimap ? ' has-minimap' : ''}`} data-theme-bg-zone="chat">
+      <ChatTurnMinimap entries={minimapEntries} activeId={effectiveActiveTurnId} onJump={handleMinimapJump} />
+      <div
+        className="stream"
+        ref={scrollRef}
+        aria-live="polite"
+        tabIndex={0}
+        onScroll={onScroll}
       onWheel={(event) => { if (event.deltaY < 0) interruptBottomFollow(); }}
       onKeyDown={(event) => {
         if (event.defaultPrevented || event.altKey || event.metaKey) return;
@@ -1877,7 +2225,7 @@ export function NativeChatView({ view, aiName, loadingMore, onLoadMore, onLoadAl
         {congested && (
           <div className="retry-banner" role="alert">
             <span>
-              <strong>503 · NanoBanana 서버 혼잡</strong> — 이미지 생성 요청이 일시적으로 거절되었습니다.
+              <strong>503 · NanoBanana 서버 혼잡</strong> · 서버가 이미지 생성 요청을 일시적으로 거절했습니다.
             </span>
             <button
               className="btn btn-accent btn-sm"
@@ -1885,7 +2233,7 @@ export function NativeChatView({ view, aiName, loadingMore, onLoadMore, onLoadAl
               disabled={lastUserText === null || view.state !== 'IDLE_PROMPT'}
               onClick={() => lastUserText !== null && onRetry(lastUserText)}
             >
-              원클릭 재시도
+              다시 시도
             </button>
           </div>
         )}
@@ -1910,13 +2258,21 @@ export function NativeChatView({ view, aiName, loadingMore, onLoadMore, onLoadAl
             && !(item.kind === 'approval' && item.outcome === null)
             && !(item.kind === 'tool' && item.status === 'running');
           let feedbackAlreadySent = false;
-          if (item.kind === 'assistant' && onSendFeedback && onStageFeedbackImage && cardIndex >= 0) {
+          if (item.kind === 'assistant' && onSendFeedback && onStageFeedbackImage && cardIndex >= 0 && item.markdown.includes('<!--')) {
             const parsedChoice = parseUserChoice(item.markdown);
             const parsedFeedback = parseFeedbackMarker(parsedChoice?.markdown ?? item.markdown);
             if (parsedFeedback) {
               feedbackAlreadySent = isFeedbackAlreadySent(view.items, cardIndex, parsedFeedback.feedback.title);
             }
           }
+          const userResearchMeta = userDeepResearchByTurn.get(turnId);
+          const defaultCitationsCollapsed = item.kind === 'assistant'
+            ? resolveTurnCitationsCollapsed({
+              deepResearchMode,
+              userProtocolApplied: userResearchMeta?.protocolApplied,
+              userBody: userResearchMeta?.body,
+            })
+            : false;
           return (
             <ChatItemCard
               key={item.id}
@@ -1935,11 +2291,15 @@ export function NativeChatView({ view, aiName, loadingMore, onLoadMore, onLoadAl
               feedbackAlreadySent={feedbackAlreadySent}
               isUndoTarget={isUndoTarget}
               undoBusy={undoBusy}
-              undoChangedFiles={changedByTurn.get(turnId)?.size ?? 0}
+              undoChangedFiles={changedFromTurn.get(turnId)?.length ?? 0}
+              undoChangedFilePaths={changedFromTurn.get(turnId) ?? EMPTY_STRING_ARRAY}
               onUndoToggle={handleUndoToggle}
               onUndoRun={onUndoTurn ? handleUndoRun : undefined}
               visible={visible}
+              isHeadSession={isHead === true || roleRank === 'Head'}
               proposalProjectId={isHead ? projectId : undefined}
+              themeProjectId={projectId}
+              themePermissionMode={effectiveThemePermissionMode}
               devModeEnabled={devModeEnabled && !choicesDisabled}
               onDevDiagnose={diagnose}
               onDevExceptionApplied={onDevExceptionApplied}
@@ -1949,6 +2309,7 @@ export function NativeChatView({ view, aiName, loadingMore, onLoadMore, onLoadAl
               jumpMissingQuoteIndex={jumpMissingTarget?.itemId === item.id ? jumpMissingTarget.quoteIndex : null}
               onJumpToQuote={jumpToQuoteSource}
               runCode={runCode}
+              defaultCitationsCollapsed={defaultCitationsCollapsed}
               settled={settled}
             />
           );
@@ -1960,6 +2321,7 @@ export function NativeChatView({ view, aiName, loadingMore, onLoadMore, onLoadAl
             ↓ 맨 아래로
           </button>
         )}
+      </div>
       </div>
     </div>
   );

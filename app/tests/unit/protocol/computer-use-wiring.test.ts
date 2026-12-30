@@ -115,18 +115,18 @@ describe('REQ-1 Codex 드라이버: app-server 뒤에서 네이티브 Computer U
   const spec = (driver: CodexAppServerDriver) => driver.launchSpec({ sessionId: 's1', role: 'Body', cwd: 'C:\\ws', selection: null, permissionMode: 'ask', resume: null });
 
   it('computerUse 미지정 시에도 네이티브 Computer Use를 차단한다', () => {
-    expect(spec(make()).args).toEqual(['app-server', '-c', 'features.computer_use=false']);
+    expect(spec(make()).args).toEqual(['app-server', '-c', 'features.computer_use=false', '-c', 'features.plugins=false']);
   });
 
   it.each([true, false])('computerUse=%s여도 네이티브 Computer Use를 차단한다', (value) => {
-    expect(spec(make(value)).args).toEqual(['app-server', '-c', 'features.computer_use=false']);
+    expect(spec(make(value)).args).toEqual(['app-server', '-c', 'features.computer_use=false', '-c', 'features.plugins=false']);
   });
 
   it('prefixArgs → app-server → 설정 옵션 순서를 지킨다', () => {
     const driver = new CodexAppServerDriver({
       command: 'node', prefixArgs: ['mock.cjs'], probeVersion: async () => 'codex-cli 0.172.0', baseEnv: {}, platform: 'win32', computerUse: true,
     });
-    expect(spec(driver).args).toEqual(['mock.cjs', 'app-server', '-c', 'features.computer_use=false']);
+    expect(spec(driver).args).toEqual(['mock.cjs', 'app-server', '-c', 'features.computer_use=false', '-c', 'features.plugins=false']);
   });
 });
 
@@ -147,18 +147,18 @@ describe('REQ-2 driver-factory: 기본 꺼짐 · 딥시크 항상 꺼짐', () =>
   it('resolveComputerUse를 주지 않으면 Claude는 --no-chrome, Codex는 features.computer_use=false다', async () => {
     expect(await argsOf('claude')).toContain('--no-chrome');
     expect(await argsOf('claude')).not.toContain('--chrome');
-    expect(await argsOf('codex')).toEqual(['app-server', '-c', 'features.computer_use=false']);
+    expect(await argsOf('codex')).toEqual(['app-server', '-c', 'features.computer_use=false', '-c', 'features.plugins=false']);
   });
 
   it('Claude와 Codex의 Computer Use 설정을 독립적으로 적용한다', async () => {
     const computerUseMcpServer = () => ({ name: 'ai_stro_desktop', command: 'node', args: ['mcp.js'] });
     const claudeOnly: Parameters<typeof make>[0] = { resolveComputerUse: cli => cli === 'claude', computerUseMcpServer };
     expect(await argsOf('claude', claudeOnly)).toContain('--chrome');
-    expect(await argsOf('codex', claudeOnly)).toEqual(['app-server', '-c', 'features.computer_use=false']);
+    expect(await argsOf('codex', claudeOnly)).toEqual(['app-server', '-c', 'features.computer_use=false', '-c', 'features.plugins=false']);
     const codexOnly: Parameters<typeof make>[0] = { resolveComputerUse: cli => cli === 'codex', computerUseMcpServer };
     expect(await argsOf('claude', codexOnly)).toContain('--no-chrome');
     expect(await argsOf('codex', codexOnly)).toEqual([
-      'app-server', '-c', 'features.computer_use=false',
+      'app-server', '-c', 'features.computer_use=false', '-c', 'features.plugins=false',
       '-c', 'mcp_servers."ai_stro_desktop".command="node"',
       '-c', 'mcp_servers."ai_stro_desktop".args=["mcp.js"]',
     ]);
@@ -289,7 +289,9 @@ describe('구조: 배선 지점', () => {
 
   it('app-services는 stopChains에서 표식을 동기화하고, E-STOP 경로·진입 스크립트·설정 파일 쓰기를 연결한다', () => {
     const source = read('ipc/app-services.ts');
-    expect(source).toMatch(/function stopChains\(next: boolean\): void \{\s*stopped = next;\s*syncComputerUseEstop\(next\);/);
+    const stopChains = source.slice(source.indexOf('function stopChains('), source.indexOf('async function closeRuntime('));
+    expect(stopChains).toMatch(/stopped = next;[\s\S]*syncComputerUseEstop\(next\);/);
+    expect(stopChains).toContain('cuGuard.onEstopActivated()');
     expect(source).toContain("path.join(computerUseDir, 'estop.flag')");
     expect(source).toContain("path.resolve(__dirname, '../computer-use/mcp-entry.js')");
     expect(source).toContain('writeClaudeDesktopMcpConfig({');

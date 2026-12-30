@@ -614,3 +614,10 @@
 .settings-page .quota-table :is(.plan-name, .plan-cell, .quota-cell) { width: auto; min-width: 0; }
 .settings-page .quota-table .plan-name .pill { max-width: 100%; white-space: normal; }
 .settings-page .quota-table .plan-cell .select { min-width: 0; }
+
+/* TASK-656: 프로젝트 내보내기/불러오기 */
+.transfer-path { min-width: 0; overflow-wrap: anywhere; }
+.transfer-options { margin: 0; padding: 0; border: 0; min-width: 0; }
+.transfer-summary { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 0; font-size: var(--fs-md); }
+.transfer-summary dt { color: var(--text-muted); }
+.transfer-summary dd { margin: 0; }

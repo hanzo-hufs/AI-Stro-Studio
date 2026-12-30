@@ -44,8 +44,8 @@ export async function decideExternalOpen(
   }
   const target = await resolvePreviewPath(roots, requested);
   if (!target.ok) return { type: 'deny', reason: target.reason };
-  // 새 미디어와 텍스트·코드 형식은 앱의 격리 프리뷰에서 연다(.ps1 등 스크립트 외부 실행 차단).
-  if (target.kind === 'video' || target.kind === 'audio' || target.kind === 'text' || target.kind === 'code') {
+  // 새 미디어와 텍스트·코드·웹(.html/.htm) 형식은 앱의 격리 프리뷰에서 연다(.ps1 등 스크립트 외부 실행과 워크스페이스 HTML의 브라우저 전체 네트워크 실행 차단 — SEC-DS08).
+  if (target.kind === 'video' || target.kind === 'audio' || target.kind === 'text' || target.kind === 'code' || target.kind === 'web') {
     return { type: 'deny', reason: 'unsupported' };
   }
   return { type: 'file', path: target.resolved };

@@ -6,7 +6,7 @@ import type {
   DeveloperModePolicyException,
   DeveloperModeSettings,
 } from '../../../../contracts/ipc-channels';
-import { CLI_LABEL, errorText, getIpc } from '../../data/bridge';
+import { CLI_LABEL, errorText, useIpc } from '../../data/bridge';
 
 export type DeveloperModePanelSection = 'all' | 'global' | 'project';
 
@@ -97,6 +97,7 @@ export function DeveloperModePanel({
   onResetDefaults,
   onApplyException,
 }: DeveloperModePanelProps): ReactNode {
+  const ipc = useIpc();
   const showGlobal = section === 'all' || section === 'global';
   const showProject = section === 'all' || section === 'project';
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -173,7 +174,6 @@ export function DeveloperModePanel({
         }
         if (res.settings) onChange(res.settings);
       } else {
-        const ipc = getIpc();
         if (!ipc) {
           setError('앱 IPC 연결이 없어 예외 규칙을 검증·저장할 수 없습니다.');
           return;
@@ -187,7 +187,7 @@ export function DeveloperModePanel({
       }
       setExPattern('');
       setExReason('');
-      setNotice('예외 규칙이 등록되었습니다.');
+      setNotice('예외 규칙을 등록했습니다.');
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -250,7 +250,7 @@ export function DeveloperModePanel({
       return next;
     });
     onChange({ ...value, cliOverrides: nextOverrides });
-    setNotice(`${CLI_LABEL[cli]} CLI 오버라이드 설정이 저장되었습니다.`);
+    setNotice(`${CLI_LABEL[cli]} CLI 오버라이드 설정을 저장했습니다.`);
   };
 
   const handleRefreshDiagnostics = async (): Promise<void> => {
@@ -261,7 +261,6 @@ export function DeveloperModePanel({
         setDiagnostics(await onRequestDiagnostics(projectId));
         return;
       }
-      const ipc = getIpc();
       if (!ipc) {
         setError('앱 IPC 연결이 없어 진단 스냅샷을 조회할 수 없습니다.');
         return;
@@ -283,7 +282,6 @@ export function DeveloperModePanel({
         const next = await onResetDefaults();
         onChange(next);
       } else {
-        const ipc = getIpc();
         if (ipc) {
           const res = await ipc.invoke('dev-mode:reset-defaults', {});
           if (!res.ok) {
@@ -298,7 +296,7 @@ export function DeveloperModePanel({
       setConfirmOpen(false);
       setConfirmChecked(false);
       setDiagnostics(null);
-      setNotice('안전 기본값(OFF · 예외 0건 · 오버라이드 0건)으로 즉시 복구되었습니다.');
+      setNotice('안전 기본값(OFF · 예외 0건 · 오버라이드 0건)으로 즉시 복구했습니다.');
     } catch (err) {
       setError(errorText(err));
     } finally {

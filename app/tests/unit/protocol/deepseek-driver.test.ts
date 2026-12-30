@@ -151,7 +151,8 @@ describe('ClaudeStreamJsonDriver 연결(prepareLaunch)', () => {
     const args = h.calls[0]!.args;
     expect(args[args.indexOf('--model') + 1]).toBe('deepseek-flash');
     expect(args).not.toContain('zai-org/glm-5.3-flash');
-    expect(args).not.toContain('--setting-sources');
+    expect(args[args.indexOf('--setting-sources') + 1]).toBe('project,local');
+    expect(args).toContain('--strict-mcp-config');
     await h.driver.close('user-closed');
   });
 
@@ -222,13 +223,13 @@ describe('ClaudeStreamJsonDriver 연결(prepareLaunch)', () => {
   });
 });
 
-describe('계약 가산(C-01 1.5.0 · C-02 2.14.0 · C-03 1.5.0)', () => {
+describe('DeepSeek 채널과 현행 계약 버전', () => {
   const read = (name: string) => readFileSync(path.resolve(__dirname, '../../../contracts', name));
 
   it('버전과 5번째 AI 식별자·모델·효과 목록이 있고, CliId·AiId와 맵이 deepseek를 포함한다(TASK-139, 호환 별칭 유지 · TASK-156 이후 grok까지 6종, 버전 1.6.0 · 2.15.0)', () => {
     expect(CLI_ADAPTER_CONTRACT_VERSION).toBe('1.6.0');
     expect(HUB_EVENTS_CONTRACT_VERSION).toBe('1.6.0');
-    expect(IPC_CONTRACT_VERSION).toBe('3.10.0');
+    expect(IPC_CONTRACT_VERSION).toBe('3.26.0');
     expect([...ANY_CLI_IDS]).toEqual(['claude', 'codex', 'agy', 'copilot', 'deepseek', 'grok']);
     expect(Object.keys(HIGH_COST_RULES).sort()).toEqual(['agy', 'claude', 'codex', 'copilot', 'deepseek', 'grok']);
     expect(Object.keys(SUPPORTED_EFFORTS).sort()).toEqual(['agy', 'claude', 'codex', 'copilot', 'deepseek', 'grok']);
@@ -246,7 +247,7 @@ describe('계약 가산(C-01 1.5.0 · C-02 2.14.0 · C-03 1.5.0)', () => {
   });
 
   it('세 계약 파일 모두 UTF-8 무 BOM · LF(CR 0)이고 머리 주석이 새 버전을 적는다', () => {
-    for (const [name, header] of [['cli-adapter.ts', /버전: 1\.6\.0/], ['ipc-channels.ts', /버전: 3\.10\.0\b/], ['hub-events.ts', /버전: 1\.6\.0/], ['preview-viewer.ts', /버전: 1\.2\.0/]] as const) {
+    for (const [name, header] of [['cli-adapter.ts', /버전: 1\.6\.0/], ['ipc-channels.ts', /버전: 3\.26\.0\b/], ['hub-events.ts', /버전: 1\.6\.0/], ['preview-viewer.ts', /버전: 1\.3\.0/]] as const) {
       const bytes = read(name);
       expect(bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf, `${name} BOM`).toBe(false);
       expect(bytes.includes(0x0d), `${name} CR`).toBe(false);
@@ -317,7 +318,7 @@ describe('DeepSeek 무활동 워치독 · contextUsed 단일 호출 기준 (TASK
 
     // 무활동으로 80ms 이상 지나면 자동 취소
     await vi.waitFor(() => {
-      expect(h.events.some((event) => event.type === 'turn.error' && event.message.includes('10분 동안 활동하지 않아'))).toBe(true);
+      expect(h.events.some((event) => event.type === 'turn.error' && event.message.includes('3분 동안 활동하지 않아'))).toBe(true);
     }, { timeout: 500 });
     await h.driver.close('user-closed');
   });
@@ -340,7 +341,7 @@ describe('DeepSeek 무활동 워치독 · contextUsed 단일 호출 기준 (TASK
     // 승인 후 다시 무활동이 이어지면 워치독 발동
     await expect(h.driver.decideApproval('approval-1', 'allow-once', 'user-click')).resolves.toBe(true);
     await vi.waitFor(() => {
-      expect(h.events.some((event) => event.type === 'turn.error' && event.message.includes('10분 동안 활동하지 않아'))).toBe(true);
+      expect(h.events.some((event) => event.type === 'turn.error' && event.message.includes('3분 동안 활동하지 않아'))).toBe(true);
     }, { timeout: 500 });
     await h.driver.close('user-closed');
   });

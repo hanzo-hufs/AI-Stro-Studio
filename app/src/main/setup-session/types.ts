@@ -24,6 +24,33 @@ export type SetupOrgMode = 'recommended' | 'single-ai-split' | 'single-ai-merged
 /** 3.4.0 (DEC-473): Set-UP 2단계 속도↔토큰 효율 1~5단계. */
 export type SetupEfficiencyStage = 1 | 2 | 3 | 4 | 5;
 
+/** Beta 2.1.0 (DEC-584): Set-UP 1단계 인터뷰 깊이 모드. */
+export type SetupInterviewDepth = 'quick' | 'deep';
+
+export type SetupDecisionBranch =
+  | 'goal'
+  | 'core-flow'
+  | 'user-scenario'
+  | 'data-state'
+  | 'edge-failure'
+  | 'scope-cut'
+  | 'ux-polish';
+
+export interface SetupDecisionOption {
+  readonly id: string;
+  readonly label: string;
+  readonly value: string;
+  readonly recommended?: boolean;
+}
+
+export interface SetupDecisionNode {
+  readonly id: string;
+  readonly branch: SetupDecisionBranch;
+  readonly question: string;
+  readonly options: readonly SetupDecisionOption[];
+  readonly recommendedOptionId: string;
+}
+
 export type SetupApplyStepId =
   | 'hub-structure'
   | 'plan-doc'
@@ -57,6 +84,14 @@ export interface SetupPlanSummary {
   readonly mvpFeatures: readonly string[];
   readonly stackAndConstraints: string;
   readonly outOfScope: string;
+  readonly referenceFiles?: readonly string[];
+}
+
+export interface SetupAttachmentSummary {
+  readonly relativePath: string;
+  readonly size: number;
+  readonly kind: 'text' | 'document' | 'image' | 'binary';
+  readonly extractedText: string;
 }
 
 export interface SetupInterviewState {
@@ -66,6 +101,11 @@ export interface SetupInterviewState {
   readonly planDraft: SetupPlanSummary;
   readonly revisionCount: number;
   readonly lastQuestion: string | null;
+  readonly depth?: SetupInterviewDepth;
+  readonly maxRounds?: number;
+  readonly currentNode?: SetupDecisionNode | null;
+  readonly resolvedDecisionIds?: readonly string[];
+  readonly canFinishEarly?: boolean;
 }
 
 export interface SetupOrgState {

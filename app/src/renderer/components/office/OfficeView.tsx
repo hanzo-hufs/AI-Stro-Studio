@@ -8,7 +8,7 @@ import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 
 import type { SessionState } from '../../../../contracts/hub-events';
 import type { ApiTokenCliId, BotConditionTier, GlobalAppSettings, OfficeSeasonMode, OfficeTimeMode, QueueItem, RoleFailoverStatePayload } from '../../../../contracts/ipc-channels';
 import type { ReturnBubble, StudioSession } from '../../data/useStudio';
-import { CLI_LABEL, getIpc } from '../../data/bridge';
+import { CLI_LABEL, useIpc } from '../../data/bridge';
 import { subSessionsOf, type ChatView } from '../../logic/chat-stream';
 import { ACTING_BADGE_TEXT, RETURN_BUBBLE_TEXT } from '../../logic/failover';
 import {
@@ -40,7 +40,7 @@ import { cliToAi } from '../../logic/wizard';
 import { retargetBubbles, type ReportBubble } from '../../logic/office-bubbles';
 import { deriveBodyDone, lastTaskStartMessages, latestStartedTaskId, taskWithTitle, type TaskTimelineMessage } from '../../logic/task-lifecycle';
 import { useActiveLedger } from '../../data/reportLedger';
-import { BOT_SIZE, computeOfficeScene, confirmBoardRect, monitorFxClasses, monitorRect, workingMonitorDesks, zoneLabelRects } from '../../logic/office-scene';
+import { BOT_SIZE, computeOfficeScene, confirmBoardRect, monitorFxClasses, monitorRect, resolveOfficeOrientation, workingMonitorDesks, zoneLabelRects, type OfficeOrientation } from '../../logic/office-scene';
 import type { ApprovalCenterFilter, ConfirmBoardItem } from '../../logic/office-confirm-board';
 import { resolveSeason, seasonOptions } from '../../logic/office-season';
 import { resolveAppLanguage, t } from '../../logic/i18n';
@@ -104,6 +104,8 @@ interface Props {
   readonly projectName?: string;
   /** TASK-341: 구독형 3-AI 환경변수 API 키 감지 여부(Claude는 Extra Usage 지원으로 미감지 시에도 허용). */
   readonly apiKeysDetected?: Readonly<Partial<Record<ApiTokenCliId, boolean>>>;
+  /** DEC-644: 세로/가로 레이아웃 전환 모드(기본 'auto' — 컨테이너 비율 ResizeObserver 자동 전환). */
+  readonly orientation?: 'auto' | OfficeOrientation;
 }
 
 interface BotInfo {
@@ -290,7 +292,9 @@ export function OfficeView({
   onUpdateSettings,
   projectName,
   apiKeysDetected,
+  orientation = 'auto',
 }: Props) {
+  const ipc = useIpc();
   const timeId = useId();
   const seasonId = useId();
   const themeId = useId();
@@ -303,6 +307,10 @@ export function OfficeView({
   // TASK-182(Q-146:3 · 3안): 캔버스 위 드롭다운을 완전히 제거하고, 상단 .office-bar 우측 끝 🎨 아이콘 팝오버로 옮긴다.
   const [themePopOpen, setThemePopOpen] = useState(false);
   const themeWrapRef = useRef<HTMLDivElement | null>(null);
+  const themeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const floorTabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const stageWrapRef = useRef<HTMLDivElement | null>(null);
+  const [autoOrientation, setAutoOrientation] = useState<OfficeOrientation>('landscape');
   const [now, setNow] = useState(() => new Date());
   const [floor, setFloor] = useState(0);
   const [contextMenu, setContextMenu] = useState<{ readonly key: string; readonly x: number; readonly y: number } | null>(null);
@@ -330,7 +338,6 @@ export function OfficeView({
       onUpdateSettings(patch);
       return;
     }
-    const ipc = getIpc();
     if (ipc === null) return;
     void ipc.invoke('settings:global-update', { patch }).catch(() => undefined);
   };
@@ -348,7 +355,7 @@ export function OfficeView({
     setHideBotNames(resolved.botNames);
     setHideRoomNames(resolved.roomNames);
   }, [settings.officeHideBotNames, settings.officeHideRoomNames]);
-  // 🎨 팝오버: 바깥 클릭 또는 Esc로 닫는다.
+  // 🎨 팝오버: 바깥 클릭 또는 Esc로 닫고, 닫힐 때 트리거 버튼으로 포커스를 복원한다.
   useEffect(() => {
     if (!themePopOpen) return;
     const onPointerDown = (event: PointerEvent) => {
@@ -356,7 +363,11 @@ export function OfficeView({
       if (wrap && !wrap.contains(event.target as Node)) setThemePopOpen(false);
     };
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') setThemePopOpen(false);
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setThemePopOpen(false);
+        themeBtnRef.current?.focus();
+      }
     };
     document.addEventListener('pointerdown', onPointerDown);
     document.addEventListener('keydown', onKeyDown);
@@ -377,6 +388,27 @@ export function OfficeView({
     // 다시 보이면 한 번에 최신 시각으로 맞춘다.
     if (displayActive) setNow(new Date());
   }, [displayActive]);
+
+  // DEC-644: .office-stage-wrap 크기 변화에 따라 가로↔세로 B안 자동 전환(히스테리시스 적용 · ResizeObserver 미지원 환경 안전 폴백).
+  useEffect(() => {
+    if (orientation !== 'auto') return;
+    const el = stageWrapRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      setAutoOrientation(resolveOfficeOrientation(rect.width, rect.height));
+    }
+    const ro = new ResizeObserver((entries) => {
+      const box = entries[0]?.contentRect;
+      if (!box) return;
+      setAutoOrientation((prev) => {
+        const next = resolveOfficeOrientation(box.width, box.height, prev);
+        return next === prev ? prev : next;
+      });
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [orientation]);
 
   // TASK-239(DEC-381): 세션 목록에는 임시 대행 슬롯이 없다(Head도 원래 슬롯 하나). 대행이 시작·종료돼도 층 구성은 그대로다.
   const activeSessions = sessions;
@@ -455,6 +487,8 @@ export function OfficeView({
   const availableSeasonOptions = seasonOptions(now, lang);
   const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
 
+  const resolvedOrientation: OfficeOrientation = orientation === 'auto' ? autoOrientation : orientation;
+
   const scene = useMemo(
     () =>
       computeOfficeScene(
@@ -466,11 +500,13 @@ export function OfficeView({
           working: b.working,
           active: b.active,
         })),
+        resolvedOrientation,
       ),
-    [layout.tier, bots],
+    [layout.tier, bots, resolvedOrientation],
   );
 
   const isAtelier = scene.layoutKind === 'atelier';
+  const isPortrait = scene.layoutKind === 'portrait';
   const tags = zoneLabelRects(scene);
   const signName = formatProjectSignName(projectName);
   const signW = projectSignWidth(signName);
@@ -481,19 +517,23 @@ export function OfficeView({
   const boardTitle = `${openLabel}${remoteApprovalEnabled ? ' · 원격 승인 켜짐' : ''}`;
   const board = confirmBoardRect(scene.confirmBoard);
   const boardCenterX = board.x + board.w / 2;
-  const boardNumY = board.y + Math.min(isAtelier ? 17 : 18, Math.round(board.h * (isAtelier ? 0.5 : 0.42)));
-  const boardSubY = boardNumY + (isAtelier ? 8 : 11);
-  const boardHintY = board.y + board.h - (isAtelier ? 2.5 : 6);
+  const boardNumY = isPortrait
+    ? board.y + 27
+    : board.y + Math.min(isAtelier ? 17 : 18, Math.round(board.h * (isAtelier ? 0.5 : 0.42)));
+  const boardSubY = boardNumY + (isPortrait ? 10 : isAtelier ? 8 : 11);
+  const boardHintY = board.y + board.h - (isPortrait ? 4 : isAtelier ? 2.5 : 6);
   const openBoard = () => onOpenApprovals?.('all');
 
   const tierDesc =
-    isAtelier
-      ? `${layout.label} · 아틀리에 (1~4명)`
-      : layout.tier === 'open-tech'
-        ? `${layout.label} (5~8명)`
-        : safeFloor === 0
-          ? '3층 사옥 · 본관 (지휘실 · 개발팀)'
-          : '3층 사옥 · 별관 (추가 개발팀)';
+    isPortrait
+      ? `${layout.label} · 세로 브리지`
+      : isAtelier
+        ? `${layout.label} · 아틀리에 (1~4명)`
+        : layout.tier === 'open-tech'
+          ? `${layout.label} (5~8명)`
+          : safeFloor === 0
+            ? '3층 사옥 · 본관 (지휘실 · 개발팀)'
+            : '3층 사옥 · 별관 (추가 개발팀)';
 
   const onBotKeyDown = (e: KeyboardEvent<SVGGElement>, key: string, allowContextMenu: boolean) => {
     if (allowContextMenu && (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10'))) {
@@ -508,20 +548,52 @@ export function OfficeView({
     }
   };
 
-  const zoneTagEntries = isAtelier
+  const headSession = useMemo(() => sessions.find((s) => s.role.rank === 'Head') ?? null, [sessions]);
+  const totalConversationTurns = useMemo(
+    () =>
+      sessions.reduce(
+        (sum, s) =>
+          sum + (chats[s.key]?.items.filter((item) => item.kind === 'user' || item.kind === 'assistant').length ?? 0),
+        0,
+      ),
+    [sessions, chats],
+  );
+  const showFirstChatCta = headSession !== null && totalConversationTurns === 0;
+
+  const zoneTagEntries = isPortrait
     ? ([
         ['warRoom', '지휘실', 'tag-head', 30],
-        ['office1F', '아틀리에 스튜디오', 'tag-atelier', 56],
-        ['clinic', '보건 코너', '', 32],
-        ['grave', '야외 묘지', '', 32],
+        ['office1F', '실무 사무실', 'tag-atelier', 40],
+        ['clinic', '보건실', '', 30],
+        ['grave', '충전 정원', '', 32],
       ] as const)
-    : ([
-        ['warRoom', '3F 지휘실', 'tag-head', tags.warRoom.w],
-        ['office2F', '2F 개발 1팀', '', tags.office2F.w],
-        ['office1F', '1F 개발 2팀', '', tags.office1F.w],
-        ['clinic', '3F 보건실', '', tags.clinic.w],
-        ['grave', '야외 묘지', '', tags.grave.w],
-      ] as const);
+    : isAtelier
+      ? ([
+          ['warRoom', '지휘실', 'tag-head', 30],
+          ['office1F', '아틀리에 스튜디오', 'tag-atelier', 56],
+          ['clinic', '보건 코너', '', 32],
+          ['grave', '충전 정원', '', 32],
+        ] as const)
+      : ([
+          ['warRoom', '3F 지휘실', 'tag-head', tags.warRoom.w],
+          ['office2F', '2F 개발 1팀', '', tags.office2F.w],
+          ['office1F', '1F 개발 2팀', '', tags.office1F.w],
+          ['clinic', '3F 보건실', '', tags.clinic.w],
+          ['grave', '충전 정원', '', tags.grave.w],
+        ] as const);
+
+  const handleFloorTabKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const count = FLOOR_LABELS.length;
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowRight') nextIndex = (safeFloor + 1) % count;
+    else if (event.key === 'ArrowLeft') nextIndex = (safeFloor - 1 + count) % count;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = count - 1;
+    if (nextIndex === null) return;
+    event.preventDefault();
+    setFloor(nextIndex);
+    floorTabRefs.current[nextIndex]?.focus();
+  };
 
   return (
     <div className={`office tier-${layout.tier} layout-${scene.layoutKind}${animated ? '' : ' is-static'}`} aria-label={t(lang, 'office.aria')}>
@@ -532,9 +604,18 @@ export function OfficeView({
         </div>
         <div className="row">
           {layout.floors === 2 ? (
-            <div className="seg floor-tabs" role="tablist" aria-label="사옥 구역">
+            <div className="seg floor-tabs" role="tablist" aria-label="사옥 구역" onKeyDown={handleFloorTabKeyDown}>
               {FLOOR_LABELS.map((label, i) => (
-                <button key={label} type="button" role="tab" aria-selected={safeFloor === i} className={safeFloor === i ? 'active' : ''} onClick={() => setFloor(i)}>
+                <button
+                  key={label}
+                  ref={(el) => { floorTabRefs.current[i] = el; }}
+                  type="button"
+                  role="tab"
+                  tabIndex={safeFloor === i ? 0 : -1}
+                  aria-selected={safeFloor === i}
+                  className={safeFloor === i ? 'active' : ''}
+                  onClick={() => setFloor(i)}
+                >
                   {label}
                 </button>
               ))}
@@ -545,6 +626,7 @@ export function OfficeView({
           {/* TASK-182(Q-146:3 · 3안): 상단 바 우측 끝 조용한 🎨 아이콘 + 클릭 팝오버(표시·분위기) */}
           <div className={`office-theme-wrap${themePopOpen ? ' open' : ''}`} ref={themeWrapRef}>
             <button
+              ref={themeBtnRef}
               type="button"
               className={`office-theme-btn${themePopOpen ? ' open' : ''}`}
               aria-label={t(lang, 'office.themeBtn')}
@@ -622,8 +704,21 @@ export function OfficeView({
         </div>
       </div>
 
-      <div className="office-stage-wrap">
-        <div className={`office-floor time-${tod}`}>
+      {showFirstChatCta && headSession && (
+        <div className="v262-office-first-chat-banner" role="region" aria-label="첫 대화 시작 안내">
+          <span className="small">아직 대화가 시작되지 않았습니다. 기획자(Head)에게 만들고 싶은 내용을 편하게 말해 보세요.</span>
+          <button
+            type="button"
+            className="btn btn-sm btn-accent"
+            onClick={() => (onOpenChat ? onOpenChat(headSession.key) : onSelect(headSession.key))}
+          >
+            💬 Head(기획자)와 첫 대화 시작하기
+          </button>
+        </div>
+      )}
+
+      <div className="office-stage-wrap" ref={stageWrapRef} data-theme-bg-zone="office">
+        <div className={`office-floor time-${tod}${isPortrait ? ' is-portrait' : ''}`}>
           <OfficeCanvas scene={scene} timeOfDay={tod} theme={theme} season={season} animated={animated} />
 
           <svg
@@ -677,13 +772,20 @@ export function OfficeView({
                   </>
                 )}
               </g>
-              {Array.from({ length: Math.min(3, pendingConfirmCount) }, (_, i) => (
-                <g key={i} className={`svg-postit postit-${i}`} transform={`translate(${board.x + 7 + i * 15}, ${board.y + 4})`}>
-                  <rect className="svg-postit-paper" width={11} height={9} />
-                  <rect className="svg-postit-pin" x={4} y={1} width={2} height={2} />
-                </g>
-              ))}
-              <text x={boardCenterX} y={boardNumY} className={`svg-board-num${pendingConfirmCount > 0 ? ' has-pending' : ''}`}>{pendingConfirmCount}</text>
+              {Array.from({ length: Math.min(3, pendingConfirmCount) }, (_, i) => {
+                const postW = isPortrait ? 9 : 11;
+                const postH = isPortrait ? 7.5 : 9;
+                const postX = isPortrait ? board.x + 4 + i * 12 : board.x + 7 + i * 15;
+                const postY = isPortrait ? board.y + 3.5 : board.y + 4;
+                const pinX = isPortrait ? 3.5 : 4;
+                return (
+                  <g key={i} className={`svg-postit postit-${i}`} transform={`translate(${postX}, ${postY})`}>
+                    <rect className="svg-postit-paper" width={postW} height={postH} />
+                    <rect className="svg-postit-pin" x={pinX} y={1} width={2} height={2} />
+                  </g>
+                );
+              })}
+              <text x={boardCenterX} y={boardNumY} className={`svg-board-num${isPortrait ? ' compact' : ''}${pendingConfirmCount > 0 ? ' has-pending' : ''}`}>{pendingConfirmCount}</text>
               <text x={boardCenterX} y={boardSubY} className="svg-board-sub">{pendingConfirmCount > 0 ? '대기 중인 컨펌' : '대기 없음'}</text>
               <text x={boardCenterX} y={boardHintY} className="svg-board-hint">클릭하여 열기</text>
             </g>
@@ -757,9 +859,10 @@ export function OfficeView({
                   aria-pressed={isSel}
                   aria-label={label}
                   onClick={() => b.selectable && onSelect(b.s.key)}
-                  onKeyDown={(e) => b.selectable && onBotKeyDown(e, b.s.key, b.s.role.rank === 'Body')}
+                  onDoubleClick={() => b.selectable && onOpenChat?.(b.s.key)}
+                  onKeyDown={(e) => b.selectable && onBotKeyDown(e, b.s.key, !b.standby)}
                   onContextMenu={(e) => {
-                    if (b.s.role.rank !== 'Body' || b.standby) return;
+                    if (b.standby) return;
                     e.preventDefault();
                     e.stopPropagation();
                     setContextMenu({ key: b.s.key, x: e.clientX, y: e.clientY });
@@ -867,24 +970,26 @@ export function OfficeView({
       </div>
 
       <div className="office-foot">
-        <span className="muted small">AI 클릭: 우측 상세 · 우클릭: 부서 메뉴 · 컨펌 보드 클릭: 통합 컨펌함</span>
+        <span className="muted small">AI 클릭: 우측 상세 · 더블클릭: 채팅 열기 · 우클릭: 부서 메뉴 · 컨펌 보드 클릭: 통합 컨펌함</span>
         <span className={`small mono ${estop ? 'foot-err' : 'foot-ok'}`}>
-          {estop ? '■ 긴급 정지 활성' : dryRun ? '● 자동 체이닝 DRY-RUN' : '● 자동 체이닝 준비됨'}
+          {estop ? '■ 긴급 정지 활성' : dryRun ? '● 자동 전달: 시뮬레이션 모드(안전)' : '● 자동 전달: 활성'}
         </span>
       </div>
       {contextMenu && (() => {
         const key = contextMenu.key;
+        const targetSession = sessions.find((s) => s.key === key);
+        const isHeadTarget = targetSession?.role.rank === 'Head';
         const eligibility = retirementEligibility[key];
         const actions: ContextMenuAction[] = [
           { id: 'open-chat', label: '💬 채팅창 열기', onSelect: () => onOpenChat?.(key) },
           ...manualFailoverActions(key, roleFailovers[key]?.hotSwapped === true, retirements[key] !== undefined, onManualFailover, onReturnOriginalRole),
-          {
+          ...(!isHeadTarget ? [{
             id: 'retire',
             label: '🗑 부서 해체(삭제)…',
             ...(eligibility && !eligibility.ok ? { disabledReason: eligibility.reason } : {}),
             danger: true,
             onSelect: () => onRetireRole?.(key),
-          },
+          }] : []),
         ];
         return <ContextMenu x={contextMenu.x} y={contextMenu.y} label="부서 메뉴" actions={actions} onClose={() => setContextMenu(null)} />;
       })()}

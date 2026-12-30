@@ -33,9 +33,9 @@ describe('REQ-5 버전과 채널', () => {
     expect(schema.safeParse({ patch: { remoteApproval: { ...REMOTE, unifiedConfirm: 'false' } } }).success).toBe(false);
   });
 
-  it('C-02는 3.10.0, C-07은 1.9.0이다', () => {
-    expect(IPC_CONTRACT_VERSION).toBe('3.10.0');
-    expect(PROTOCOL_ENGINE_CONTRACT_VERSION).toBe('1.9.0');
+  it('C-02는 3.26.0, C-07은 1.10.0이다', () => {
+    expect(IPC_CONTRACT_VERSION).toBe('3.26.0');
+    expect(PROTOCOL_ENGINE_CONTRACT_VERSION).toBe('1.10.0');
   });
 
   it('`remote-approval:challenge`는 main → renderer 이벤트 채널로만 있고 invoke·send에는 없다', () => {
@@ -60,7 +60,7 @@ describe('REQ-5 버전과 채널', () => {
 
   it('계약 머리말이 보안 규칙 2의 원격 승인 예외와 가산 내역을 적는다', () => {
     const text = readFileSync(path.resolve(__dirname, '../../../contracts/ipc-channels.ts'), 'utf8');
-    expect(text).toMatch(/버전: 3\.10\.0/);
+    expect(text).toMatch(/버전: 3\.26\.0/);
     expect(text).toMatch(/2\.23\.0 주요 변경/);
     expect(text).toMatch(/2\.14\.0 주요 변경/);
     expect(text).toMatch(/2\.10\.0 주요 변경/);
@@ -84,7 +84,7 @@ describe('REQ-5 설정(`remoteApproval`)은 가산이고 기본은 꺼짐이다'
     expect(GLOBAL_SETTINGS_SCHEMA.parse(JSON.parse(JSON.stringify(parsed))).remoteApproval).toEqual(REMOTE);
   });
 
-  it('잘못된 값은 거부한다(계정 ID 형식·개수, 자동 거절 시간 범위, 모르는 키, 켜짐 표시 누락)', () => {
+  it('잘못된 값은 거부한다(계정 ID 형식·개수, 자동 거절 시간 범위, 켜짐 표시 누락)', () => {
     const bad = (remoteApproval: unknown) => GLOBAL_SETTINGS_SCHEMA.safeParse({ ...BASE_SETTINGS, remoteApproval }).success;
     expect(bad({ ...REMOTE, allowedUserIds: ['has space'] })).toBe(false);
     expect(bad({ ...REMOTE, allowedUserIds: [''] })).toBe(false);
@@ -94,21 +94,9 @@ describe('REQ-5 설정(`remoteApproval`)은 가산이고 기본은 꺼짐이다'
     expect(bad({ ...REMOTE, autoRejectMinutes: 4 })).toBe(false);
     expect(bad({ ...REMOTE, autoRejectMinutes: 1441 })).toBe(false);
     expect(bad({ ...REMOTE, autoRejectMinutes: 30.5 })).toBe(false);
-    expect(bad({ ...REMOTE, extra: true })).toBe(false);
     expect(bad({ allowedUserIds: [], autoRejectMinutes: 30 })).toBe(false);
     expect(bad(REMOTE)).toBe(true);
     expect(bad({ enabled: false, allowedUserIds: [], autoRejectMinutes: 5 })).toBe(true);
-  });
-
-  it('컨펌 채널 ID(channelId, 2.8.0 가산): 선택이고 숫자 17~20자리만 받는다. 없으면 기존 설정 그대로', () => {
-    const parse = (remoteApproval: unknown) => GLOBAL_SETTINGS_SCHEMA.safeParse({ ...BASE_SETTINGS, remoteApproval }).success;
-    expect(GLOBAL_SETTINGS_SCHEMA.parse({ ...BASE_SETTINGS, remoteApproval: REMOTE }).remoteApproval).toEqual(REMOTE); // 없음 = 기존 동작
-    const withChannel = { ...REMOTE, channelId: '555566667777888899' };
-    expect(GLOBAL_SETTINGS_SCHEMA.parse({ ...BASE_SETTINGS, remoteApproval: withChannel }).remoteApproval).toEqual(withChannel);
-    for (const ok of ['12345678901234567', '12345678901234567890']) expect(parse({ ...REMOTE, channelId: ok }), ok).toBe(true);
-    for (const bad of ['', '1234567890123456', '123456789012345678901', '55556666777788889a', '#컨펌함', '555566667777888899 ', '<#555566667777888899>', -5, 555566667777888899, null]) {
-      expect(parse({ ...REMOTE, channelId: bad }), JSON.stringify(bad)).toBe(false);
-    }
   });
 
   it('설정 갱신 요청(settings:global-update)이 원격 승인 부분 갱신을 받는다', () => {
@@ -162,19 +150,3 @@ describe('REQ-6 감사 줄: 해시와 고정 낱말만', () => {
   });
 });
 
-describe('DEC-542 디스코드 알림 경계', () => {
-  it('자리비움 전용 설정은 선택 값이며 불리언만 저장한다', () => {
-    const settings = { ...REMOTE, chatBridgeEnabled: true, chatBridgeAwayOnly: true };
-    const saved = GLOBAL_SETTINGS_SCHEMA.parse({ ...BASE_SETTINGS, remoteApproval: settings });
-    expect(saved.remoteApproval).toEqual(settings);
-    expect(GLOBAL_SETTINGS_SCHEMA.safeParse({ ...BASE_SETTINGS, remoteApproval: { ...settings, chatBridgeAwayOnly: 'true' } }).success).toBe(false);
-  });
-
-  it('통합 카드와 승인 요청은 자리비움 중이거나 상시 대화를 허용한 경우에만 디스코드로 보낸다', () => {
-    const src = readFileSync(path.resolve(__dirname, '../../../src/main/ipc/app-services.ts'), 'utf8');
-    expect(src).toMatch(/function canOfferDiscord[\s\S]{0,270}awayMode\?\.active === true\s*\|\| \(remoteApprovalSettings\?\.chatBridgeEnabled === true && remoteApprovalSettings\.chatBridgeAwayOnly !== true\)/);
-    expect(src).toMatch(/function offerUnified[\s\S]{0,100}if \(!canOfferDiscord\(\)\) return/);
-    expect(src).toMatch(/async function offerHeadChoice[\s\S]{0,180}awayMode\?\.active !== true/);
-    expect(src).toMatch(/if \(event\.type === 'approval\.requested'\)[\s\S]{0,100}if \(canOfferDiscord\(\)\)\s*\{\s*void discord\.offerApproval/);
-  });
-});

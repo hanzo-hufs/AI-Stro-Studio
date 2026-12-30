@@ -155,7 +155,7 @@ describe('채팅 하단 추적', () => {
     const css = source('styles/chat-extras.css').replace(/\/\*[\s\S]*?\*\//g, '');
     expect(css).toMatch(/\.stream\s*\{[^}]*overflow-anchor:\s*none;/);
     const settledRule = css.match(/\.stream > \.is-settled-turn\s*\{([^}]+)\}/)?.[1];
-    expect(settledRule).toContain('contain: layout style;');
+    expect(settledRule).toContain('contain: layout style paint;');
     expect(settledRule).not.toMatch(/content-visibility|contain-intrinsic-size/);
     expect(css).not.toMatch(/#[0-9a-f]{3,8}\b/i);
     expect(source('components/session/NativeChatView.tsx')).not.toMatch(/\sstyle\s*=/);

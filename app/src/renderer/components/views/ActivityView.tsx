@@ -218,6 +218,13 @@ function Heatmap({ grid, today }: { readonly grid: HeatmapGrid; readonly today: 
   );
 }
 
+/** 화면 밖 카드는 배치·그리기를 건너뛴다. JSX `style=` 없이 DOM으로 넣고(DEC-33), 초점 테두리가 잘리지 않게 여유를 둔다. */
+function skipOffscreen(el: HTMLLIElement | null): void {
+  el?.style.setProperty('content-visibility', 'auto');
+  el?.style.setProperty('contain-intrinsic-size', 'auto 30px');
+  el?.style.setProperty('overflow-clip-margin', '4px');
+}
+
 function Timeline({ events }: { readonly events: readonly ActivityEventRecord[] }) {
   return (
     <div className="card stack">
@@ -230,7 +237,7 @@ function Timeline({ events }: { readonly events: readonly ActivityEventRecord[] 
             const tokens = e.inputTokens + e.outputTokens;
             const heading = e.taskId ? `${e.title} · ${e.taskId}` : e.title;
             return (
-              <li key={e.id}>
+              <li key={e.id} ref={skipOffscreen}>
                 <time dateTime={e.at} className="muted">
                   {e.day.slice(5).replace('-', '/')} {formatClock(e.at)}
                 </time>

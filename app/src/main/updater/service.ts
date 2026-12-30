@@ -6,7 +6,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn as nodeSpawn } from 'node:child_process';
-import { promises as fs } from 'node:fs';
+import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { renameWithRetry } from '../projects/atomic-file';
 import {
@@ -135,11 +135,12 @@ export function createUpdaterService(deps: UpdaterDeps) {
     if (platform !== 'win32') return fail('unsupported', 'platform', '이 운영체제에서는 자동 설치를 지원하지 않아요(Windows 전용).');
     if (!normalizeVersion(deps.currentVersion)) return fail('error', 'bad-response', '현재 앱 버전을 알 수 없어 확인하지 못했어요.');
 
-    setState({ status: 'checking', reason: null, message: '새 버전을 확인하고 있어요…' });
+    const checkingState = setState({ status: 'checking', reason: null, message: '새 버전을 확인하고 있어요…' });
+    if (checkingState.status !== 'checking') return state;
     const token = deps.token === undefined ? process.env.AISTRO_UPDATE_TOKEN || null : deps.token;
     const checkedAt = now().toISOString();
     const outcome = await fetchLatestRelease({ fetch: fetchImpl, repo: deps.repo ?? DEFAULT_REPO, token, timeoutMs: deps.checkTimeoutMs });
-    if (disposed) return state;
+    if (disposed || state !== checkingState) return state;
     if (outcome.kind === 'unavailable') {
       release = null;
       return setState({ status: outcome.status, reason: outcome.reason, message: outcome.message, latestVersion: null, releaseUrl: null, releaseNotes: null, checksumProvided: false, checkedAt });
@@ -167,8 +168,11 @@ export function createUpdaterService(deps: UpdaterDeps) {
   }
 
   async function downloadUpdate(): Promise<UpdateState> {
-    if (disposed || state.status === 'downloading' || state.status === 'downloaded') return state;
-    if ((state.status !== 'available' && state.status !== 'error') || !release) return fail('error', 'not-ready', '먼저 새 버전을 확인해 주세요.');
+    const retryDownload = state.status === 'downloaded' && state.reason === 'shutdown-aborted' && Boolean(release?.asset.url);
+    if (disposed || installGate !== 'idle' || state.status === 'downloading' || (state.status === 'downloaded' && !retryDownload)) return state;
+    if ((!retryDownload && state.status !== 'available' && state.status !== 'error') || !release?.asset.url) {
+      return fail('error', 'not-ready', '먼저 새 버전을 확인해 주세요.');
+    }
     const target = release;
     if (requireChecksum && !target.expectedSha256) return fail('error', 'checksum-missing', '릴리스에 검증용 체크섬이 없어 받지 않았어요.');
 
@@ -411,6 +415,74 @@ export function createUpdaterService(deps: UpdaterDeps) {
     }
   }
 
+  async function stageLocalBuildUpdate(input: { readonly version: string; readonly filePath: string }): Promise<UpdateState> {
+    if (disposed || platform !== 'win32' || state.status === 'downloading' || installGate !== 'idle') return state;
+
+    const sourcePath = path.resolve(input.filePath);
+    const name = path.basename(sourcePath);
+    const version = normalizeVersion(input.version);
+    const match = INSTALLER_NAME_PATTERN.exec(name);
+    release = null;
+    installerPath = null;
+    const initialState = {
+      latestVersion: null, releaseUrl: null, releaseNotes: null,
+      progressPct: 0, transferredBytes: 0, totalBytes: 0,
+      checksumProvided: false, checksumVerified: false, differentialUsed: false, savedBytes: 0,
+    };
+    if (!version || match?.[0] !== name || match[1] !== version) {
+      return setState({ ...initialState, status: 'error', reason: 'unsafe-url', message: '로컬 설치 파일 이름 또는 버전이 올바르지 않아요.' });
+    }
+
+    const finalPath = path.join(updatesDir, name);
+    const partPath = makeUniqueTempPath(finalPath);
+    setState({ ...initialState, status: 'downloading', reason: null, message: '로컬 설치 파일을 준비하고 있어요…' });
+    try {
+      const source = await fs.lstat(sourcePath);
+      if (!source.isFile() || source.isSymbolicLink() || source.size <= 0) {
+        return fail('error', 'file-missing', '로컬 설치 파일이 올바르지 않아요.');
+      }
+      if (source.size > maxBytes) {
+        return fail('error', 'too-large', '로컬 설치 파일이 허용 크기를 넘었어요.');
+      }
+      await fs.mkdir(updatesDir, { recursive: true });
+      const dirStat = await fs.lstat(updatesDir);
+      if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
+        return fail('error', 'unsafe-url', '업데이트 디렉터리가 안전하지 않아 중단했어요.');
+      }
+      await fs.copyFile(sourcePath, partPath, constants.COPYFILE_EXCL);
+      const afterCopy = await fs.lstat(sourcePath);
+      if (!afterCopy.isFile() || afterCopy.isSymbolicLink() ||
+          afterCopy.dev !== source.dev || afterCopy.ino !== source.ino || afterCopy.size !== source.size ||
+          afterCopy.mtimeMs !== source.mtimeMs || afterCopy.ctimeMs !== source.ctimeMs ||
+          !await verifyCandidateOnDisk(partPath, source.size, null, maxBytes)) {
+        throw new Error('로컬 설치 파일이 복사 중 변경되었어요.');
+      }
+      const digest = await hashFile(partPath);
+      if (disposed) return state;
+      await renameWithRetry(partPath, finalPath);
+      await fs.rm(`${finalPath}.blockmap`, { force: true }).catch(() => undefined);
+      await pruneOldUpdates(updatesDir, name);
+      if (disposed) return state;
+
+      release = {
+        version, tagName: `v${version}`, htmlUrl: null, notes: '', publishedAt: null,
+        asset: { name, url: '', size: source.size },
+        expectedSha256: digest,
+      };
+      installerPath = finalPath;
+      return setState({
+        status: 'downloaded', reason: null, latestVersion: version,
+        checksumProvided: true, checksumVerified: true,
+        progressPct: 100, transferredBytes: source.size, totalBytes: source.size,
+        message: `로컬 새 빌드(v${version})가 완료됐어요. 컨펌하면 안전하게 정리한 뒤 자동 업데이트해요.`,
+      });
+    } catch {
+      return disposed ? state : fail('error', 'download-failed', '로컬 설치 파일을 준비하지 못했어요.');
+    } finally {
+      await fs.rm(partPath, { force: true }).catch(() => undefined);
+    }
+  }
+
   async function installUpdate(): Promise<InstallResult> {
     const notReady = (message: string): InstallResult => ({ ok: false, reason: 'not-ready', message });
     if (disposed) return notReady('업데이트 기능이 이미 종료되었어요.');
@@ -421,6 +493,12 @@ export function createUpdaterService(deps: UpdaterDeps) {
 
     const file = installerPath;
     const expectedSha = release.expectedSha256;
+    const shutdownAborted = (error?: unknown): InstallResult => {
+      const summary = describeInstallError(error);
+      const message = `안전 종료가 중단되어 설치를 시작하지 않았어요.${summary} 작업을 저장한 뒤 다시 시도하거나 설치 파일을 다시 받으세요.`;
+      setState({ reason: 'shutdown-aborted', message });
+      return { ok: false, reason: 'shutdown-aborted', message };
+    };
     installGate = 'running';
     try {
       // 받은 뒤 바뀌었을 수 있으므로 설치 직전에 파일 존재·크기·해시를 다시 확인한다
@@ -430,9 +508,9 @@ export function createUpdaterService(deps: UpdaterDeps) {
       // 1) 안전 종료 프로토콜을 먼저 끝낸다. 취소·실패하면 설치기는 띄우지 않는다.
       try {
         const proceed = await deps.runSafeShutdown();
-        if (proceed === false) return { ok: false, reason: 'shutdown-aborted', message: '안전 종료가 취소되어 설치를 시작하지 않았어요.' };
-      } catch {
-        return { ok: false, reason: 'shutdown-aborted', message: '안전 종료 중 문제가 생겨 설치를 시작하지 않았어요.' };
+        if (proceed === false) return shutdownAborted();
+      } catch (error) {
+        return shutdownAborted(error);
       }
 
       // 안전 종료 동안 파일이 교체됐을 수 있으므로 spawn 직전에 크기·해시를 한 번 더 확인한다
@@ -442,15 +520,13 @@ export function createUpdaterService(deps: UpdaterDeps) {
       // 2) 셸 없이 설치기를 분리 실행한다. 비동기 'error' 가 오면 종료 콜백을 부르지 않는다.
       try {
         const child = spawnImpl(file, [], { detached: true, stdio: 'ignore', shell: false });
-        const spawned = await waitForSpawnSuccess(child);
+        const spawnError = await waitForSpawnResult(child);
+        if (spawnError !== null) throw spawnError;
         child.unref();
-        if (!spawned) {
-          fail('error', 'spawn-failed', '설치 프로그램을 시작하지 못했어요.');
-          return { ok: false, reason: 'spawn-failed', message: state.message };
-        }
-      } catch {
-        fail('error', 'spawn-failed', '설치 프로그램을 시작하지 못했어요.');
-        return { ok: false, reason: 'spawn-failed', message: state.message };
+      } catch (error) {
+        const message = `설치 프로그램을 시작하지 못했어요.${describeInstallError(error)} 설치 파일을 다시 받으세요.`;
+        fail('error', 'spawn-failed', message);
+        return { ok: false, reason: 'spawn-failed', message };
       }
       try {
         deps.onInstallerLaunched?.();
@@ -467,12 +543,12 @@ export function createUpdaterService(deps: UpdaterDeps) {
   async function inspectInstaller(file: string, expectedSha256: string | null): Promise<InstallResult | null> {
     let stat;
     try {
-      stat = await fs.stat(file);
+      stat = await fs.lstat(file);
     } catch {
       fail('error', 'file-missing', '내려받은 설치 파일을 찾을 수 없어요. 다시 내려받아 주세요.');
       return { ok: false, reason: 'file-missing', message: state.message };
     }
-    if (!stat.isFile() || stat.size <= 0 || stat.size > maxBytes) {
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size <= 0 || stat.size > maxBytes) {
       fail('error', 'file-missing', '내려받은 설치 파일이 올바르지 않아요. 다시 내려받아 주세요.');
       return { ok: false, reason: 'file-missing', message: state.message };
     }
@@ -497,7 +573,7 @@ export function createUpdaterService(deps: UpdaterDeps) {
   function startScheduler(options: { readonly runImmediately?: boolean } = {}): void {
     if (disposed || timer) return;
     const tick = (): void => {
-      if (state.status === 'checking' || state.status === 'downloading' || state.status === 'downloaded') return;
+      if (state.status === 'checking' || state.status === 'downloading' || state.status === 'downloaded' || state.reason === 'spawn-failed') return;
       void checkForUpdates().catch(() => undefined);
     };
     if (options.runImmediately !== false) tick();
@@ -528,6 +604,7 @@ export function createUpdaterService(deps: UpdaterDeps) {
     },
     checkForUpdates,
     downloadUpdate,
+    stageLocalBuildUpdate,
     installUpdate,
     startScheduler,
     stopScheduler,
@@ -540,27 +617,44 @@ export type UpdaterService = ReturnType<typeof createUpdaterService>;
 /** spawn 동기 예외는 호출 쪽에서 잡고, 비동기 'error'/'spawn'(+타임아웃)으로 기동 성공을 판정한다. */
 const SPAWN_WAIT_TIMEOUT_MS = 3_000;
 
-function waitForSpawnSuccess(child: SpawnedChild): Promise<boolean> {
+const installErrorLabels: Readonly<Record<string, string>> = {
+  EACCES: '접근 권한이 없습니다.', EPERM: '운영체제가 작업을 허용하지 않았습니다.',
+  ENOENT: '필요한 파일을 찾을 수 없습니다.', EBUSY: '다른 프로그램이 파일을 사용 중입니다.',
+  ETIMEDOUT: '응답 시간이 초과됐습니다.', ENOSPC: '디스크 공간이 부족합니다.',
+  ENOEXEC: '운영체제가 실행 파일 형식을 인식하지 못했습니다.', EINVAL: '운영체제가 실행 요청을 거부했습니다.',
+};
+
+function describeInstallError(error: unknown): string {
+  if (error === undefined) return '';
+  const { code, errno, message } = (error ?? {}) as NodeJS.ErrnoException;
+  const known = typeof message === 'string' ? /\b(?:EACCES|EPERM|ENOENT|EBUSY|ETIMEDOUT|ENOSPC|ENOEXEC|EINVAL)\b/.exec(message)?.[0] : undefined;
+  const reported = code ?? known ?? errno;
+  if (typeof reported === 'number' && Number.isSafeInteger(reported)) return ` (OS 오류 ${reported})`;
+  if (typeof reported !== 'string' || !/^E[A-Z0-9]{2,16}$/.test(reported)) return ' (시스템 오류)';
+  return Object.hasOwn(installErrorLabels, reported) ? ` (${reported} · ${installErrorLabels[reported]})` : ` (${reported})`;
+}
+
+function waitForSpawnResult(child: SpawnedChild): Promise<Error | null> {
   return new Promise((resolve) => {
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
-    const finish = (ok: boolean): void => {
+    const finish = (error: Error | null): void => {
       if (settled) return;
       settled = true;
       if (timer !== null) clearTimeout(timer);
-      resolve(ok);
+      resolve(error);
     };
     const emitter = child as SpawnedChild & {
       once?: (event: 'error' | 'spawn', listener: (error?: Error) => void) => unknown;
     };
     if (typeof emitter.once === 'function') {
-      emitter.once('error', () => finish(false));
-      emitter.once('spawn', () => finish(true));
-      timer = setTimeout(() => finish(false), SPAWN_WAIT_TIMEOUT_MS);
+      emitter.once('error', error => finish(error ?? new Error()));
+      emitter.once('spawn', () => finish(null));
+      timer = setTimeout(() => finish(Object.assign(new Error(), { code: 'ETIMEDOUT' })), SPAWN_WAIT_TIMEOUT_MS);
       timer.unref?.();
       return;
     }
-    finish(true);
+    finish(null);
   });
 }
 

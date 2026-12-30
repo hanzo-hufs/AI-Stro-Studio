@@ -291,7 +291,7 @@ describe('REQ-3 chat-service sessionContext · Body 막힘 핑 콜백', () => {
     });
     expect(opened.error).toBeNull();
     expect(createDriver).toHaveBeenCalledWith('claude', {
-      projectId: 'project-id', roleKey: 'role-4', workspaceRoot: base,
+      projectId: 'project-id', roleKey: 'role-4', workspaceRoot: base, role: 'Body', hasBodyRoles: false,
     });
     const driver = drivers[0]!;
     driver.emit({ type: 'text.delta', turnId: 'turn-1', messageId: 'm', delta: '막힘 ' });

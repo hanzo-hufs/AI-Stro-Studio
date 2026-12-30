@@ -1,4 +1,4 @@
-import { mkdir, readFile } from 'node:fs/promises';
+import { mkdir, open, readFile, stat, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import type { AwayModeSettings, GlobalAppSettings, IpcInvokeMap } from '../../../contracts/ipc-channels';
 import type { AwayTransition } from '../away/away-monitor';
@@ -6,7 +6,10 @@ import { sanitizeDefaultGlobalPermissionMode } from '../failover/full-access-gua
 import {
   DEFAULT_AUTO_DISPATCH,
   DEFAULT_CLAUDE_CODE_MODE,
+  DEFAULT_EXPERIMENTAL_DESIGN_LEXICON,
+  DEFAULT_EXPERIMENTAL_DESIGN_LEXICON_PACKS,
   DEFAULT_HEAD_FAILOVER_SETTINGS,
+  DEFAULT_LOCAL_AI_SETTINGS,
   DEFAULT_OFFICE_SEASON_MODE,
   DEFAULT_PERMISSION_MODE,
   DEFAULT_QUOTA_POLL_INTERVAL_SEC,
@@ -52,6 +55,17 @@ function sanitizePermission(settings: GlobalAppSettings): GlobalAppSettings {
   return mode === settings.defaultPermissionMode ? settings : { ...settings, defaultPermissionMode: mode };
 }
 
+/** canWrite는 기존 폴더와 생성 가능한 경로를 모두 판정한다. */
+export function recommendWritableProjectsDir(
+  configured: string,
+  homeDir: string,
+  documentsDir: string,
+  canWrite: (directory: string) => boolean,
+): string | null {
+  return [configured, ...[documentsDir, homeDir].filter(path.isAbsolute).map(dir => path.join(dir, 'AI-Stro'))]
+    .find(dir => path.isAbsolute(dir) && canWrite(dir)) ?? null;
+}
+
 export function createGlobalSettings(options: GlobalSettingsOptions) {
   const file = path.resolve(options.userDataDir, 'settings.json');
   const fileKey = process.platform === 'win32' ? file.toLowerCase() : file;
@@ -61,34 +75,123 @@ export function createGlobalSettings(options: GlobalSettingsOptions) {
     // TASK-221(DEC-324 · Q-229): 이름표 숨김 기본값은 둘 다 false(표시). 스키마 기본값과 같다.
     officeHideBotNames: false,
     officeHideRoomNames: false,
+    showAndroidDockButton: false,
     defaultPermissionMode: DEFAULT_PERMISSION_MODE,
     safetyClassifierEnabled: DEFAULT_SAFETY_CLASSIFIER_ENABLED,
     claudeCodeMode: DEFAULT_CLAUDE_CODE_MODE,
+    experimentalDesignLexicon: DEFAULT_EXPERIMENTAL_DESIGN_LEXICON,
+    experimentalDesignLexiconPacks: [...DEFAULT_EXPERIMENTAL_DESIGN_LEXICON_PACKS],
+    localAi: { ...DEFAULT_LOCAL_AI_SETTINGS },
     headFailover: { ...DEFAULT_HEAD_FAILOVER_SETTINGS, candidatePriority: [...DEFAULT_HEAD_FAILOVER_SETTINGS.candidatePriority] },
     autoDispatch: DEFAULT_AUTO_DISPATCH,
     quotaPollIntervalSec: DEFAULT_QUOTA_POLL_INTERVAL_SEC,
     quotaTiredMaxPct: 30, quotaOverheatedMaxPct: 15, allowAutoRecommendHighCost: false,
     fallbackPlans: { claude: 'pro', codex: 'free', gemini: 'free', copilot: 'disabled' },
     notifications: { onApproval: true, onReportComplete: true, onQuotaAlert: true },
-    defaultProjectsDir: options.defaultProjectsDir ?? '', terminalFontSize: 14,
+    defaultProjectsDir: options.defaultProjectsDir ?? 'C:\\Dev', terminalFontSize: 14,
   };
 
   function reportError(error: unknown): void {
     try { options.onError?.(error); } catch { /* 오류 보고 콜백 실패가 읽기·저장 결과를 덮지 않는다. */ }
   }
 
-  type Loaded = { readonly settings: GlobalAppSettings; readonly locked: boolean };
+  type Loaded = { readonly settings: GlobalAppSettings; readonly locked: boolean; readonly recoveredFromCorrupt?: true };
+  let backup: { raw: Buffer; done: Promise<void> } | undefined;
+
+  function backupCorrupt(raw: Buffer): Promise<void> {
+    if (backup?.raw.equals(raw)) return backup.done;
+    const done = (async () => {
+      let stamp = Date.now();
+      for (;;) {
+        const destination = `${file}.corrupt-${stamp}.bak`;
+        let output;
+        try {
+          output = await open(destination, 'wx', 0o600);
+        } catch (error) {
+          if (errorCode(error) !== 'EEXIST') throw error;
+          stamp += 1;
+          continue;
+        }
+        try {
+          try { await output.writeFile(raw); }
+          finally { await output.close(); }
+        } catch (error) {
+          await unlink(destination).catch(() => undefined);
+          throw error;
+        }
+        return;
+      }
+    })();
+    backup = { raw, done };
+    void done.catch(() => { if (backup?.done === done) backup = undefined; });
+    return done;
+  }
+
+  function salvage(stored: unknown): GlobalAppSettings {
+    if (typeof stored !== 'object' || stored === null || Array.isArray(stored)) return structuredClone(defaults);
+    const source = stored as Record<string, unknown>;
+    const patched = structuredClone({ ...defaults, ...source }) as Record<string, unknown>;
+    const defaultsRecord = defaults as unknown as Record<string, unknown>;
+    // 스키마에서 거절한 값만 기본값으로 복구한다. 중첩 필드는 같은 객체의 유효한 이웃 값을 보존한다.
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const parsed = GLOBAL_SETTINGS_SCHEMA.safeParse(patched);
+      if (parsed.success) {
+        const settings = validThresholds(parsed.data) ? parsed.data : {
+          ...parsed.data, quotaOverheatedMaxPct: Math.min(defaults.quotaOverheatedMaxPct, parsed.data.quotaTiredMaxPct),
+        };
+        return sanitizePermission(normalizePlanOverrides(settings));
+      }
+      for (const issue of parsed.error.issues) {
+        const [key, ...nested] = issue.path;
+        if (issue.code === 'unrecognized_keys') {
+          let target: unknown = patched;
+          for (const part of issue.path) {
+            target = target !== null && typeof target === 'object' && Object.hasOwn(target, part)
+              ? (target as Record<PropertyKey, unknown>)[part] : undefined;
+          }
+          if (target !== null && typeof target === 'object') {
+            for (const unknownKey of issue.keys) delete (target as Record<string, unknown>)[unknownKey];
+          }
+        } else if (typeof key === 'string') {
+          const originalDefault = Object.hasOwn(defaultsRecord, key) ? defaultsRecord[key] : undefined;
+          const [leaf] = nested;
+          const current = patched[key];
+          if (typeof leaf === 'string' && nested.length === 1 && current !== null && typeof current === 'object' && !Array.isArray(current)) {
+            const values = current as Record<string, unknown>;
+            if (originalDefault && Object.hasOwn(originalDefault, leaf)) {
+              values[leaf] = structuredClone((originalDefault as Record<string, unknown>)[leaf]);
+            } else {
+              delete values[leaf];
+              if (attempt > 0) delete patched[key];
+            }
+          } else if (originalDefault === undefined) delete patched[key];
+          else patched[key] = structuredClone(originalDefault);
+        }
+      }
+    }
+    return structuredClone(defaults);
+  }
 
   /** 설정 파일을 읽는다. 일시 잠금(EBUSY/EPERM/EACCES)은 백오프 재시도하고, 끝까지 잠겨 있으면 locked로 표시한다. */
   async function load(): Promise<Loaded> {
     for (let attempt = 0; ; attempt += 1) {
       try {
-        const stored = JSON.parse(await readFile(file, 'utf8')) as unknown;
+        const raw = await readFile(file);
+        let stored: unknown;
+        try { stored = JSON.parse(raw.toString('utf8')) as unknown; }
+        catch { stored = undefined; }
         const parsed = GLOBAL_SETTINGS_SCHEMA.safeParse(stored);
         if (parsed.success && validThresholds(parsed.data)) {
           return { settings: sanitizePermission(normalizePlanOverrides(parsed.data)), locked: false };
         }
-        return { settings: structuredClone(defaults), locked: false };
+        const settings = salvage(stored);
+        try {
+          await backupCorrupt(raw);
+          return { settings, locked: false, recoveredFromCorrupt: true };
+        } catch (error) {
+          reportError(error);
+          return { settings, locked: true };
+        }
       } catch (error) {
         const code = errorCode(error);
         if (code === 'ENOENT') return { settings: structuredClone(defaults), locked: false };
@@ -98,13 +201,31 @@ export function createGlobalSettings(options: GlobalSettingsOptions) {
         }
         reportError(error);
         // 잠금 때문에 읽지 못한 파일을 빈 기본값으로 덮어쓰지 않도록 호출부에 알린다.
-        return { settings: structuredClone(defaults), locked: code !== null && TRANSIENT_READ_CODES.has(code) };
+        return { settings: structuredClone(defaults), locked: true };
       }
     }
   }
 
-  async function read(): Promise<IpcInvokeMap['settings:global-read']['response']> {
-    return { settings: (await load()).settings };
+  /** 정상으로 읽은 설정만 담는다. 저장 경로(`enqueueUpdate`)는 잠금 판정을 위해 항상 파일을 직접 읽는다. */
+  let cache: { readonly version: string; readonly settings: GlobalAppSettings } | undefined;
+
+  /** 저장은 임시 파일을 옮겨 넣으므로 `ino`도 바뀐다. 같은 시각·같은 크기의 연속 저장도 구분한다. */
+  async function fileVersion(): Promise<string | null> {
+    try {
+      const { mtimeNs, size, ino } = await stat(file, { bigint: true });
+      return `${mtimeNs}:${size}:${ino}`;
+    } catch {
+      return null;
+    }
+  }
+
+  async function read(): Promise<IpcInvokeMap['settings:global-read']['response'] & { readonly recoveredFromCorrupt?: true }> {
+    // 읽기 전에 버전을 잡는다. 읽는 사이 파일이 바뀌면 다음 호출에서 버전이 달라 다시 읽는다.
+    const version = await fileVersion();
+    if (version !== null && cache?.version === version) return { settings: structuredClone(cache.settings) };
+    const { settings, locked, recoveredFromCorrupt } = await load();
+    cache = version === null || locked || recoveredFromCorrupt ? undefined : { version, settings: structuredClone(settings) };
+    return { settings, ...(recoveredFromCorrupt ? { recoveredFromCorrupt } : {}) };
   }
 
   type Update = IpcInvokeMap['settings:global-update'];

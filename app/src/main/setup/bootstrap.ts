@@ -4,7 +4,7 @@ import { copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, rmdir,
 import path from 'node:path';
 import { z } from 'zod';
 import type { IpcInvokeMap, ProjectCreateRequest, ProjectSummary } from '../../../contracts/ipc-channels';
-import { initialDirectories, initialDocuments, initialRootDocuments } from './project-documents';
+import { initialDirectories, initialDocuments, initialRootDocuments, initialTemplateDocuments } from './project-documents';
 
 const text = z.string().trim().min(1).max(240).refine((value) => !/[\x00-\x1f]/.test(value));
 const plans = z.strictObject({
@@ -156,6 +156,9 @@ export function createProjectService(options: ProjectDependencies) {
       for (const folder of initialDirectories) await fs.mkdir(path.join(hub, folder), { recursive: true });
       for (const [filename, content] of Object.entries(initialDocuments(request))) {
         await fs.writeFile(path.join(hub, '00_plan', filename), content, { encoding: 'utf8', flag: 'wx' });
+      }
+      for (const [filename, content] of Object.entries(initialTemplateDocuments())) {
+        await fs.writeFile(path.join(hub, 'templates', filename), content, { encoding: 'utf8', flag: 'wx' });
       }
       // 루트 문서(START.md · 역할 지침 3종)도 먼저 스테이징한다(DEC-35).
       const rootDocs = Object.entries(initialRootDocuments(request));

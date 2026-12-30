@@ -2,7 +2,7 @@ import type { SessionState } from '../../../contracts/hub-events';
 import type { TurnOrigin } from '../../../contracts/protocol-engine';
 
 export const REPORT_REMINDER_IDLE_MS = 10 * 60_000;
-const TASK_TRIGGER = /^(TASK-\d{3}(?:-(?:R|H)\d+)?)\s+(?:진행해|시작해|수행해)$/;
+const TASK_TRIGGER = /^(TASK-\d{3,}(?:-(?:R|H)\d+)?)\s+(?:진행해|시작해|수행해)/;
 
 interface PendingReport {
   readonly projectId: string;

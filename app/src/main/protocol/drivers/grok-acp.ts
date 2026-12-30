@@ -12,6 +12,7 @@
  * 이 클래스는 `ProtocolSessionDriver`를 그대로 구현한다(`GrokSessionDriver`·`GrokLaunchSpec`은 호환 별칭).
  */
 
+import { publishAvailableModels, type ProviderModelListener } from '../../models/provider-probes';
 import { randomUUID } from 'node:crypto';
 import { readFile as readFileFromDisk } from 'node:fs/promises';
 import path from 'node:path';
@@ -47,7 +48,7 @@ import {
   type UserInputPart,
 } from '../../../../contracts/protocol-engine';
 import { assertModelName, isHighCostUpgrade } from '../../adapters/common';
-import type { ApprovalTriage } from '../../failover/approval-triage';
+import { triageApproval, type ApprovalTriage } from '../../failover/approval-triage';
 import {
   buildGrokLaunchEnv, ensureGrokProfile, startGrokHookBridge,
   type GrokApprovalDecision, type GrokHookBridge, type GrokHookBridgeOptions, type GrokProfile, type GrokProfileOptions,
@@ -56,12 +57,14 @@ import { attachmentReferenceText, isPathInputPart, pathAttachmentMeta } from '..
 import { ProtocolDriverError, classifyTurnError, type DriverLogger } from '../core/errors';
 import { ChatEventBus } from '../core/event-bus';
 import { approvalGateRules } from '../core/gate-patterns';
-import { JsonRpcClient, type JsonRpcId, type JsonRpcInboundRequest, type JsonRpcNotification } from '../core/jsonrpc-client';
+import { JsonRpcClient, JsonRpcError, type JsonRpcId, type JsonRpcInboundRequest, type JsonRpcNotification } from '../core/jsonrpc-client';
+import { headDelegationDenial } from './head-delegation-guard';
 import { createNdjsonJsonReader } from '../core/ndjson-framer';
 import { ProcessRunner, createLaunchEnv, resolveSpawnTarget, type ProcessExit, type ProcessTreeKiller, type SpawnLike } from '../core/process-runner';
 import { limitApprovalDetail, limitDiff, limitToolInput, limitToolOutput, redactEmails, stringifyForDisplay, truncateChars } from '../core/truncate';
 import { checkCliVersion, versionGateEvent, versionGateMessage } from '../core/version-guard';
 import { LEASE_ENV, LEASE_SESSION_ENV } from '../../computer-use/types';
+import { redactSecrets } from '../../shutdown/mask';
 
 export const GROK_ENGINE = 'grok-acp' as const;
 export const GROK_BACKGROUND_TASK_NOTICE = '백그라운드 작업이 계속 진행 중입니다. 완료되면 자동으로 이어서 보고합니다.';
@@ -73,11 +76,25 @@ const PROMPT_IDLE_MS = 10 * 60_000;
 const PROMPT_MAX_MS = 90 * 60_000;
 const CANCEL_GRACE_MS = 5_000;
 const CANCEL_EXPIRED = Symbol('grok-cancel-expired');
+const STDERR_TAIL_CHARS = 2_000;
 const SESSION_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
+
+const HEAD_DELEGATION_BLOCKED = 'Head가 다른 AI나 쓰기 하위 에이전트에 직접 맡기려고 해 막았습니다. 실무 작업은 지시서로 Body 세션에 배정합니다.';
+
+/** 훅 승인 본문(`이름: 값` 줄)에서 하위 에이전트 판정에 쓰는 값만 되찾는다. 값이 서로 다르면 읽기 전용으로 보지 않는다. */
+function hookDelegationInput(detail: string): Record<string, unknown> {
+  const types = new Set([...detail.matchAll(/^(?:subagent_type|TypeName|type): *(.*)$/gm)].map((match) => match[1]!.trim()));
+  const type = types.size === 1 ? [...types][0] : undefined;
+  return {
+    ...(type === undefined ? {} : { subagent_type: type, TypeName: type }),
+    ...(/^run_in_background: *true\s*$/m.test(detail) ? { run_in_background: true } : {}),
+  };
+}
 
 function approvalOriginAllowed(origin: ApprovalOrigin, mode: ChatPermissionMode, decision: ApprovalDecision): boolean {
   if (origin === 'user-click') return true;
   if (origin === 'full-access' && mode === 'full-access' && decision === 'allow-once') return true;
+  if (origin === 'custom-permission' && mode === 'custom' && decision === 'allow-once') return true;
   if (origin === 'proactive-policy' && (mode === 'proactive' || mode === 'full-access') && decision === 'allow-once') return true;
   if (origin === 'head-delegate' && (mode === 'proactive' || mode === 'full-access') && (decision === 'allow-once' || decision === 'deny')) return true;
   return false;
@@ -95,6 +112,9 @@ export type GrokLaunchSpec = ProtocolLaunchSpec;
 export type GrokSessionDriver = ProtocolSessionDriver;
 
 export interface GrokAcpDriverDeps {
+  readonly sessionRole?: 'Head' | 'Body';
+  readonly hasBodyRoles?: boolean;
+  readonly onAvailableModels?: ProviderModelListener;
   /** `grok` 실행 파일. */
   readonly command: string;
   readonly args?: readonly string[];
@@ -171,6 +191,11 @@ function normalizeSlashCommands(raw: unknown): ProtocolSlashCommand[] {
 
 function str(value: unknown): string | null {
   return typeof value === 'string' && value.trim() !== '' ? value : null;
+}
+
+/** 스트리밍 조각 전용: 공백·줄바꿈만 있는 조각도 본문이므로 버리지 않는다(`str`은 식별자용). */
+function chunkText(value: unknown): string | null {
+  return typeof value === 'string' && value !== '' ? value : null;
 }
 
 function num(value: unknown): number | null {
@@ -254,6 +279,8 @@ type PendingApproval =
 interface ActivePrompt {
   readonly turnId: string;
   readonly expireCancel: () => void;
+  /** 문맥 압축(`/compact`) 프롬프트: 턴 이벤트(`turn.completed`·`turn.error`)를 내지 않는다. */
+  readonly compact?: true;
   idleTimer?: ReturnType<typeof setTimeout>;
   maxTimer?: ReturnType<typeof setTimeout>;
   cancelTimer?: ReturnType<typeof setTimeout>;
@@ -302,6 +329,7 @@ export class GrokAcpDriver implements GrokSessionDriver {
   private appSessionId = '';
   private advertisedCommands: ProtocolSlashCommand[] = [];
   private lastContextUsed: number | null = null;
+  private stderrTail = '';
   private compacting: {
     resolve: (result: { readonly ok: boolean; readonly error?: string }) => void;
     emitted: boolean;
@@ -352,14 +380,17 @@ export class GrokAcpDriver implements GrokSessionDriver {
     return () => { this.earlyListeners.delete(listener); };
   }
 
-  private mcpServersForSession(): readonly { readonly name: string; readonly command: string; readonly args: readonly string[]; readonly env?: Readonly<Record<string, string>> }[] {
-    const sessionId = this.appSessionId;
+  private mcpServersForSession(): readonly { readonly name: string; readonly command: string; readonly args: readonly string[]; readonly env: readonly { readonly name: string; readonly value: string }[] }[] {
+    // V2-FE-15: 세션 ID는 env로 넘기기 전에 형식을 검증한다(형식이 어긋나면 리스 식별자를 넣지 않는다).
+    const sessionId = SESSION_ID_PATTERN.test(this.appSessionId) ? this.appSessionId : '';
     return (this.deps.mcpServers ?? []).map((server) => {
       const env = { ...(server.env ?? {}) };
       if (typeof env[LEASE_ENV] === 'string' && env[LEASE_ENV] !== '' && sessionId !== '') {
         env[LEASE_SESSION_ENV] = sessionId;
       }
-      return { ...server, env };
+      // ACP McpServerStdio 규격(grok 2.0.21 실측): `env`는 Record 객체가 아니라 `EnvVariable[]` (`[{ name, value }]`) 배열이어야 `-32602 Invalid params`가 발생하지 않는다.
+      const envList = Object.entries(env).map(([name, value]) => ({ name, value }));
+      return { name: server.name, command: server.command, args: [...server.args], env: envList };
     });
   }
 
@@ -379,6 +410,10 @@ export class GrokAcpDriver implements GrokSessionDriver {
 
   async start(request: DriverStartRequest): Promise<DriverStartResult> {
     if (this.started) throw new ProtocolDriverError('ALREADY_STARTED', 'grok-acp 세션이 이미 시작되었습니다.');
+    // V2-FE-15: 앱 세션 ID 형식을 시작 전에 검증한다(프로세스·브리지를 열기 전에 거부).
+    if (!SESSION_ID_PATTERN.test(request.sessionId)) {
+      throw new ProtocolDriverError('INVALID_INPUT', 'Grok 세션 ID 형식이 올바르지 않습니다.');
+    }
     this.started = true;
     this.cwd = request.cwd;
     this.currentMode = request.permissionMode ?? 'ask';
@@ -439,7 +474,9 @@ export class GrokAcpDriver implements GrokSessionDriver {
         killWaitMs: this.timeouts.killWaitMs,
         onStdout: (chunk) => framer.push(chunk),
         onStderr: (chunk) => {
-          const text = truncateChars(redactEmails(Buffer.from(chunk).toString('utf8').trim()), 300);
+          const raw = Buffer.from(chunk).toString('utf8');
+          this.stderrTail = (this.stderrTail + raw).slice(-STDERR_TAIL_CHARS);
+          const text = truncateChars(redactSecrets(redactEmails(raw.trim())), 300);
           if (text !== '') this.deps.log?.({ level: 'warn', message: 'grok.stderr', detail: { text } });
         },
         onExit: (exit) => this.handleProcessExit(exit),
@@ -503,19 +540,42 @@ export class GrokAcpDriver implements GrokSessionDriver {
   private bridgeOptions(request: DriverStartRequest): GrokHookBridgeOptions {
     // 권한 모드는 세션 중에 바뀔 수 있어(`setPermissionMode`) 훅 요청마다 현재 값을 읽는다.
     const driver = this;
+    // Head 대행이면 자동 승인될 도구까지 모두 드라이버로 올려 위임 여부를 먼저 본 뒤, 원래 권한 모드로 다시 판정한다.
+    const guardDelegation = this.deps.sessionRole === 'Head' && this.deps.hasBodyRoles === true;
     return {
       workspaceRoot: request.cwd,
-      get permissionMode() { return driver.currentMode; },
+      get permissionMode() { return guardDelegation || driver.currentMode === 'custom' ? 'ask' : driver.currentMode; },
       isStopped: () => driver.closing || driver.closed || driver.deps.isStopped?.() === true,
       ...(this.deps.isWebTainted === undefined ? {} : { isWebTainted: this.deps.isWebTainted }),
       ...(this.deps.bridge ?? {}),
       newApprovalId: () => this.newId(),
-      requestUserDecision: (event, triage, signal) => this.requestHookDecision(event, triage, signal),
+      requestUserDecision: (event, triage, signal) => guardDelegation
+        ? this.decideHeadHook(event, signal, request.cwd)
+        : this.requestHookDecision(event, triage, signal),
       onDecision: (audit) => {
         this.deps.bridge?.onDecision?.(audit);
         this.deps.log?.({ level: 'info', message: 'grok.hook_decision', detail: { outcome: audit.outcome, route: audit.route, code: audit.code, kind: audit.kind } });
       },
     };
+  }
+
+  private async decideHeadHook(event: ApprovalRequestedEvent, signal: AbortSignal, workspaceRoot: string): Promise<GrokApprovalDecision> {
+    if (headDelegationDenial(this.deps, event.toolName, hookDelegationInput(event.detail), event.kind === 'command' ? 'execute' : undefined, event.detail) !== null) {
+      this.emitDelegationNotice();
+      return { allow: false, reason: HEAD_DELEGATION_BLOCKED };
+    }
+    const triage = triageApproval({
+      permissionMode: this.currentMode, event, workspaceRoot, cli: 'grok',
+      stopped: this.closing || this.closed || this.deps.isStopped?.() === true,
+      webTainted: this.deps.isWebTainted?.() ?? false,
+      ...(this.deps.bridge?.policy === undefined ? {} : { policy: this.deps.bridge.policy }),
+      ...(this.deps.bridge?.fileSystem === undefined ? {} : { fileSystem: this.deps.bridge.fileSystem }),
+    });
+    return triage.route === 'auto' ? { allow: true } : this.requestHookDecision(event, triage, signal);
+  }
+
+  private emitDelegationNotice(): void {
+    this.bus?.emit({ type: 'session.notice', level: 'warning', code: 'other', text: HEAD_DELEGATION_BLOCKED, gateRule: null });
   }
 
   /**
@@ -601,12 +661,14 @@ export class GrokAcpDriver implements GrokSessionDriver {
     const turnId = this.newId();
     this.activeTurnId = turnId;
     this.cancelledBeforePrompt = false;
+    this.stderrTail = '';
     this.activeMsgId = this.newId();
     this.activeThinkId = this.newId();
 
     try {
       if (this.providerSessionId === null) {
         const created = rec(await rpc.request('session/new', { cwd: this.cwd, mcpServers: this.mcpServersForSession() }, this.timeouts.requestMs));
+        publishAvailableModels(this.deps.onAvailableModels, rec(created?.['models']));
         const sid = str(created?.['sessionId']) ?? str(created?.['id']);
         if (!sid || !SESSION_ID_PATTERN.test(sid)) throw new ProtocolDriverError('HANDSHAKE_FAILED', 'Grok session/new 응답에 올바른 sessionId가 없습니다.', 'G-17');
         this.providerSessionId = sid;
@@ -678,11 +740,19 @@ export class GrokAcpDriver implements GrokSessionDriver {
       this.settleCompact(prompt.turnId, false, null, 'exited');
       return;
     }
+    if (prompt.compact) {
+      const failed = result.value === CANCEL_EXPIRED || result.error !== null || prompt.stop !== undefined;
+      const usage = parseUsage(rec(result.value)?.['usage']);
+      if (usage?.contextUsed != null) this.lastContextUsed = usage.contextUsed;
+      this.settleCompact(prompt.turnId, !failed, usage?.contextUsed ?? this.lastContextUsed, result.error instanceof Error ? result.error.message : 'compact-failed');
+      // 종료 확인이 없는 연결은 재사용하지 않는다(시간 초과로 이미 결과를 돌려준 압축도 같다).
+      if (result.value === CANCEL_EXPIRED) void this.close('crash').catch(() => undefined);
+      return;
+    }
     if (result.value === CANCEL_EXPIRED || prompt.stop === 'idle' || prompt.stop === 'limit' || (result.error !== null && prompt.stop !== 'interrupt')) {
       const error = prompt.stop === 'idle' ? new Error('Grok이 10분 동안 활동하지 않아 턴을 취소했습니다.')
         : prompt.stop === 'limit' ? new Error('Grok의 90분 턴 제한에 도달해 취소했습니다.')
         : result.error ?? new Error('Grok이 취소 후 종료 응답을 보내지 않았습니다.');
-      if (this.settleCompact(prompt.turnId, false, null, error instanceof Error ? error.message : 'compact-failed')) return;
       // 종료 확인이 없는 연결은 재사용하지 않는다(뒤늦은 승인 요청이 다음 턴에 붙는 것을 막는다).
       if (result.value === CANCEL_EXPIRED) {
         this.shutdownError = { turnId: prompt.turnId, error };
@@ -693,7 +763,6 @@ export class GrokAcpDriver implements GrokSessionDriver {
       const stopReason = prompt.stop === 'interrupt' ? 'interrupted' : mapStopReason(str(response?.['stopReason']));
       const usage = parseUsage(response?.['usage']);
       if (usage?.contextUsed != null) this.lastContextUsed = usage.contextUsed;
-      if (this.settleCompact(prompt.turnId, true, usage?.contextUsed ?? this.lastContextUsed)) return;
       if (backgroundPending) {
         this.bus?.emit({
           type: 'session.notice',
@@ -709,7 +778,22 @@ export class GrokAcpDriver implements GrokSessionDriver {
 
   private emitTurnError(turnId: string, error: unknown): void {
     const message = truncateChars(redactEmails(error instanceof Error ? error.message : String(error)), 400);
-    const classified = classifyTurnError(message);
+    let classified = classifyTurnError(message);
+    // ACP `AUTH_REQUIRED`(-32000)는 문구와 무관하게 로그인 문제다(한도 문구는 quota 유지 — agy-acp와 같은 규칙).
+    if (error instanceof JsonRpcError && error.code === -32000 && classified.code !== 'quota') {
+      classified = { code: 'auth', retryable: false, gateRule: 'G-16' };
+    }
+    this.bus?.emit({ type: 'turn.error', turnId, code: classified.code, message, retryable: classified.retryable, gateRule: classified.gateRule });
+  }
+
+  /** 프롬프트 도중 프로세스가 끝났다: stderr 꼬리로 원인을 분류해 `turn.error`를 낸다. */
+  private emitCrashError(turnId: string, exit: ProcessExit): void {
+    const lastLine = this.stderrTail.trim().split(/\r?\n/).pop() ?? '';
+    const detail = truncateChars(redactSecrets(redactEmails(lastLine.trim())), 300);
+    const found = classifyTurnError(this.stderrTail);
+    const classified = found.code === 'unknown' ? { code: 'provider' as const, retryable: true, gateRule: null } : found;
+    const cause = exit.spawnError ?? `종료 코드 ${exit.code ?? exit.signal ?? '알 수 없음'}`;
+    const message = truncateChars(`Grok이 응답 도중 끝났습니다(${cause}).${detail === '' ? '' : ` ${detail}`}`, 400);
     this.bus?.emit({ type: 'turn.error', turnId, code: classified.code, message, retryable: classified.retryable, gateRule: classified.gateRule });
   }
 
@@ -785,16 +869,13 @@ export class GrokAcpDriver implements GrokSessionDriver {
     this.activeThinkId = this.newId();
     let expireCancel!: () => void;
     const cancelDeadline = new Promise<typeof CANCEL_EXPIRED>((resolve) => { expireCancel = () => resolve(CANCEL_EXPIRED); });
-    const prompt: ActivePrompt = { turnId, expireCancel };
+    const prompt: ActivePrompt = { turnId, expireCancel, compact: true };
     this.prompt = prompt;
     const waiter = new Promise<{ readonly ok: boolean; readonly error?: string }>((resolve) => {
       const timer = setTimeout(() => {
-        if (this.compacting?.turnId === turnId) {
-          this.compacting = null;
-          if (this.prompt === prompt) this.prompt = null;
-          if (this.activeTurnId === turnId) this.activeTurnId = null;
-          resolve({ ok: false, error: 'timeout' });
-        }
+        // 먼저 취소를 보낸다. `prompt`는 `finishPrompt`가 비운다 — 그 전의 새 입력은 busy가 되어 뒤늦은 정리가 새 턴을 덮지 않는다.
+        this.cancelPrompt(prompt, 'limit');
+        this.settleCompact(turnId, false, null, 'timeout');
       }, this.timeouts.compactMs);
       this.compacting = { resolve, emitted: false, preTokens: this.lastContextUsed, timer, turnId };
     });
@@ -879,12 +960,12 @@ export class GrokAcpDriver implements GrokSessionDriver {
     const turnId = this.activeTurnId ?? 'turn';
 
     if (kind === 'agent_message_chunk') {
-      const text = str(rec(update['content'])?.['text']);
+      const text = chunkText(rec(update['content'])?.['text']);
       if (text !== null) this.bus.emit({ type: 'text.delta', turnId, messageId: this.activeMsgId || 'msg', delta: text });
       return;
     }
     if (kind === 'agent_thought_chunk') {
-      const text = str(rec(update['content'])?.['text']);
+      const text = chunkText(rec(update['content'])?.['text']);
       if (text !== null) {
         this.bus.emit({ type: 'thinking.delta', turnId, messageId: this.activeThinkId || 'think', delta: text, summarized: false, estimatedTokens: null });
       }
@@ -960,6 +1041,13 @@ export class GrokAcpDriver implements GrokSessionDriver {
         return optionId ? { optionId, kind: str(option?.['kind']) ?? '' } : null;
       })
       .filter((option): option is { optionId: string; kind: string } => option !== null);
+    const rawInput = toolCall?.['rawInput'];
+    if (headDelegationDenial(this.deps, str(toolCall?.['name']) ?? title, rec(rawInput) ?? {}, toolKind, str(rawInput) ?? str(toolCall?.['command'])) !== null) {
+      const reject = options.find((option) => option.kind === 'reject_once');
+      this.rpc.respond(req.id, { outcome: reject === undefined ? { outcome: 'cancelled' } : { outcome: 'selected', optionId: reject.optionId } });
+      this.emitDelegationNotice();
+      return;
+    }
     const approvalId = this.newId();
     const allowed: ApprovalDecision[] = ['allow-once', 'deny'];
     if (options.some((option) => option.kind.toLowerCase().includes('always'))) allowed.splice(1, 0, 'allow-session');
@@ -982,6 +1070,8 @@ export class GrokAcpDriver implements GrokSessionDriver {
   private handleProcessExit(exit: ProcessExit): void {
     if (this.closed) return;
     this.closed = true;
+    // 의도한 종료가 아닌데 프롬프트가 진행 중이면 조용히 끝내지 않는다. 압축 대기는 `finishPrompt`가 'exited'로 정리한다.
+    const crashed = !this.closing && this.shutdownError === null && this.prompt?.compact !== true ? this.prompt : null;
     this.expireApprovals();
     this.rpc?.close('Grok 세션이 종료되었습니다.');
     const bridge = this.bridge;
@@ -992,6 +1082,7 @@ export class GrokAcpDriver implements GrokSessionDriver {
       this.emitTurnError(this.shutdownError.turnId, this.shutdownError.error);
       this.shutdownError = null;
     }
+    if (crashed !== null) this.emitCrashError(crashed.turnId, exit);
     this.bus?.emit({ type: 'session.exited', exitCode: exit.code, signal: exit.signal, reason });
   }
 }

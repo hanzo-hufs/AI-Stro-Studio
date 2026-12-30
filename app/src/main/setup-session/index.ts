@@ -9,6 +9,7 @@ export {
   planIdOf, modelsForPlan, setupModelScore, type SetupAiKey,
 } from './catalog';
 export {
+  SETUP_INTERVIEW_DEPTH_LABELS, SETUP_INTERVIEW_MAX_ROUNDS, detectResolvedDecisionIds, selectNextDecisionNode,
   formatReadablePlanSummary, nextInterviewQuestion, clarityFromAxes, INTERVIEW_QUESTIONS,
   detectAxesFromText, applyPlanFeedback, emptyPlanSummary, emptyAxes, reachedPlanReview,
 } from './interview';
@@ -26,6 +27,7 @@ export {
   SETUP_CLARITY_THRESHOLD, SETUP_APPLY_STEP_IDS, SETUP_NOTICE_TEXT,
   type SetupSessionState, type SetupStep, type SetupPhase, type SetupOrgMode, type SetupEfficiencyStage,
   type SetupPlanSummary,
+  type SetupInterviewDepth, type SetupDecisionBranch, type SetupDecisionOption, type SetupDecisionNode,
   type SetupInterviewAxes, type SetupInterviewState, type SetupOrgState, type SetupApplyStep,
   type SetupApplyStepId, type SetupModelCandidate, type SetupModelRecommendation, type SetupActionResult,
 } from './types';

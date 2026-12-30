@@ -1,5 +1,5 @@
 import type { AiId, ContractRef, HubEvent } from '../../../contracts/hub-events';
-import { headerFields, proseLines, tableCells, taskIdPattern, taskIds } from './markdown';
+import { firstHeaderToken, headerFields, proseLines, tableCells, taskIdPattern, taskIds } from './markdown';
 
 export interface StatusRow {
   readonly id: string;
@@ -9,9 +9,18 @@ export interface StatusRow {
   readonly replacementAi: AiId | null;
 }
 
+/** 열 개수가 머리글과 달라 읽지 못한 작업 행. */
+export interface DroppedStatusRow {
+  readonly id: string;
+  readonly cells: number;
+  readonly columns: number;
+}
+
 export interface StatusBoard {
   readonly rev: number | null;
   readonly rows: readonly StatusRow[];
+  /** 읽지 못한 작업 행이 있을 때만 있다. */
+  readonly dropped?: readonly DroppedStatusRow[];
 }
 
 export const CLOSED_TASK_STATUSES: ReadonlySet<string> = new Set(['검수완료', '취소됨', '대체됨']);
@@ -64,12 +73,18 @@ function aiId(text: string | undefined): AiId | null {
 function revision(lines: readonly string[]): number | null {
   const fields = headerFields(lines);
   const values = [...fields].filter(([key]) => /리비전/.test(key));
-  const match = /^`?rev-(\d+)`?$/.exec(values.length === 1 ? values[0]![1] : '');
+  const raw = values.length === 1 ? values[0]![1] : '';
+  const token = firstHeaderToken(raw) || unmarkRevision(raw);
+  const match = /^rev-(\d+)$/.exec(token);
   const rev = match ? Number(match[1]) : NaN;
   return Number.isSafeInteger(rev) ? rev : null;
 }
 
-function tableRows(lines: readonly string[]) {
+function unmarkRevision(raw: string): string {
+  return /^`?rev-(\d+)`?/.exec(raw.trim())?.[0]?.replace(/`/g, '') ?? '';
+}
+
+function tableRows(lines: readonly string[], onDropped?: (cells: readonly string[], columns: readonly string[]) => void) {
   const rows: ReadonlyMap<string, string>[] = [];
   let columns: string[] = [];
   for (const line of lines) {
@@ -79,9 +94,9 @@ function tableRows(lines: readonly string[]) {
       columns = cells;
       continue;
     }
-    if (!/^-{2,}|^:-{2,}/.test(cells[0] ?? '') && cells.length === columns.length) {
-      rows.push(new Map(columns.map((column, index) => [column, cells[index]!])));
-    }
+    if (/^-{2,}|^:-{2,}/.test(cells[0] ?? '')) continue;
+    if (cells.length === columns.length) rows.push(new Map(columns.map((column, index) => [column, cells[index]!])));
+    else onDropped?.(cells, columns);
   }
   return rows;
 }
@@ -89,17 +104,39 @@ function tableRows(lines: readonly string[]) {
 export function parseStatus(text: string): StatusBoard {
   const lines = proseLines(text);
   const rows: StatusRow[] = [];
-  for (const cells of tableRows(lines)) {
+  const dropped: DroppedStatusRow[] = [];
+  for (const cells of tableRows(lines, (raw, columns) => {
+    const id = raw[columns.indexOf('작업 ID')] ?? '';
+    if (columns.includes('상태') && taskIdPattern.test(id)) dropped.push({ id, cells: raw.length, columns: columns.length });
+  })) {
     const id = cells.get('작업 ID') ?? '';
     const stateCell = cells.get('상태') ?? '';
     if (!taskIdPattern.test(id) || !stateCell) continue;
-    const state = stateCell.replace(/`/g, '');
-    const replacement = state.startsWith('대체됨') ? taskIds(state)[0] ?? null : null;
-    const replacementAi = aiId(/담당:\s*(\w+)/.exec(state)?.[1]);
-    rows.push({ id, state: state.startsWith('대체됨') ? '대체됨' : state,
+    const rawState = stateCell.replace(/`/g, '');
+    const stateToken = firstHeaderToken(stateCell) || rawState.trim().split(/\s+/)[0] || rawState;
+    const replacement = rawState.startsWith('대체됨') ? taskIds(rawState)[0] ?? null : null;
+    const replacementAi = aiId(/담당:\s*(\w+)/.exec(rawState)?.[1]);
+    rows.push({ id, state: stateToken.startsWith('대체됨') ? '대체됨' : stateToken,
       ai: aiId(cells.get('담당 Body AI') ?? cells.get('담당 AI')), replacement, replacementAi });
   }
-  return { rev: revision(lines), rows };
+  return { rev: revision(lines), rows, ...(dropped.length > 0 ? { dropped } : {}) };
+}
+
+/** 읽지 못한 행을 Head·사용자가 고칠 수 있게 알리는 문장. 없으면 null. */
+export function droppedRowsDetail(board: StatusBoard): string | null {
+  const dropped = board.dropped ?? [];
+  if (dropped.length === 0) return null;
+  const sample = dropped.slice(0, 5).map((row) => `${row.id}(${row.cells}칸, 머리글 ${row.columns}칸)`).join(', ');
+  const more = dropped.length > 5 ? ` 외 ${dropped.length - 5}건` : '';
+  return `현황판 작업 행 ${dropped.length}건을 읽지 못했습니다: ${sample}${more}. 표의 칸 수를 머리글과 맞추고 셀 안의 세로줄은 \\|로 적으세요.`;
+}
+
+/** 리비전을 올리지 않고 새로 추가한 `발행됨` 행. 기존 행의 상태 전이는 리비전을 올려야만 인정한다. */
+export function newlyIssuedRows(before: StatusBoard | undefined, after: StatusBoard): HubEvent[] {
+  if (before === undefined || before.rev === null || before.rev !== after.rev) return [];
+  const known = new Set(before.rows.map((row) => row.id));
+  return statusChanges(before, after).filter((event) =>
+    event.type === 'status.changed' && event.to === '발행됨' && !known.has(event.taskId));
 }
 
 export function statusChanges(before: StatusBoard | undefined, after: StatusBoard): HubEvent[] {
