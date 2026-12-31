@@ -47,6 +47,9 @@ paths = [
   '''^app/tests/unit/v200-phase4c-ui-prereq-wiring\.test\.ts$''',
   '''^app/tests/unit/v200-plugins-manager\.test\.ts$''',
   '''^app/tests/unit/v200-remote-client-bridge\.test\.ts$''',
+  '''^app/tests/unit/v200-remote-host-crypto-policy\.test\.ts$''',
+  '''^app/tests/unit/v200-remote-host-panel-and-mode\.test\.ts$''',
+  '''^app/tests/unit/v200-remote-host-server\.test\.ts$''',
   '''^app/tests/unit/v200-remote-preview-proxy-mobile\.test\.ts$''',
   '''^app/tests/unit/v200-server-client-crypto-interop\.test\.ts$''',
   '''^app/tests/unit/v221-deepseek-equal-treatment-and-telemetry\.test\.ts$''',
@@ -58,4 +61,6 @@ paths = [
   '''^app/tests/unit/v244-setup-helper-logic\.test\.ts$''',
   '''^app/tests/unit/v244-setup-helper-ui\.test\.ts$''',
   '''^app/tests/unit/v260-peer-ipc-wiring\.test\.ts$''',
+  '''^app/tests/v262-opt-mobile-tablet-remote-battery\.test\.ts$''',
+  '''^app/tests/v262-wireless-connection-stability\.test\.ts$''',
 ]

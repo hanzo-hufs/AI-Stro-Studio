@@ -716,7 +716,7 @@ describe('REQ-2: ProjectManageModal · Inspector · OfficeView · OrgSidebar · 
       }),
     );
     expect(sidebarHtml).toContain('aria-current="page"');
-    expect(sidebarHtml).toContain('aria-label="Head 더보기 메뉴"');
+    expect(sidebarHtml).not.toContain('aria-label="Head 더보기 메뉴"');
     expect(sidebarHtml).not.toContain('aria-current="true"');
   });
 });

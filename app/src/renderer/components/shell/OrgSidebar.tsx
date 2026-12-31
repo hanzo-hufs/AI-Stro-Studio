@@ -282,7 +282,6 @@ const MemoOrgSidebar = memo(function OrgSidebarView(props: Props) {
   const [quotaDisplayMode, , toggleQuotaDisplayMode] = useProjectQuotaDisplayMode(project.id);
   const visibleQuotaAis = resolveVisibleQuotaAis(project.roles, quotaDisplayMode, AI_KEYS);
   const visibleActiveCount = quotaDisplayMode === 'project-only' ? visibleQuotaAis.length : active.length;
-  const [headMoreMenu, setHeadMoreMenu] = useState<{ readonly x: number; readonly y: number } | null>(null);
   const setupLocked = props.setupLocked === true;
   const stateOf = (s: StudioSession) => states[s.key];
   const working = workingCount(sessions.map(stateOf));
@@ -517,53 +516,7 @@ const MemoOrgSidebar = memo(function OrgSidebarView(props: Props) {
         <div className="nav-section">
           <div className="nav-group-label">
             <span>{t(lang, 'sidebar.group.head')}</span>
-            {headSlot !== null && (props.onTakeover || props.onManualFailover || props.onReturnOriginalRole) && (
-              <span className="nav-group-tools v262-head-more-wrap">
-                <button
-                  type="button"
-                  className="nav-add"
-                  aria-label="Head 더보기 메뉴"
-                  aria-haspopup="menu"
-                  title="Head 더보기 (수동 권한대행 전환 등)"
-                  disabled={setupLocked || props.failoverBusy}
-                  onClick={(e) => {
-                    const rect = e.currentTarget.getBoundingClientRect();
-                    setHeadMoreMenu({ x: rect.left, y: rect.bottom });
-                  }}
-                >
-                  ⋯
-                </button>
-              </span>
-            )}
           </div>
-          {headMoreMenu && headSlot !== null && (
-            <ContextMenu
-              x={headMoreMenu.x}
-              y={headMoreMenu.y}
-              label="Head 더보기 메뉴"
-              actions={[
-                { id: 'open-head-chat', label: '💬 채팅창 열기', onSelect: () => props.onSession(headSlot.key) },
-                ...(!actingNow && (props.onManualFailover || props.onTakeover)
-                  ? [{
-                      id: 'manual-head-failover',
-                      label: '🔄 수동 권한대행 전환',
-                      onSelect: () => {
-                        if (props.onManualFailover) props.onManualFailover(headSlot.key);
-                        else props.onTakeover?.();
-                      },
-                    }]
-                  : []),
-                ...(actingNow && props.onReturnOriginalRole
-                  ? [{
-                      id: 'return-head-original',
-                      label: '↩ 원래 AI로 복귀',
-                      onSelect: () => props.onReturnOriginalRole?.(headSlot.key),
-                    }]
-                  : []),
-              ]}
-              onClose={() => setHeadMoreMenu(null)}
-            />
-          )}
           {headFailover?.status === 'takeover-pending' && props.onTakeover && (
             <button type="button" className="btn btn-accent btn-sm nav-takeover" disabled={setupLocked || props.failoverBusy} onClick={props.onTakeover}>
               권한대행 시작

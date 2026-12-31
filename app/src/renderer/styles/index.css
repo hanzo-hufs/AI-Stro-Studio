@@ -77,11 +77,6 @@
   gap: 8px;
   flex-wrap: wrap;
 }
-.v262-head-more-wrap {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-}
 
 /* TASK-287: @부서명 자동완성 팝업(.v16-mention-popup)을 입력줄(.composer-bar) 기준으로 배치한다. HEX 0건. */
 .composer-bar { position: relative; }
